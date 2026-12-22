@@ -2452,3 +2452,129 @@ test('validateAndAutoFixBlueprint warns on overlaps, missing dialogueTurns, copy
     `Expected noisy ellipse autofixes to be compacted (<=10 entries), got ${report.autoFixes.length}`,
   );
 });
+
+test('validateAndAutoFixBlueprint flags shape overload, low-contrast textOutline, and edge zoom clip risk on pitru-dosh blueprint', () => {
+  const raw = readFileSync('public/assets/aistudio/pitru-dosh-faceless-blueprint_55fddd91.json', 'utf8');
+  const report = validateAndAutoFixBlueprint(raw);
+  assert.equal(report.ok, true, `Expected zero blocking errors, got: ${JSON.stringify(report.errors)}`);
+  const codes = new Set(report.warnings.map((w) => w.code));
+  assert.ok(codes.has('HIGH_SHAPE_BUDGET'), `Missing HIGH_SHAPE_BUDGET; got ${[...codes].join(',')}`);
+  assert.ok(
+    codes.has('LOW_CONTRAST_TEXT_OUTLINE'),
+    `Missing LOW_CONTRAST_TEXT_OUTLINE; got ${[...codes].join(',')}`,
+  );
+  assert.ok(codes.has('EDGE_ZOOM_CLIP_RISK'), `Missing EDGE_ZOOM_CLIP_RISK; got ${[...codes].join(',')}`);
+});
+
+test('Thin segmented top progress bars stay locked in screen-space HUD outside camera zoom', () => {
+  const noop = () => {};
+  const scaleEvents: Array<{ sx: number; fill: string }> = [];
+  const scaleStack: number[] = [1];
+  let fillStyle: unknown = '#000000';
+  const ctx = {
+    canvas: { width: 1080, height: 1920 },
+    save: () => {
+      scaleStack.push(scaleStack[scaleStack.length - 1]);
+    },
+    restore: () => {
+      if (scaleStack.length > 1) scaleStack.pop();
+    },
+    translate: noop,
+    rotate: noop,
+    scale: (sx: number) => {
+      scaleStack[scaleStack.length - 1] *= sx;
+    },
+    transform: noop,
+    setTransform: noop,
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    clip: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    ellipse: noop,
+    rect: noop,
+    roundRect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+    measureText: (txt: string) => ({ width: Math.max(12, txt.length * 12) }),
+    set fillStyle(v: unknown) {
+      fillStyle = v;
+    },
+    get fillStyle() {
+      return fillStyle;
+    },
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    font: '24px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof fillStyle === 'string') {
+        scaleEvents.push({ sx: Number(scaleStack[scaleStack.length - 1].toFixed(3)), fill: fillStyle.toLowerCase() });
+      }
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+    setLineDash: noop,
+    arcTo: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1080,
+    height: 1920,
+    shot: {
+      narration: 'Zoomed shot with segmented progress bar',
+      durationSec: 4,
+      background: 'blank_canvas',
+      cameraKeyframes: [
+        { t: 0, x: 50, y: 50, zoom: 1.15 },
+        { t: 1, x: 50, y: 50, zoom: 1.15 },
+      ],
+      backgroundShapes: [
+        { kind: 'rounded_rect', x: 6.5, y: 4, w: 6.8, h: 0.55, fill: '#f59e0b' },
+        { kind: 'circle', cx: 50, cy: 50, r: 10, fill: '#10b981' },
+      ],
+      characters: [],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: {
+      intensity: 0.2,
+      beatPulse: 0,
+      energy: 0.2,
+      energyPulse: 0,
+      mouthOpenness: 0,
+      headTiltRad: 0,
+      gestureBoost: 0,
+      cameraZoomPulse: 0,
+    } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.5,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#f59e0b',
+    metallicAccent: '#fde68a',
+  });
+
+  const barDraw = scaleEvents.find((e) => e.fill === '#f59e0b');
+  const worldDraw = scaleEvents.find((e) => e.fill === '#10b981');
+  assert.ok(barDraw, 'Top segmented progress bar must render');
+  assert.ok(worldDraw, 'World circle must render');
+  assert.equal(barDraw.sx, 1, `Expected top progress bar to stay unzoomed (scale=1), got ${barDraw.sx}`);
+  assert.ok(worldDraw.sx > 1.1, `Expected world circle to zoom (>1.1), got ${worldDraw.sx}`);
+});
+

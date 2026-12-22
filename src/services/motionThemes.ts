@@ -7242,10 +7242,16 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       explicitBpTransition === 'zoom_through' ||
       explicitBpTransition === 'smooth_fade' ||
       explicitBpTransition === 'blur_dissolve';
-    // Prevent double-text ghosting during cross-dissolve / zoom_through:
+    const isWipeFamily =
+      explicitBpTransition === 'wipe_right' ||
+      explicitBpTransition === 'slide_left' ||
+      explicitBpTransition === 'wipe_up' ||
+      explicitBpTransition === 'iris_circle';
+    const shouldFadeHudDuringTransition = isCrossDissolveFamily || isWipeFamily;
+    // Prevent double-text ghosting during cross-dissolves AND mid-word badge slicing during hard wipes:
     // fade outgoing HUD text/badges/cards cleanly to 0 by t = 0.28, then bring incoming HUD in cleanly from t = 0.28 -> 0.60.
-    const prevHudAlpha = isCrossDissolveFamily ? Math.max(0, 1 - t / 0.28) : 1;
-    const nextHudAlpha = isCrossDissolveFamily ? clamp01((t - 0.28) / 0.32) : 1;
+    const prevHudAlpha = shouldFadeHudDuringTransition ? Math.max(0, 1 - t / 0.28) : 1;
+    const nextHudAlpha = shouldFadeHudDuringTransition ? clamp01((t - 0.28) / 0.32) : 1;
     const drawPrev = (targetCtx: CanvasRenderingContext2D = ctx) =>
       drawSingleSceneLayer({
         ctx: targetCtx,

@@ -447,6 +447,41 @@ test('Crisp text stroke resolves explicit strokeColor/strokeWidth, auto-contrast
   ]);
 });
 
+test('resolveTextStrokeSpec swaps muddy low-contrast strokes and clamps oversized strokeWidth on small text', () => {
+  const darkOnDark = resolveTextStrokeSpec({
+    fontPx: 16,
+    textColor: '#451A03',
+    strokeColor: '#05030F',
+    strokeWidth: 3,
+    textOutline: true,
+  });
+  assert.ok(darkOnDark);
+  assert.ok(
+    darkOnDark.color.startsWith('rgba(255, 255, 255'),
+    `Expected dark-on-dark outline to swap to light halo, got ${darkOnDark.color}`,
+  );
+  assert.ok(
+    darkOnDark.lineWidth <= 2.25,
+    `Expected oversized 3px stroke on 16px text to clamp (<=2.25), got ${darkOnDark.lineWidth}`,
+  );
+
+  const lightOnLight = resolveTextStrokeSpec({
+    fontPx: 20,
+    textColor: '#FFFFFF',
+    strokeColor: '#F1F5F9',
+    strokeWidth: 4,
+  });
+  assert.ok(lightOnLight);
+  assert.ok(
+    lightOnLight.color.startsWith('rgba(6, 10, 22'),
+    `Expected light-on-light outline to swap to dark halo, got ${lightOnLight.color}`,
+  );
+  assert.ok(
+    lightOnLight.lineWidth <= 2.8,
+    `Expected oversized stroke to clamp (<=2.8), got ${lightOnLight.lineWidth}`,
+  );
+});
+
 // ============================================================================
 // 3. Pre-Export JSON Health Summary Stats & Budget Optimizer Tests
 // ============================================================================

@@ -27478,7 +27478,15 @@ function drawBackgroundCustomShapes(
     const isTextOrBadge = (kind === 'text' || kind === 'badge') && Boolean((sh.text || '').trim());
     if (isTextOrBadge) return true;
     // Only promote untexted shapes to screen-space HUD overlay if they are genuinely wide top/bottom bars
-    // (narrow architectural pillar caps/bases stay in back_mid so they scale & pan in lockstep with their pillars!).
+    // OR thin segmented top/bottom progress bars (narrow architectural pillar caps/bases stay in back_mid
+    // so they scale & pan in lockstep with their pillars!).
+    const isBarShape = kindStr === 'rect' || kindStr === 'rounded_rect';
+    if (isBarShape && bounds.cy <= 0.08 && bounds.nh <= 0.035 && bounds.nw >= 0.025 && bounds.nw <= 0.98) {
+      return true;
+    }
+    if (isBarShape && bounds.cy >= 0.92 && bounds.nh <= 0.035 && bounds.nw >= 0.025 && bounds.nw <= 0.98) {
+      return true;
+    }
     if (bounds.cy <= 0.24 && bounds.nh <= 0.18 && bounds.nw >= 0.42 && bounds.nw <= 0.96) return true;
     if (bounds.cy >= 0.88 && bounds.nh <= 0.13 && bounds.nw >= 0.42 && bounds.nw <= 0.88) return true;
     return false;

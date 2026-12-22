@@ -19,6 +19,7 @@ import {
   isCustomAssetVaultEnabled,
   mergeVaultIntoAssetLibrary,
 } from './customAssetVaultService';
+import { estimateCssColorLuminance } from './indicTextMetrics';
 import type { BlueprintAssetLibrary } from './mp4DirectorService';
 import {
   applyDirectorEmotionToCharacter,
@@ -4942,6 +4943,130 @@ export function validateAndAutoFixBlueprint(
           message: `Character "${usage.charId}" reuses identical ${usage.roles.join('/')} partKeyframes across ${usage.shots.size} shots with different actions (${[...usage.actions].join(', ')}) — partKeyframes overrides action poses on those limbs, causing mismatched or stiff arms. Remove copy-pasted partKeyframes when using shot action poses.`,
         });
       }
+    }
+
+    // 8. Per-shot shape / animation overload budget warning
+    const overloadedShots: string[] = [];
+    let peakShapeShotLabel = '';
+    let peakShapeCount = 0;
+    let peakAnimCount = 0;
+    // 9. Dark-on-dark / light-on-light or oversized textOutline stroke warning
+    const badOutlineSamples: string[] = [];
+    let badOutlineCount = 0;
+    // 10. Non-HUD edge bars / bottom decorative rows under camera zoom (>1.05x)
+    const edgeClipShots: string[] = [];
+    let edgeClipSampleCount = 0;
+
+    auditShotsArr.forEach((rawShot, sIdx) => {
+      if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) return;
+      const sh = rawShot as Record<string, unknown>;
+      const shotLabel = `Shot ${sIdx + 1}`;
+      const bgShapes = Array.isArray(sh.backgroundShapes) ? sh.backgroundShapes : [];
+      let animCount = 0;
+      let maxCamZoom = 1;
+      const kfs = Array.isArray(sh.cameraKeyframes) ? sh.cameraKeyframes : [];
+      for (const kf of kfs) {
+        if (kf && typeof kf === 'object' && !Array.isArray(kf)) {
+          const z = Number((kf as Record<string, unknown>).zoom);
+          if (Number.isFinite(z) && z > maxCamZoom) maxCamZoom = z;
+        }
+      }
+      let shotHasEdgeClipRisk = false;
+
+      for (const rawShape of bgShapes) {
+        if (!rawShape || typeof rawShape !== 'object' || Array.isArray(rawShape)) continue;
+        const sObj = rawShape as Record<string, unknown>;
+        if (sObj.motion && typeof sObj.motion === 'object' && !Array.isArray(sObj.motion)) {
+          animCount++;
+        }
+        const kind = String(sObj.kind || sObj.type || '').toLowerCase();
+        const isTextOrBadge = kind === 'text' || kind === 'badge';
+        if (isTextOrBadge) {
+          const textFill = String(sObj.textColor || sObj.fill || '');
+          const strokeCol = String(sObj.strokeColor || (typeof sObj.textOutline === 'string' ? sObj.textOutline : '') || '');
+          const strokeW = Number(sObj.strokeWidth);
+          const fontPx = Number(sObj.fontSize);
+          let hasBadOutline = false;
+          if (textFill && strokeCol) {
+            const textLum = estimateCssColorLuminance(textFill);
+            const strokeLum = estimateCssColorLuminance(strokeCol);
+            if (textLum !== null && strokeLum !== null && Math.abs(textLum - strokeLum) < 0.22) {
+              hasBadOutline = true;
+            }
+          }
+          if (
+            !hasBadOutline &&
+            Number.isFinite(strokeW) &&
+            strokeW > 0 &&
+            Number.isFinite(fontPx) &&
+            fontPx > 0 &&
+            strokeW / fontPx >= 0.16 &&
+            (Boolean(strokeCol) || sObj.textOutline === true)
+          ) {
+            hasBadOutline = true;
+          }
+          if (hasBadOutline) {
+            badOutlineCount++;
+            if (badOutlineSamples.length < 4) {
+              const snippet = String(sObj.text || '').trim().slice(0, 18);
+              badOutlineSamples.push(snippet ? `"${snippet}" (${shotLabel})` : shotLabel);
+            }
+          }
+        }
+        if (maxCamZoom > 1.05 && sObj.layer !== 'hud_overlay' && !isTextOrBadge) {
+          const sy = Number(sObj.y ?? sObj.cy);
+          const shVal = Number(sObj.h ?? (typeof sObj.ry === 'number' ? sObj.ry * 2 : NaN));
+          const isThinEdgeBar =
+            (kind === 'rect' || kind === 'rounded_rect') &&
+            Number.isFinite(sy) &&
+            (sy <= 8 || sy >= 92) &&
+            Number.isFinite(shVal) &&
+            shVal <= 3.5;
+          const isEdgeDecor =
+            Number.isFinite(sy) && (sy <= 6 || sy >= 91) && (sObj.parallaxSpeed === undefined || Number(sObj.parallaxSpeed) !== 0);
+          if (isThinEdgeBar || isEdgeDecor) {
+            shotHasEdgeClipRisk = true;
+            edgeClipSampleCount++;
+          }
+        }
+      }
+
+      if (bgShapes.length > 80 || animCount > 50) {
+        overloadedShots.push(shotLabel);
+        if (bgShapes.length > peakShapeCount || (bgShapes.length === peakShapeCount && animCount > peakAnimCount)) {
+          peakShapeShotLabel = shotLabel;
+          peakShapeCount = bgShapes.length;
+          peakAnimCount = animCount;
+        }
+      }
+      if (shotHasEdgeClipRisk) {
+        edgeClipShots.push(shotLabel);
+      }
+    });
+
+    if (overloadedShots.length > 0) {
+      warnings.push({
+        severity: 'warning',
+        path: '$.shots',
+        code: 'HIGH_SHAPE_BUDGET',
+        message: `${overloadedShots.length} shot(s) exceed recommended shape/animation budget (peak: ${peakShapeShotLabel} with ${peakShapeCount} shapes, ${peakAnimCount} animated) — keep shots under 80 shapes and 50 animated for smooth mobile preview and export.`,
+      });
+    }
+    if (badOutlineCount > 0) {
+      warnings.push({
+        severity: 'warning',
+        path: '$.shots',
+        code: 'LOW_CONTRAST_TEXT_OUTLINE',
+        message: `${badOutlineCount} text shape(s) use low-contrast or oversized textOutline strokes (${badOutlineSamples.join(', ')}) — the renderer will auto-swap/clamp them, but adjusting strokeColor/strokeWidth in JSON yields cleaner typography.`,
+      });
+    }
+    if (edgeClipShots.length > 0) {
+      warnings.push({
+        severity: 'warning',
+        path: '$.shots',
+        code: 'EDGE_ZOOM_CLIP_RISK',
+        message: `${edgeClipShots.length} shot(s) zoom above 1.05x with ${edgeClipSampleCount} top/bottom edge shape(s) missing layer: "hud_overlay" (${edgeClipShots.slice(0, 6).join(', ')}${edgeClipShots.length > 6 ? ', ...' : ''}) — non-HUD edge bars/decor may drift or clip at screen edges during camera zoom.`,
+      });
     }
 
     for (const [, shotLabels] of kfSignatureCounts.entries()) {

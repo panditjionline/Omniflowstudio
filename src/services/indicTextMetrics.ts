@@ -167,18 +167,34 @@ export function resolveTextStrokeSpec(opts: {
     }
   }
 
+  const textLum = estimateCssColorLuminance(opts.textColor);
+  const autoContrastColor =
+    textLum !== null && textLum < 0.45 ? 'rgba(255, 255, 255, 0.90)' : 'rgba(6, 10, 22, 0.88)';
+
   let resolvedColor = explicitColor;
+  let swappedLowContrast = false;
   if (!resolvedColor) {
-    const textLum = estimateCssColorLuminance(opts.textColor);
     // Light text gets deep slate/ink outline; dark text gets crisp light halo outline
-    resolvedColor = textLum !== null && textLum < 0.45 ? 'rgba(255, 255, 255, 0.90)' : 'rgba(6, 10, 22, 0.88)';
+    resolvedColor = autoContrastColor;
+  } else if (textLum !== null) {
+    const explicitLum = estimateCssColorLuminance(resolvedColor);
+    if (explicitLum !== null && Math.abs(textLum - explicitLum) < 0.22) {
+      // Guard against muddy dark-on-dark (e.g. #451A03 + #05030F) or invisible light-on-light strokes
+      resolvedColor = autoContrastColor;
+      swappedLowContrast = true;
+    }
   }
 
   const defaultWidth = Math.max(2.0, Math.min(6.0, Number((safeFontPx * 0.115).toFixed(2))));
-  const resolvedWidth =
+  const maxSafeWidth = Math.max(
+    1.5,
+    Number((safeFontPx * (swappedLowContrast ? 0.14 : 0.16)).toFixed(2)),
+  );
+  const rawWidth =
     typeof opts.strokeWidth === 'number' && Number.isFinite(opts.strokeWidth) && opts.strokeWidth > 0
       ? Math.max(0.75, Math.min(12, opts.strokeWidth))
       : defaultWidth;
+  const resolvedWidth = Math.min(rawWidth, maxSafeWidth);
 
   return {
     color: resolvedColor,
