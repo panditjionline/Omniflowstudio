@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveBlueprintAssetLibraryShots } from './blueprintContractSanitizer';
+import { resolveBlueprintAssetLibraryShots, sanitizeBlueprintShotSpec } from './blueprintContractSanitizer';
 import { validateAndAutoFixBlueprint } from './blueprintSchemaValidator';
 import { validateAndRepairStoryboardJson } from './mp4DirectorService';
 import { compileTimedStoryboard } from './browserNativeMp4Engine';
 import { drawBlueprint2dScene } from './blueprint2dSceneEngine';
 import { DEFAULT_BRAND_PROFILE } from '../data/creatorPresets';
+import { trackEvent } from './analytics';
 
 test('resolveBlueprintAssetLibraryShots keeps shot-level backgroundShapes (including tail polygon) over overflow asset shapes', () => {
   const libShapes = Array.from({ length: 5 }, (_, i) => ({
@@ -1060,4 +1061,990 @@ test('Wide single-bar visor/glasses under partRole="head" suppresses auto-face o
   const heroY = pts.get(markerHexes[4])?.y ?? 0;
   assert.ok(heroY - bgAvgY >= 720 * 0.14, `Expected asymmetric 4+1 layout to preserve vertical row gap (bgY=${bgAvgY.toFixed(1)}, heroY=${heroY.toFixed(1)})`);
 });
+
+test('Fix 1: HUD card interior circle, play triangle polygon, and bottom progress rounded_rect all render on top of the card in array order', () => {
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const drawOrder: string[] = [];
+  let curFill = '#000';
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1280, height: 720 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return curFill; },
+    set fillStyle(v: string) { curFill = v; },
+    strokeStyle: '#000',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    transform: noop,
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    roundRect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof curFill === 'string') drawOrder.push(curFill.toLowerCase());
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1280,
+    height: 720,
+    shot: {
+      narration: 'Card demo',
+      durationSec: 4,
+      background: 'blank_canvas',
+      backgroundShapes: [
+        { kind: 'rounded_rect', x: 50, y: 62, w: 34, h: 32, borderRadius: 16, fill: '#1e293b', anchor: 'center' },
+        { kind: 'text', x: 50, y: 54, text: 'Video Ready', fontSize: 18, color: '#f8fafc' },
+        { kind: 'circle', cx: 50, cy: 65, r: 5, fill: '#ec4899' },
+        { kind: 'polygon', points: [[48.5, 62.5], [48.5, 67.5], [52.5, 65]], fill: '#ffffff' },
+        { kind: 'rounded_rect', x: 50, y: 74, w: 22, h: 2.2, borderRadius: 4, fill: '#22c55e', anchor: 'center' },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: { intensity: 0.2, beatPulse: 0, energy: 0.2 } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.25,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#38bdf8',
+    metallicAccent: '#fde68a',
+  });
+
+  const cardIdx = drawOrder.indexOf('#1e293b');
+  const circleIdx = drawOrder.indexOf('#ec4899');
+  const polyIdx = drawOrder.indexOf('#ffffff');
+  const barIdx = drawOrder.indexOf('#22c55e');
+  assert.ok(cardIdx >= 0, 'Card background should draw');
+  assert.ok(circleIdx > cardIdx, `Pink circle (${circleIdx}) must draw after card (${cardIdx})`);
+  assert.ok(polyIdx > circleIdx, `White play triangle (${polyIdx}) must draw after pink circle (${circleIdx})`);
+  assert.ok(barIdx > polyIdx, `Bottom progress bar (${barIdx}) must draw after play triangle (${polyIdx})`);
+});
+
+test('Fix 2: 0..100 background rounded_rect borderRadius scales proportionally (not capsule) and manual shadow rect stays paired & expands with foreground pill', () => {
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const recordedRects: Array<{ fill: string; w: number; h: number; r: number }> = [];
+  let curFill = '#000';
+  let lastRoundRect: { w: number; h: number; r: number } | null = null;
+  let lastArcToR: number | null = null;
+  let lastMove: { x: number; y: number } | null = null;
+  let lastRectBounds: { w: number; h: number } | null = null;
+  const pathPts: Array<{ x: number; y: number }> = [];
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1920, height: 1080 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return curFill; },
+    set fillStyle(v: string) { curFill = v; },
+    strokeStyle: '#000',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    transform: noop,
+    clearRect: noop,
+    beginPath: () => { lastRoundRect = null; lastArcToR = null; lastMove = null; lastRectBounds = null; pathPts.length = 0; },
+    closePath: noop,
+    moveTo: (x: number, y: number) => { lastMove = { x, y }; pathPts.push({ x, y }); },
+    lineTo: (x: number, y: number) => { pathPts.push({ x, y }); },
+    arc: noop,
+    arcTo: (x1: number, y1: number, _x2: number, _y2: number, r: number) => {
+      if (lastArcToR === null) lastArcToR = r;
+      pathPts.push({ x: x1, y: y1 });
+    },
+    ellipse: noop,
+    rect: (_x: number, _y: number, w: number, h: number) => { lastRectBounds = { w, h }; },
+    roundRect: (_x: number, _y: number, w: number, h: number, r: number | number[]) => {
+      const rv = Array.isArray(r) ? r[0] : r;
+      lastRoundRect = { w, h, r: rv };
+    },
+    quadraticCurveTo: (_cx: number, _cy: number, x: number, y: number) => {
+      if (lastArcToR === null && lastMove && pathPts.length > 0) {
+        const p = pathPts[pathPts.length - 1];
+        lastArcToR = Math.max(Math.abs(x - p.x), Math.abs(y - p.y));
+      }
+      pathPts.push({ x, y });
+    },
+    bezierCurveTo: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 14, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof curFill !== 'string') return;
+      if (lastRoundRect) {
+        recordedRects.push({ fill: curFill.toLowerCase(), w: lastRoundRect.w, h: lastRoundRect.h, r: lastRoundRect.r });
+      } else if (pathPts.length >= 4 && lastArcToR !== null) {
+        const xs = pathPts.map((p) => p.x);
+        const ys = pathPts.map((p) => p.y);
+        const w = Math.max(...xs) - Math.min(...xs);
+        const h = Math.max(...ys) - Math.min(...ys);
+        recordedRects.push({ fill: curFill.toLowerCase(), w, h, r: lastArcToR });
+      } else if (lastRectBounds) {
+        recordedRects.push({ fill: curFill.toLowerCase(), w: lastRectBounds.w, h: lastRectBounds.h, r: 0 });
+      }
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1920,
+    height: 1080,
+    shot: {
+      narration: 'Corner radius test',
+      durationSec: 4,
+      background: 'blank_canvas',
+      backgroundShapes: [
+        { kind: 'rounded_rect', x: 51, y: 21, w: 12, h: 12, borderRadius: 16, fill: '#000000', opacity: 0.35, anchor: 'center' },
+        { kind: 'rounded_rect', x: 50, y: 20, w: 12, h: 12, borderRadius: 16, fill: '#2563eb', anchor: 'center' },
+        { kind: 'text', x: 50, y: 20, text: 'यह एक बहुत लंबा हिंदी टाइटल है', fontSize: 16, color: '#ffffff' },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: { intensity: 0.2, beatPulse: 0, energy: 0.2 } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.25,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#38bdf8',
+    metallicAccent: '#fde68a',
+  });
+
+  const fgRect = recordedRects.find((r) => r.fill === '#2563eb');
+  const shadowRect = recordedRects.find((r) => r.fill === '#000000' && r.w > 100);
+  assert.ok(fgRect, 'Foreground rounded_rect pill should render');
+  assert.ok(shadowRect, 'Manual drop-shadow rounded_rect should render alongside foreground pill');
+  // At 1080p, borderRadius:16 scales by 1080/720 = 1.5 -> ~24px (NOT 16 * 10.8 = 172.8px capsule!)
+  assert.ok(fgRect!.r >= 18 && fgRect!.r <= 30, `Expected crisp ~24px corner radius at 1080p, got ${fgRect!.r.toFixed(1)}`);
+  // Shadow rect must expand to match foreground pill width/height when long Indic text widens it
+  assert.ok(Math.abs(shadowRect!.w - fgRect!.w) <= 2, `Shadow width (${shadowRect!.w.toFixed(1)}) should match expanded pill width (${fgRect!.w.toFixed(1)})`);
+  assert.ok(Math.abs(shadowRect!.h - fgRect!.h) <= 2, `Shadow height (${shadowRect!.h.toFixed(1)}) should match expanded pill height (${fgRect!.h.toFixed(1)})`);
+});
+
+test('Fix 3: sanitizeBlueprintShotSpec preserves authored multi-row y:0.55 and y:0.80 when lockFeetToGround is true', () => {
+  const shot = {
+    narration: 'Two rows of four characters',
+    durationSec: 4,
+    background: 'classroom',
+    characters: [
+      ...[0.16, 0.38, 0.62, 0.84].map((x, i) => ({
+        characterId: `top_${i}`,
+        name: `Top ${i + 1}`,
+        x,
+        y: 0.55,
+        lockFeetToGround: true,
+        role: 'student',
+      })),
+      ...[0.16, 0.38, 0.62, 0.84].map((x, i) => ({
+        characterId: `bot_${i}`,
+        name: `Bot ${i + 1}`,
+        x,
+        y: 0.80,
+        lockFeetToGround: true,
+        role: 'student',
+      })),
+    ],
+  } as Parameters<typeof sanitizeBlueprintShotSpec>[0];
+
+  const sanitized = sanitizeBlueprintShotSpec(shot, {
+    shotIndex: 7,
+    forceRun: true,
+    repairs: [],
+  });
+  const topYs = (sanitized.characters || []).slice(0, 4).map((c) => c.y ?? -1);
+  const botYs = (sanitized.characters || []).slice(4, 8).map((c) => c.y ?? -1);
+  const topXs = (sanitized.characters || []).slice(0, 4).map((c) => c.x ?? -1);
+  const botXs = (sanitized.characters || []).slice(4, 8).map((c) => c.x ?? -1);
+  assert.ok(topYs.every((y) => Math.abs(y - 0.55) <= 0.02), `Expected upper row preserved near y=0.55, got ${topYs.join(',')}`);
+  assert.ok(botYs.every((y) => Math.abs(y - 0.80) <= 0.02), `Expected lower row preserved near y=0.80, got ${botYs.join(',')}`);
+  for (let col = 0; col < 4; col++) {
+    assert.ok(
+      Math.abs(topXs[col] - botXs[col]) <= 0.01,
+      `Expected column ${col} to remain aligned between rows (top.x=${topXs[col]}, bot.x=${botXs[col]})`,
+    );
+  }
+});
+
+test('Fix 4: dense 8-character multi-row name pills stay readable (>=12px landscape) and separated without overlap', () => {
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const drawnPills: Array<{ text: string; fontPx: number; x: number; y: number }> = [];
+  let curFont = '16px sans-serif';
+  let tx = 0;
+  let ty = 0;
+  let sx = 1;
+  let sy = 1;
+  const stack: Array<{ tx: number; ty: number; sx: number; sy: number }> = [];
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1280, height: 720 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    get font() { return curFont; },
+    set font(v: string) { curFont = v; },
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    fillStyle: '#fff',
+    strokeStyle: '#000',
+    save: () => { stack.push({ tx, ty, sx, sy }); },
+    restore: () => { const p = stack.pop(); if (p) { tx = p.tx; ty = p.ty; sx = p.sx; sy = p.sy; } },
+    translate: (dx: number, dy: number) => { tx += dx * sx; ty += dy * sy; },
+    rotate: noop,
+    scale: (fx: number, fy: number) => { sx *= fx; sy *= fy; },
+    transform: noop,
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    roundRect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => {
+      const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+      const px = m ? Number(m[1]) : 14;
+      return { width: txt.length * px * 0.56, actualBoundingBoxAscent: px * 0.72, actualBoundingBoxDescent: px * 0.2 };
+    },
+    fillRect: noop,
+    strokeRect: noop,
+    fill: noop,
+    stroke: noop,
+    fillText: (text: string, x: number, y: number) => {
+      if (text.startsWith('Char')) {
+        const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+        const rawPx = m ? Number(m[1]) : 0;
+        drawnPills.push({ text, fontPx: rawPx * sy, x: tx + x * sx, y: ty + y * sy });
+      }
+    },
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1280,
+    height: 720,
+    shot: {
+      narration: 'Dense two-row cast',
+      durationSec: 4,
+      background: 'blank_canvas',
+      characters: [
+        ...[0.15, 0.38, 0.62, 0.85].map((x, i) => ({
+          characterId: `c_top_${i}`,
+          name: `CharTop${i + 1}`,
+          x,
+          y: 0.55,
+          scale: 0.72,
+          lockFeetToGround: true,
+          style: 'custom' as const,
+          customShapes: [
+            { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 12, w: 30, h: 42, fill: '#334155' },
+            { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#f1c27d' },
+          ],
+        })),
+        ...[0.15, 0.38, 0.62, 0.85].map((x, i) => ({
+          characterId: `c_bot_${i}`,
+          name: `CharBot${i + 1}`,
+          x,
+          y: 0.80,
+          scale: 0.78,
+          lockFeetToGround: true,
+          style: 'custom' as const,
+          customShapes: [
+            { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 12, w: 30, h: 42, fill: '#475569' },
+            { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#f1c27d' },
+          ],
+        })),
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: { intensity: 0.2, beatPulse: 0, energy: 0.2 } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.25,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#38bdf8',
+    metallicAccent: '#fde68a',
+  });
+
+  assert.equal(drawnPills.length, 8, `Expected all 8 character name pills rendered, got ${drawnPills.length}`);
+  for (const p of drawnPills) {
+    assert.ok(p.fontPx >= 11.5, `Expected readable pill font >= 12px for ${p.text}, got ${p.fontPx.toFixed(1)}`);
+    assert.ok(p.y >= 8 && p.y <= 712, `Expected pill ${p.text} inside screen vertically, got y=${p.y.toFixed(1)}`);
+  }
+  const topRowPills = drawnPills.filter((p) => p.text.startsWith('CharTop')).sort((a, b) => a.x - b.x);
+  assert.equal(topRowPills.length, 4);
+  // Adjacent pills in a 4-char row should use compact 2-tier alternating vertical stagger
+  assert.ok(Math.abs(topRowPills[1].y - topRowPills[0].y) >= 14, `Expected alternating 2-tier stagger on dense row (y0=${topRowPills[0].y.toFixed(1)}, y1=${topRowPills[1].y.toFixed(1)})`);
+});
+
+test('Fix 5: custom tall sheet-ghost with explicit partRole="eyes" and ellipse mouth inside partRole="head" never gets a duplicate procedural mouth overlay', () => {
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const filledColors: string[] = [];
+  let curFill: unknown = '#000';
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1280, height: 720 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return curFill; },
+    set fillStyle(v: unknown) { curFill = v; },
+    strokeStyle: '#000',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    transform: noop,
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    roundRect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof curFill === 'string') filledColors.push(curFill.toLowerCase());
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1280,
+    height: 720,
+    shot: {
+      narration: 'Boo! Ghost speaks',
+      dialogue: 'Boo!',
+      durationSec: 4,
+      background: 'blank_canvas',
+      characters: [
+        {
+          characterId: 'ghost_shot9',
+          name: 'Ghost',
+          style: 'custom',
+          autoLimbs: true,
+          action: 'talking',
+          facialExpression: 'happy',
+          mouthMode: 'auto_lipsync',
+          customShapes: [
+            // Tall sheet-ghost body tagged as partRole: "head" (cy: -10, ry: 38)
+            { partRole: 'head', kind: 'ellipse', x: 0, y: -10, cx: 0, cy: -10, rx: 20, ry: 38, fill: '#f1f5f9' },
+            // Explicit partRole: "eyes" near the top of the sheet (y: -30)
+            { partRole: 'eyes', kind: 'circle', cx: -7, cy: -30, r: 4, fill: '#0f172a' },
+            { partRole: 'eyes', kind: 'circle', cx: 7, cy: -30, r: 4, fill: '#0f172a' },
+            // Custom mouth ellipse inside partRole: "head" (above sheet midpoint -10, but BELOW eyes -30!)
+            // Also carries x/y alongside cx/cy/rx/ry to verify ellipse sizing fallback.
+            { partRole: 'head', kind: 'ellipse', x: 0, y: -16, cx: 0, cy: -16, rx: 7, ry: 9, fill: '#312e81' },
+          ],
+        },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: { intensity: 0.6, beatPulse: 0, energy: 0.6, mouthOpenness: 0.65, viseme: 'aa' } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.3,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#38bdf8',
+    metallicAccent: '#fde68a',
+  });
+
+  // Ghost's own custom mouth MUST render
+  assert.ok(filledColors.includes('#312e81'), 'Ghost custom ellipse mouth (#312e81) should render');
+  // Procedural mouth cavity colors from drawCharacterFace MUST NOT render on top
+  const proceduralMouthFills = filledColors.filter((c) =>
+    ['#7f1d1d', '#991b1b', '#5c1414', '#450a0a', '#dc2626', '#ef4444', '#f87171', '#fb7185', '#e11d48', '#2a0e12', '#3f1116'].includes(c),
+  );
+  assert.equal(
+    proceduralMouthFills.length,
+    0,
+    `Expected zero duplicate procedural mouth fills on custom ghost, found: ${proceduralMouthFills.join(', ')}`,
+  );
+});
+
+test('Leftovers: tall HUD card drop-shadow stays in hud_overlay above characters, and explicit custom partRole="mouth" is never replaced with hardcoded cartoon mouth', () => {
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const drawOrder: string[] = [];
+  let curFill: unknown = '#000';
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1280, height: 720 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return curFill; },
+    set fillStyle(v: unknown) { curFill = v; },
+    strokeStyle: '#000',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    transform: noop,
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    roundRect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof curFill === 'string') drawOrder.push(curFill.toLowerCase());
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1280,
+    height: 720,
+    shot: {
+      narration: 'Tall HUD card and custom mouth test',
+      durationSec: 4,
+      background: 'blank_canvas',
+      backgroundShapes: [
+        { kind: 'rounded_rect', x: 51, y: 63, w: 34, h: 32, borderRadius: 16, fill: '#000000', opacity: 0.35, anchor: 'center' },
+        { kind: 'rounded_rect', x: 50, y: 62, w: 34, h: 32, borderRadius: 16, fill: '#1e293b', anchor: 'center', layer: 'hud_overlay' },
+        { kind: 'text', x: 50, y: 54, text: 'Ready', fontSize: 18, color: '#f8fafc' },
+        { kind: 'polygon', points: [[48.5, 62.5], [48.5, 67.5], [52.5, 65]], fill: '#ffffff' },
+      ],
+      characters: [
+        {
+          characterId: 'custom_mouth_hero',
+          x: 0.5,
+          y: 0.8,
+          style: 'custom',
+          action: 'talking',
+          facialExpression: 'laughing',
+          customShapes: [
+            { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 12, w: 30, h: 42, fill: '#f97316' },
+            { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#e0f2fe' },
+            { partRole: 'eyes', kind: 'circle', cx: -6, cy: -31, r: 2.5, fill: '#0f172a' },
+            { partRole: 'eyes', kind: 'circle', cx: 6, cy: -31, r: 2.5, fill: '#0f172a' },
+            { partRole: 'mouth', kind: 'ellipse', cx: 0, cy: -22, rx: 5, ry: 3.5, fill: '#06b6d4' },
+          ],
+        },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: { intensity: 0.6, beatPulse: 0, energy: 0.6, mouthOpenness: 0.7, viseme: 'aa' } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.25,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#38bdf8',
+    metallicAccent: '#fde68a',
+  });
+
+  const charIdx = drawOrder.indexOf('#f97316');
+  const shadowIdx = drawOrder.indexOf('#000000');
+  const cardIdx = drawOrder.indexOf('#1e293b');
+  const polyIdx = drawOrder.indexOf('#ffffff');
+  assert.ok(charIdx >= 0 && shadowIdx > charIdx, `Tall HUD card shadow (${shadowIdx}) must stay in hud_overlay above character (${charIdx})`);
+  assert.ok(cardIdx > shadowIdx && polyIdx > cardIdx, `Card (${cardIdx}) and interior polygon (${polyIdx}) must draw after shadow (${shadowIdx})`);
+  assert.ok(drawOrder.includes('#06b6d4'), 'Explicit custom partRole="mouth" (#06b6d4) must render');
+  assert.ok(!drawOrder.includes('#7f1d1d') && !drawOrder.includes('#f43f5e'), 'Must NOT replace explicit custom partRole="mouth" with hardcoded cartoon laughing mouth');
+});
+
+test('Bug 1: SVG path horns without x/y stay aligned with ellipse head under cameraKeyframes zoom and parallaxSpeed', () => {
+  const width = 1280;
+  const height = 720;
+  type Mat = [number, number, number, number, number, number];
+  const mul = (a: Mat, b: Mat): Mat => [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+  const applyPt = (m: Mat, x: number, y: number) => ({
+    x: m[0] * x + m[2] * y + m[4],
+    y: m[1] * x + m[3] * y + m[5],
+  });
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const runScene = (zoom: number) => {
+    let curMat: Mat = [1, 0, 0, 1, 0, 0];
+    const stack: Mat[] = [];
+    let fillStyle: unknown = '#000';
+    let lastEllipseCenter: { x: number; y: number } | null = null;
+    let lastPathAnchor: { x: number; y: number } | null = null;
+    const ctx: Record<string, unknown> = {
+      canvas: { width, height },
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      get fillStyle() { return fillStyle; },
+      set fillStyle(v: unknown) { fillStyle = v; },
+      strokeStyle: '#000',
+      save: () => { stack.push([...curMat] as Mat); },
+      restore: () => { const prev = stack.pop(); if (prev) curMat = prev; },
+      translate: (dx: number, dy: number) => { curMat = mul(curMat, [1, 0, 0, 1, dx, dy]); },
+      rotate: (rad: number) => {
+        const c = Math.cos(rad), s = Math.sin(rad);
+        curMat = mul(curMat, [c, s, -s, c, 0, 0]);
+      },
+      scale: (sx: number, sy: number) => { curMat = mul(curMat, [sx, 0, 0, sy, 0, 0]); },
+      transform: (a: number, b: number, c: number, d: number, e: number, f: number) => {
+        curMat = mul(curMat, [a, b, c, d, e, f]);
+      },
+      getTransform: () => ({ a: curMat[0], b: curMat[1], c: curMat[2], d: curMat[3], e: curMat[4], f: curMat[5] }),
+      clearRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: (x: number, y: number) => {
+        if (fillStyle === '#fef08a') lastPathAnchor = applyPt(curMat, x, y);
+      },
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: (x: number, y: number) => {
+        if (fillStyle === '#334155') lastEllipseCenter = applyPt(curMat, x, y);
+      },
+      rect: noop,
+      roundRect: noop,
+      clip: noop,
+      setLineDash: noop,
+      createLinearGradient: makeGrad,
+      createRadialGradient: makeGrad,
+      measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+      fillRect: noop,
+      strokeRect: noop,
+      fill: () => {
+        if (fillStyle === '#fef08a' && !lastPathAnchor) lastPathAnchor = applyPt(curMat, 60, 50);
+      },
+      stroke: noop,
+      fillText: noop,
+      strokeText: noop,
+      drawImage: noop,
+    };
+    drawBlueprint2dScene({
+      ctx: ctx as unknown as CanvasRenderingContext2D,
+      width,
+      height,
+      shot: {
+        narration: 'Buffalo zoom test',
+        durationSec: 4,
+        background: 'blank_canvas',
+        cameraKeyframes: [
+          { t: 0, x: 50, y: 50, zoom },
+          { t: 1, x: 50, y: 50, zoom },
+        ],
+        backgroundShapes: [
+          { kind: 'ellipse', cx: 60, cy: 50, rx: 10, ry: 8, fill: '#334155', parallaxSpeed: 0.85 },
+          { kind: 'path', d: 'M 60 50 L 70 40 L 60 44 Z', fill: '#fef08a', parallaxSpeed: 0.85 },
+        ],
+      } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+      driverState: { intensity: 0.2, beatPulse: 0, energy: 0.2 } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+      globalSec: 1.0,
+      localSec: 1.0,
+      sceneProgress: 0.5,
+      primaryBg: '#0f172a',
+      secondaryBg: '#1e293b',
+      accentColor: '#38bdf8',
+      metallicAccent: '#fde68a',
+    });
+    assert.ok(lastEllipseCenter && lastPathAnchor, `Expected both ellipse and path horn to render at zoom=${zoom}`);
+    return {
+      dx: (lastPathAnchor as { x: number; y: number }).x - (lastEllipseCenter as { x: number; y: number }).x,
+      dy: (lastPathAnchor as { x: number; y: number }).y - (lastEllipseCenter as { x: number; y: number }).y,
+    };
+  };
+
+  const base = runScene(1.0);
+  const zoomed = runScene(1.3);
+  assert.ok(
+    Math.abs(zoomed.dx - base.dx) < 25 && Math.abs(zoomed.dy - base.dy) < 25,
+    `Expected path horn to track ellipse head under zoom without top-left drift (base=${base.dx.toFixed(1)},${base.dy.toFixed(1)} vs zoomed=${zoomed.dx.toFixed(1)},${zoomed.dy.toFixed(1)})`,
+  );
+});
+
+test('Bug 2: Zoomed cameraKeyframes pan draws backgroundShapes once (no 3-copy edge wrapping), while orbit360 keeps seamless wrap', () => {
+  const width = 1280;
+  const height = 720;
+  const countFaceDraws = (shotExtra: Record<string, unknown>) => {
+    let faceFillCount = 0;
+    let fillStyle: unknown = '#000';
+    const noop = () => {};
+    const makeGrad = () => ({ addColorStop: noop });
+    const ctx: Record<string, unknown> = {
+      canvas: { width, height },
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      get fillStyle() { return fillStyle; },
+      set fillStyle(v: unknown) { fillStyle = v; },
+      strokeStyle: '#000',
+      save: noop,
+      restore: noop,
+      translate: noop,
+      rotate: noop,
+      scale: noop,
+      transform: noop,
+      clearRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: noop,
+      rect: noop,
+      roundRect: noop,
+      clip: noop,
+      setLineDash: noop,
+      createLinearGradient: makeGrad,
+      createRadialGradient: makeGrad,
+      measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+      fillRect: noop,
+      strokeRect: noop,
+      fill: () => { if (fillStyle === '#eab308') faceFillCount++; },
+      stroke: noop,
+      fillText: noop,
+      strokeText: noop,
+      drawImage: noop,
+    };
+    drawBlueprint2dScene({
+      ctx: ctx as unknown as CanvasRenderingContext2D,
+      width,
+      height,
+      shot: {
+        narration: 'Close-up pan test',
+        durationSec: 4,
+        background: 'blank_canvas',
+        backgroundShapes: [
+          { kind: 'circle', cx: 50, cy: 50, r: 22, fill: '#eab308', parallaxSpeed: 0.85 },
+        ],
+        ...shotExtra,
+      } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+      driverState: { intensity: 0.2, beatPulse: 0, energy: 0.2 } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+      globalSec: 1.0,
+      localSec: 1.0,
+      sceneProgress: 0.5,
+      primaryBg: '#0f172a',
+      secondaryBg: '#1e293b',
+      accentColor: '#38bdf8',
+      metallicAccent: '#fde68a',
+    });
+    return faceFillCount;
+  };
+
+  const panDraws = countFaceDraws({
+    cameraKeyframes: [
+      { t: 0, x: 46, y: 50, zoom: 1.14 },
+      { t: 1, x: 54, y: 50, zoom: 1.14 },
+    ],
+  });
+  assert.equal(panDraws, 1, `Expected close-up pan/zoom shape to draw exactly once without tiling, got ${panDraws}`);
+
+  const orbitDraws = countFaceDraws({
+    cameraMove: 'orbit360',
+    cameraAngle: 'orbit360',
+  });
+  assert.equal(orbitDraws, 3, `Expected orbit360 camera to preserve 3-copy seamless parallax wrapping, got ${orbitDraws}`);
+});
+
+test('Bug 3: Traveling custom character stays uniformly scaled (no non-uniform shear) during fromX -> toX run', () => {
+  const width = 1280;
+  const height = 720;
+  type Mat = [number, number, number, number, number, number];
+  const mul = (a: Mat, b: Mat): Mat => [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+  let curMat: Mat = [1, 0, 0, 1, 0, 0];
+  const stack: Mat[] = [];
+  let fillStyle: unknown = '#000';
+  let torsoSkewDot: number | null = null;
+  let capeSkewDot: number | null = null;
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const ctx: Record<string, unknown> = {
+    canvas: { width, height },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return fillStyle; },
+    set fillStyle(v: unknown) { fillStyle = v; },
+    strokeStyle: '#000',
+    save: () => { stack.push([...curMat] as Mat); },
+    restore: () => { const prev = stack.pop(); if (prev) curMat = prev; },
+    translate: (dx: number, dy: number) => {
+      if (Number.isFinite(dx) && Number.isFinite(dy)) curMat = mul(curMat, [1, 0, 0, 1, dx, dy]);
+    },
+    rotate: (rad: number) => {
+      if (!Number.isFinite(rad)) return;
+      const c = Math.cos(rad), s = Math.sin(rad);
+      curMat = mul(curMat, [c, s, -s, c, 0, 0]);
+    },
+    scale: (sx: number, sy: number) => {
+      if (Number.isFinite(sx) && Number.isFinite(sy)) curMat = mul(curMat, [sx, 0, 0, sy, 0, 0]);
+    },
+    transform: (a: number, b: number, c: number, d: number, e: number, f: number) => {
+      if ([a, b, c, d, e, f].every(Number.isFinite)) curMat = mul(curMat, [a, b, c, d, e, f]);
+    },
+    getTransform: () => ({ a: curMat[0], b: curMat[1], c: curMat[2], d: curMat[3], e: curMat[4], f: curMat[5] }),
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    roundRect: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      // Normalized dot product of local X axis (a,b) and Y axis (c,d): 0 = strictly orthogonal (zero skew/shear)
+      const normX = Math.hypot(curMat[0], curMat[1]) || 1;
+      const normY = Math.hypot(curMat[2], curMat[3]) || 1;
+      const dot = Math.abs((curMat[0] * curMat[2] + curMat[1] * curMat[3]) / (normX * normY));
+      if (fillStyle === '#dc2626') torsoSkewDot = dot;
+      if (fillStyle === '#7c3aed') capeSkewDot = dot;
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width,
+    height,
+    shot: {
+      narration: 'Hero runs across the village',
+      durationSec: 4,
+      background: 'blank_canvas',
+      characters: [
+        {
+          characterId: 'rakshak',
+          style: 'custom',
+          action: 'running',
+          facing: 'right',
+          fromX: 0.2,
+          toX: 0.55,
+          y: 0.8,
+          customShapes: [
+            { partRole: 'cape', kind: 'rounded_rect', x: -8, y: 18, w: 18, h: 48, fill: '#7c3aed' },
+            { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 12, w: 28, h: 44, fill: '#dc2626' },
+            { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#f1c27d' },
+            { partRole: 'left_arm', kind: 'rounded_rect', x: -16, y: 12, w: 10, h: 32, fill: '#f1c27d' },
+            { partRole: 'right_arm', kind: 'rounded_rect', x: 16, y: 12, w: 10, h: 32, fill: '#f1c27d' },
+          ],
+        },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: { intensity: 0.3, beatPulse: 0, energy: 0.3 } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.5,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#38bdf8',
+    metallicAccent: '#fde68a',
+  });
+
+  assert.ok(torsoSkewDot !== null, 'Expected traveling custom torso to render');
+  assert.ok(
+    (torsoSkewDot as number) < 0.02,
+    `Expected zero affine skew on traveling custom torso axes, got normalized dot=${(torsoSkewDot as number).toFixed(4)}`,
+  );
+  assert.ok(capeSkewDot !== null && (capeSkewDot as number) < 0.08, `Expected cape to stay nearly orthogonal, got ${capeSkewDot}`);
+});
+
+test('GA4 trackEvent is offline-safe and forwards events when window.gtag exists', () => {
+  // No window in Node test environment — must not throw
+  assert.doesNotThrow(() => trackEvent('blueprint_uploaded', { shots: 3 }));
+
+  const calls: unknown[][] = [];
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    gtag: (...args: unknown[]) => {
+      calls.push(args);
+    },
+  };
+  try {
+    trackEvent('sample_blueprint_downloaded', { version: 'v4.4' });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], ['event', 'sample_blueprint_downloaded', { version: 'v4.4' }]);
+
+    (globalThis as { window?: unknown }).window = {
+      gtag: () => {
+        throw new Error('blocked');
+      },
+    };
+    assert.doesNotThrow(() => trackEvent('audio_uploaded', { duration_sec: 12 }));
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
+
+
+
 

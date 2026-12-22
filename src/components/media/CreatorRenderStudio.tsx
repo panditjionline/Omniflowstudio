@@ -96,6 +96,7 @@ import {
   saveSmartAutoSelectBgm,
 } from '../../services/bgmLibraryStore';
 import { getActiveGeminiKeys } from '../../services/imageService';
+import { trackEvent } from '../../services/analytics';
 import { CustomAssetVaultCard } from './CustomAssetVaultCard';
 import {
   getCustomAssetVaultRevision,
@@ -4803,6 +4804,13 @@ export function CreatorRenderStudio({
                     ? 'Silent Voice + BGM'
                     : 'Silent Mode';
 
+        trackEvent('video_generate_started', {
+          studio: 'creator_render_studio',
+          aspect_ratio: activeRatio,
+          fps: activeFps,
+          resolution: activeRes,
+          shots: exportStoryboard.scenes?.length ?? 0,
+        });
         const result = await exportBrowserNativeMp4({
           storyboard: exportStoryboard,
           brand: activeBrand,
@@ -4874,6 +4882,13 @@ export function CreatorRenderStudio({
         });
 
         if (!isMountedRef.current) return;
+        trackEvent('video_generate_completed', {
+          studio: 'creator_render_studio',
+          aspect_ratio: activeRatio,
+          fps: result.fps,
+          extension: result.extension,
+          duration_sec: Math.round(result.durationSec),
+        });
         setExportResult(result);
         if (result.audioDiagnostic) {
           console.warn('[CreatorRenderStudio] Export audio diagnostic:', result.audioDiagnostic);
@@ -7498,6 +7513,11 @@ export function CreatorRenderStudio({
 
       setUploadedAudio(uploadedClip);
       setUploadedAudioDurationSec(dur);
+      trackEvent('audio_uploaded', {
+        mime_type: mimeType,
+        duration_sec: Math.round(dur),
+        size_kb: Math.max(1, Math.round(file.size / 1024)),
+      });
       const nextPrefs: RenderAudioPrefs = {
         ...audioPrefs,
         mode: 'upload_audio',

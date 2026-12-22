@@ -2096,6 +2096,47 @@ export function sanitizeBlueprintShotSpec(
 
   // 2. Character normalization, safe-zone clamping, lane separation & facial Z-order protection
   if (Array.isArray(nextShot.characters) && nextShot.characters.length > 0) {
+    // Detect intentionally authored multi-row grounded layouts (e.g., 4 chars at y:0.55 + 4 at y:0.80)
+    // so lockFeetToGround does NOT collapse elevated upper rows down onto [0.78, 0.88].
+    const hasAuthoredMultiRowGroundSanitizer = (() => {
+      const eligibleYs: number[] = [];
+      for (const rc of nextShot.characters) {
+        if (rc.insideProp) continue;
+        if (rc.action === 'flying' || rc.floating === true || rc.gravity === false) continue;
+        if (rc.inWater === true || rc.action === 'swimming' || rc.walkOnWater === true) continue;
+        if (rc.pose === 'seated' || rc.action === 'driving' || rc.action === 'jumping') continue;
+        if (
+          typeof rc.fromY === 'number' &&
+          typeof rc.toY === 'number' &&
+          Number.isFinite(rc.fromY) &&
+          Number.isFinite(rc.toY) &&
+          Math.abs(rc.fromY - rc.toY) > 0.04
+        ) {
+          continue;
+        }
+        if (typeof rc.y === 'number' && Number.isFinite(rc.y)) {
+          eligibleYs.push(rc.y);
+        }
+      }
+      if (eligibleYs.length < 3) return false;
+      eligibleYs.sort((a, b) => a - b);
+      const clusters: Array<{ mean: number; count: number }> = [];
+      for (const yv of eligibleYs) {
+        const match = clusters.find((c) => Math.abs(c.mean - yv) <= 0.06);
+        if (match) {
+          match.mean = (match.mean * match.count + yv) / (match.count + 1);
+          match.count += 1;
+        } else {
+          clusters.push({ mean: yv, count: 1 });
+        }
+      }
+      return (
+        clusters.length >= 2 &&
+        clusters.some((c) => c.count >= 2) &&
+        clusters[clusters.length - 1].mean - clusters[0].mean >= 0.12
+      );
+    })();
+
     const chars: BlueprintCharacterSpec[] = nextShot.characters.map((rawChar, cIdx) => {
       const ch: BlueprintCharacterSpec = { ...rawChar };
       const charLabel = ch.name || ch.characterId || ch.id || `${shotLabel} Char #${cIdx + 1}`;
@@ -2248,11 +2289,20 @@ export function sanitizeBlueprintShotSpec(
           // Preserve elevated seat coordinates on moving chariots, vehicles, thrones, and mounts
           ch.y = round3(clampNum(ch.y, 0.45, 0.88));
         } else if (!waterAnalysis && ch.lockFeetToGround !== false && !String(ch.characterId || '').startsWith('auto_crowd_')) {
-          // Keep grounded hero characters planted strictly on the ground plane (never perched on background rocks)
-          const clampedFootY = round3(clampNum(ch.y, 0.78, 0.88));
-          if (Math.abs(clampedFootY - ch.y) > 0.005) {
-            ch.y = clampedFootY;
-            repairs.push(`${shotLabel}: grounded "${charLabel}" Y cleanly onto stage footY.`);
+          if (hasAuthoredMultiRowGroundSanitizer) {
+            // Preserve intentional multi-row grid elevations (e.g., upper row y: 0.55, lower row y: 0.80)
+            const clampedRowY = round3(clampNum(ch.y, 0.35, 0.88));
+            if (Math.abs(clampedRowY - ch.y) > 0.005) {
+              ch.y = clampedRowY;
+              repairs.push(`${shotLabel}: clamped multi-row "${charLabel}" Y safely inside [0.35..0.88].`);
+            }
+          } else {
+            // Keep single-row grounded hero characters planted strictly on the ground plane
+            const clampedFootY = round3(clampNum(ch.y, 0.78, 0.88));
+            if (Math.abs(clampedFootY - ch.y) > 0.005) {
+              ch.y = clampedFootY;
+              repairs.push(`${shotLabel}: grounded "${charLabel}" Y cleanly onto stage footY.`);
+            }
           }
         }
       }
@@ -2349,87 +2399,110 @@ export function sanitizeBlueprintShotSpec(
       );
 
     if (groundedIndices.length >= 2) {
-      const count = groundedIndices.length;
-      let targetLanes: number[];
-      let minGap: number;
-      if (count === 2) {
-        targetLanes = isPortrait ? [0.26, 0.74] : [0.25, 0.75];
-        minGap = isPortrait ? 0.28 : 0.32;
-      } else if (count === 3) {
-        targetLanes = isPortrait ? [0.19, 0.5, 0.81] : [0.18, 0.5, 0.82];
-        minGap = isPortrait ? 0.22 : 0.24;
-      } else if (count >= 8) {
-        // 8–24+ crowd: spread cleanly across 0.06..0.94 so no characters stack on 0.82
-        const span = 0.94 - 0.06;
-        targetLanes = Array.from({ length: count }, (_, i) => round3(0.06 + (i / (count - 1)) * span));
-        minGap = round3((span / (count - 1)) * 0.65);
-      } else {
-        // 4–7 characters: spread evenly across 0.10..0.90
-        const span = 0.90 - 0.10;
-        targetLanes = Array.from({ length: count }, (_, i) => round3(0.10 + (i / (count - 1)) * span));
-        minGap = round3((span / (count - 1)) * 0.72);
-      }
-
-      const sortedByX = [...groundedIndices].sort((a, b) => {
-        const ax = a.c.x ?? a.c.fromX ?? defaultPositionToX(a.c.position);
-        const bx = b.c.x ?? b.c.fromX ?? defaultPositionToX(b.c.position);
-        return ax - bx;
-      });
-
-      let hasOverlap = false;
-      for (let i = 0; i < sortedByX.length - 1; i++) {
-        const ax = sortedByX[i].c.x ?? sortedByX[i].c.fromX ?? defaultPositionToX(sortedByX[i].c.position);
-        const bx =
-          sortedByX[i + 1].c.x ??
-          sortedByX[i + 1].c.fromX ??
-          defaultPositionToX(sortedByX[i + 1].c.position);
-        if (Math.abs(bx - ax) < minGap) {
-          hasOverlap = true;
-          break;
+      const separateRowLanes = (rowEntries: typeof groundedIndices) => {
+        if (rowEntries.length < 2) return;
+        const count = rowEntries.length;
+        let targetLanes: number[];
+        let minGap: number;
+        if (count === 2) {
+          targetLanes = isPortrait ? [0.26, 0.74] : [0.25, 0.75];
+          minGap = isPortrait ? 0.28 : 0.32;
+        } else if (count === 3) {
+          targetLanes = isPortrait ? [0.19, 0.5, 0.81] : [0.18, 0.5, 0.82];
+          minGap = isPortrait ? 0.22 : 0.24;
+        } else if (count >= 8) {
+          // 8–24+ crowd: spread cleanly across 0.06..0.94 so no characters stack on 0.82
+          const span = 0.94 - 0.06;
+          targetLanes = Array.from({ length: count }, (_, i) => round3(0.06 + (i / (count - 1)) * span));
+          minGap = round3((span / (count - 1)) * 0.65);
+        } else {
+          // 4–7 characters: spread evenly across 0.10..0.90
+          const span = 0.90 - 0.10;
+          targetLanes = Array.from({ length: count }, (_, i) => round3(0.10 + (i / (count - 1)) * span));
+          minGap = round3((span / (count - 1)) * 0.72);
         }
-      }
 
-      if (hasOverlap) {
-        sortedByX.forEach((entry, laneIdx) => {
-          const laneX = targetLanes[Math.min(laneIdx, targetLanes.length - 1)];
-          entry.c.x = laneX;
-          entry.c.position = xToLogicalPosition(laneX);
+        const sortedByX = [...rowEntries].sort((a, b) => {
+          const ax = a.c.x ?? a.c.fromX ?? defaultPositionToX(a.c.position);
+          const bx = b.c.x ?? b.c.fromX ?? defaultPositionToX(b.c.position);
+          return ax - bx;
         });
-        repairs.push(
-          `${shotLabel}: separated ${groundedIndices.length} overlapping characters into clean ${aspectRatio} lanes.`,
-        );
-      }
 
-      // Confine walkers (`fromX -> toX`) inside their own lane corridor so they never cross companions
-      const edgeMin = count >= 8 ? 0.06 : count >= 4 ? 0.08 : 0.12;
-      const edgeMax = count >= 8 ? 0.94 : count >= 4 ? 0.92 : 0.88;
-      const corridorPad = count >= 8 ? 0.01 : count >= 4 ? 0.02 : 0.04;
-      sortedByX.forEach((entry, laneIdx) => {
-        const ch = entry.c;
-        if (typeof ch.fromX !== 'number' && typeof ch.toX !== 'number') return;
-        const leftBound =
-          laneIdx === 0
-            ? edgeMin
-            : ((sortedByX[laneIdx - 1].c.x ?? targetLanes[laneIdx - 1]) +
-                (ch.x ?? targetLanes[laneIdx])) *
-                0.5 +
-              corridorPad;
-        const rightBound =
-          laneIdx === sortedByX.length - 1
-            ? edgeMax
-            : ((ch.x ?? targetLanes[laneIdx]) +
-                (sortedByX[laneIdx + 1].c.x ?? targetLanes[Math.min(laneIdx + 1, targetLanes.length - 1)])) *
-                0.5 -
-              corridorPad;
-        const safeMin = Math.min(leftBound, rightBound);
-        const safeMax = Math.max(leftBound, rightBound);
-        if (typeof ch.fromX === 'number') {
-          ch.fromX = round3(clampNum(ch.fromX, safeMin, safeMax));
+        let hasOverlap = false;
+        for (let i = 0; i < sortedByX.length - 1; i++) {
+          const ax = sortedByX[i].c.x ?? sortedByX[i].c.fromX ?? defaultPositionToX(sortedByX[i].c.position);
+          const bx =
+            sortedByX[i + 1].c.x ??
+            sortedByX[i + 1].c.fromX ??
+            defaultPositionToX(sortedByX[i + 1].c.position);
+          if (Math.abs(bx - ax) < minGap) {
+            hasOverlap = true;
+            break;
+          }
         }
-        if (typeof ch.toX === 'number') {
-          ch.toX = round3(clampNum(ch.toX, safeMin, safeMax));
+
+        if (hasOverlap) {
+          sortedByX.forEach((entry, laneIdx) => {
+            const laneX = targetLanes[Math.min(laneIdx, targetLanes.length - 1)];
+            entry.c.x = laneX;
+            entry.c.position = xToLogicalPosition(laneX);
+          });
+          repairs.push(
+            `${shotLabel}: separated ${rowEntries.length} overlapping characters into clean ${aspectRatio} lanes.`,
+          );
         }
-      });
+
+        // Confine walkers (`fromX -> toX`) inside their own lane corridor so they never cross companions
+        const edgeMin = count >= 8 ? 0.06 : count >= 4 ? 0.08 : 0.12;
+        const edgeMax = count >= 8 ? 0.94 : count >= 4 ? 0.92 : 0.88;
+        const corridorPad = count >= 8 ? 0.01 : count >= 4 ? 0.02 : 0.04;
+        sortedByX.forEach((entry, laneIdx) => {
+          const ch = entry.c;
+          if (typeof ch.fromX !== 'number' && typeof ch.toX !== 'number') return;
+          const leftBound =
+            laneIdx === 0
+              ? edgeMin
+              : ((sortedByX[laneIdx - 1].c.x ?? targetLanes[laneIdx - 1]) +
+                  (ch.x ?? targetLanes[laneIdx])) *
+                  0.5 +
+                corridorPad;
+          const rightBound =
+            laneIdx === sortedByX.length - 1
+              ? edgeMax
+              : ((ch.x ?? targetLanes[laneIdx]) +
+                  (sortedByX[laneIdx + 1].c.x ?? targetLanes[Math.min(laneIdx + 1, targetLanes.length - 1)])) *
+                  0.5 -
+                corridorPad;
+          const safeMin = Math.min(leftBound, rightBound);
+          const safeMax = Math.max(leftBound, rightBound);
+          if (typeof ch.fromX === 'number') {
+            ch.fromX = round3(clampNum(ch.fromX, safeMin, safeMax));
+          }
+          if (typeof ch.toX === 'number') {
+            ch.toX = round3(clampNum(ch.toX, safeMin, safeMax));
+          }
+        });
+      };
+
+      if (hasAuthoredMultiRowGroundSanitizer) {
+        const rows: Array<{ meanY: number; entries: typeof groundedIndices }> = [];
+        for (const entry of groundedIndices) {
+          const ey = typeof entry.c.y === 'number' && Number.isFinite(entry.c.y) ? entry.c.y : 0.82;
+          const matchedRow = rows.find((r) => Math.abs(r.meanY - ey) <= 0.06);
+          if (matchedRow) {
+            const n = matchedRow.entries.length;
+            matchedRow.meanY = (matchedRow.meanY * n + ey) / (n + 1);
+            matchedRow.entries.push(entry);
+          } else {
+            rows.push({ meanY: ey, entries: [entry] });
+          }
+        }
+        for (const row of rows) {
+          separateRowLanes(row.entries);
+        }
+      } else {
+        separateRowLanes(groundedIndices);
+      }
     }
 
     // Auto-Facing Dialogue: explicit `facing` ALWAYS wins; omitted `facing` on standing characters in `talking`/`speaking`/`explaining` auto-orients speakers toward counterpart

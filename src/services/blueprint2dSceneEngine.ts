@@ -10328,7 +10328,15 @@ function drawBlueprintCharacter2D(
   }
   const bodyWidthMod = 1 + (bodyBuildScaleX - 1) * 0.85;
   const profileBodyNarrow = turnXf.foreshortenX;
-  const visualProfileBodyNarrow = computeBoundedTurnBodyScaleX(profileBodyNarrow);
+  // Rotating joints (torsoLeanRad 11°/4°, headRotRad, arm rotation) inside a non-uniform scaleX < scaleY
+  // produce mathematical affine skew/shear. Keep articulated custom rigs uniformly scaled during travel/side/3Q views.
+  const isArticulatedCustomUniformScale =
+    (artStyle === 'custom' || hasArticulatedCustomRigShapes(spec)) &&
+    Boolean(charMultiView.shapes && charMultiView.shapes.length > 0) &&
+    (isWalking || isRunningAction || isSideProfile || isThreeQuarterFacing || charMultiView.usesAuthoredSideView);
+  const visualProfileBodyNarrow = isArticulatedCustomUniformScale
+    ? 1
+    : computeBoundedTurnBodyScaleX(profileBodyNarrow);
   // Clean transform order around local pivot `(0,0)`: rotate first (rigidly in uniform space), then apply bounded horizontal projection (>= 0.72 floor)
   ctx.scale(
     effectiveScale * flipX * bodyWidthMod * visualProfileBodyNarrow * charPhys.scaleX * jumpState.squashX,
@@ -16297,10 +16305,11 @@ function computeCustomArmShoulderSnap(
     const socketX = side * Math.max(2.5, torsoHalfW - proportionalInset);
     const socketY = shoulderY + Math.max(2, Math.min(5, torsoHalfW * 0.14));
     const innerEdgeX = side < 0 ? armMaxX : armMinX;
-    if (side < 0 ? innerEdgeX < socketX - 1 : innerEdgeX > socketX + 1) {
+    // Allow a small authored tolerance so already-attached stylized/angled arms are not nudged away from the seam.
+    if (side < 0 ? innerEdgeX < socketX - 3.5 : innerEdgeX > socketX + 3.5) {
       snapDx = socketX - innerEdgeX;
     }
-    if (armMinY > socketY + 3.5 || armMaxY < socketY - 3.5) {
+    if (armMinY > socketY + 6 || armMaxY < socketY - 6) {
       snapDy = socketY - armMinY;
     }
   }
@@ -17400,6 +17409,7 @@ interface ClampedShapeClipSnapshot {
   scaleX: number;
   scaleY: number;
   dimScale: number;
+  cornerRadiusScale?: number;
   wPx: number;
   hPx: number;
   rPx: number;
@@ -17435,6 +17445,7 @@ function applyPreviousClampedShapeClipInContainerSpace(
     scaleX,
     scaleY,
     dimScale,
+    cornerRadiusScale,
     wPx,
     hPx,
     rawRBase,
@@ -17600,7 +17611,7 @@ function applyPreviousClampedShapeClipInContainerSpace(
     const w = (s.w ?? 18) * scaleX;
     const h = (s.h ?? 12) * scaleY;
     const rawRoundR = s.borderRadius ?? (s as BlueprintCustomShape & { rx?: number }).rx ?? s.r ?? 4;
-    const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, rawRoundR * dimScale);
+    const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, rawRoundR * (cornerRadiusScale ?? dimScale));
     drawRoundedRect(ctx, -w / 2, -h / 2, w, h, rr);
     ctx.clip();
   } else if (shapeKind === 'wedge') {
@@ -17764,6 +17775,8 @@ function drawClampedCustomShapes(
     cameraPitchDeg?: number;
     /** Opt-in: softens flat bottom chord on filled upper-crown hair arcs using a gentle quadratic curve */
     softenHairArcBottom?: boolean;
+    /** Optional scale factor for rounded_rect borderRadius (defaults to dimScale for entity-local shapes) */
+    cornerRadiusScale?: number;
   } = {},
 ): void {
   const {
@@ -17791,9 +17804,14 @@ function drawClampedCustomShapes(
     cameraOrbitDeg,
     cameraPitchDeg,
     softenHairArcBottom = false,
+    cornerRadiusScale,
   } = opts;
   if (clipDepth > BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) return;
   const dimScale = Math.min(Math.abs(scaleX), Math.abs(scaleY));
+  const rrScale =
+    typeof cornerRadiusScale === 'number' && Number.isFinite(cornerRadiusScale)
+      ? cornerRadiusScale
+      : dimScale;
   const fgFade = Math.max(0, Math.min(1, foregroundOpacity));
 
   ctx.save();
@@ -17858,6 +17876,13 @@ function drawClampedCustomShapes(
       }
       if (axNum === undefined) axNum = sxSum / sh.points.length;
       if (ayNum === undefined) ayNum = sySum / sh.points.length;
+    }
+    if ((axNum === undefined || ayNum === undefined) && typeof sh.d === 'string' && sh.d.trim()) {
+      const pb = parseSvgPathLocalBounds(sh.d);
+      if (pb) {
+        if (axNum === undefined && Number.isFinite(pb.cx)) axNum = pb.cx;
+        if (ayNum === undefined && Number.isFinite(pb.cy)) ayNum = pb.cy;
+      }
     }
     const baseAnchorX = offsetX + (axNum ?? 0) * scaleX;
     const baseAnchorY = offsetY + (ayNum ?? 0) * scaleY;
@@ -18003,8 +18028,43 @@ function drawClampedCustomShapes(
         : 1;
     const baseTx = offsetX + sx * scaleX;
     const baseTy = offsetY + sy * scaleY;
-    const zoomPullX = planeScale !== 1 ? (baseTx - parallaxPivotX) * (planeScale - 1) : 0;
-    const zoomPullY = planeScale !== 1 ? (baseTy - parallaxPivotY) * (planeScale - 1) : 0;
+    // Match zoom pull anchor to each shape's true visual bbox center so `path`/`bezier`/`polygon` shapes
+    // without explicit x/y (coordinates embedded in `s.d` or `s.points`) never drift from `ellipse`/`rounded_rect`.
+    let zoomAnchorX = baseTx;
+    let zoomAnchorY = baseTy;
+    if (planeScale !== 1) {
+      const hasExplicitPiv =
+        (typeof s.pivotX === 'number' && Number.isFinite(s.pivotX)) ||
+        (typeof s.pivotY === 'number' && Number.isFinite(s.pivotY));
+      if (!hasExplicitPiv && (shapeKind === 'path' || shapeKind === 'bezier') && typeof s.d === 'string' && s.d.trim()) {
+        const firstMoveMatch = /^\s*M\s*([-+]?(?:\d*\.\d+|\d+))[\s,]+([-+]?(?:\d*\.\d+|\d+))/i.exec(s.d);
+        const motionKind = typeof s.motion === 'string' ? s.motion : s.motion?.type;
+        const startsAtOriginRotate =
+          motionKind === 'rotate' &&
+          Boolean(firstMoveMatch) &&
+          Math.hypot(Number(firstMoveMatch![1]), Number(firstMoveMatch![2])) <= 6;
+        if (!startsAtOriginRotate) {
+          const pb = parseSvgPathLocalBounds(s.d);
+          if (pb && Number.isFinite(pb.cx) && Number.isFinite(pb.cy) && Math.hypot(pb.cx, pb.cy) > 0.5) {
+            zoomAnchorX = baseTx + pb.cx * scaleX;
+            zoomAnchorY = baseTy + pb.cy * scaleY;
+          }
+        }
+      } else if (!hasExplicitPiv && Array.isArray(s.points) && s.points.length > 0 && sx === 0 && sy === 0) {
+        let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+        for (const rawPt of s.points) {
+          const pt = getShapePointXY(rawPt);
+          if (Number.isFinite(pt.x)) { if (pt.x < pMinX) pMinX = pt.x; if (pt.x > pMaxX) pMaxX = pt.x; }
+          if (Number.isFinite(pt.y)) { if (pt.y < pMinY) pMinY = pt.y; if (pt.y > pMaxY) pMaxY = pt.y; }
+        }
+        if (Number.isFinite(pMinX) && Number.isFinite(pMaxX) && Number.isFinite(pMinY) && Number.isFinite(pMaxY)) {
+          zoomAnchorX = baseTx + ((pMinX + pMaxX) * 0.5 - sx) * scaleX;
+          zoomAnchorY = baseTy + ((pMinY + pMaxY) * 0.5 - sy) * scaleY;
+        }
+      }
+    }
+    const zoomPullX = planeScale !== 1 ? (zoomAnchorX - parallaxPivotX) * (planeScale - 1) : 0;
+    const zoomPullY = planeScale !== 1 ? (zoomAnchorY - parallaxPivotY) * (planeScale - 1) : 0;
     const pDx = (pSpeed !== 0 ? parallaxBaseX * pSpeed : 0) + zoomPullX;
     const pDy = (pSpeed !== 0 ? parallaxBaseY * pSpeed : 0) + zoomPullY;
     const tx = baseTx + mot.dx + pDx;
@@ -19107,7 +19167,7 @@ function drawClampedCustomShapes(
       const w = (s.w ?? 18) * scaleX;
       const h = (s.h ?? 12) * scaleY;
       const rawRoundR = s.borderRadius ?? (s as BlueprintCustomShape & { rx?: number }).rx ?? s.r ?? 4;
-      const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, rawRoundR * dimScale);
+      const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, rawRoundR * rrScale);
       if (shouldExtrudeVolProp && solidShapeHex) {
         drawPseudo3dExtrusionPolygon(ctx, {
           x: -w / 2,
@@ -19458,7 +19518,7 @@ function drawClampedCustomShapes(
       } else if (shapeKind === 'rounded_rect') {
         const w = (s.w ?? 18) * scaleX;
         const h = (s.h ?? 12) * scaleY;
-        const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, (s.borderRadius ?? s.r ?? 4) * dimScale);
+        const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, (s.borderRadius ?? s.r ?? 4) * rrScale);
         drawRoundedRect(ctx, -w / 2, -h / 2, w, h, rr);
         hasMaskPath = true;
       } else if (shapeKind === 'circle') {
@@ -19557,6 +19617,7 @@ function drawClampedCustomShapes(
             volumetricOpts: effVolOpts,
             cameraOrbitDeg: volOrbitDeg,
             cameraPitchDeg: volPitchDeg,
+            cornerRadiusScale: rrScale,
           });
         }
       }
@@ -19593,6 +19654,7 @@ function drawClampedCustomShapes(
           volumetricOpts: effVolOpts,
           cameraOrbitDeg: volOrbitDeg,
           cameraPitchDeg: volPitchDeg,
+          cornerRadiusScale: rrScale,
         });
       }
       ctx.restore();
@@ -19619,6 +19681,7 @@ function drawClampedCustomShapes(
             scaleX,
             scaleY,
             dimScale,
+            cornerRadiusScale: rrScale,
             wPx,
             hPx,
             rPx,
@@ -21487,6 +21550,27 @@ function drawArticulatedCustomCharacter2D(
     let eyeZoneTinyCount = 0;
     let mouthZoneTinyCount = 0;
     const headNestedEyeCap = Math.min(18, Math.max(14, detectedHead.rx * 0.82));
+    // When explicit `partRole: "eyes"` exist (e.g. a tall sheet-ghost whose `detectedHead` covers the whole body),
+    // split eye vs mouth strictly below the actual eye cluster center rather than the torso/sheet midpoint.
+    let explicitEyesCenterY: number | null = null;
+    if (buckets.eyes.length > 0) {
+      let eySum = 0;
+      let eyCount = 0;
+      for (const es of buckets.eyes) {
+        const eb = measureShapeBox(es);
+        if (eb && Number.isFinite(eb.cy)) {
+          eySum += eb.cy;
+          eyCount++;
+        }
+      }
+      if (eyCount > 0) explicitEyesCenterY = eySum / eyCount;
+    }
+    const mouthSplitY =
+      explicitEyesCenterY !== null
+        ? explicitEyesCenterY + 3
+        : detectedHead.cy + detectedHead.ry * 0.14;
+    const centeredMouthMaxDim = Math.min(24, Math.max(18, detectedHead.ry * 0.95));
+
     for (const s of normalized) {
       if (
         s === detectedHead.contourShape ||
@@ -21524,14 +21608,19 @@ function drawArticulatedCustomCharacter2D(
           lineLen <= 16 &&
           Math.abs(ly2 - ly1) <= 6 &&
           lineNormDist <= 0.88 &&
-          midY > detectedHead.cy + detectedHead.ry * 0.14
+          midY > mouthSplitY
         ) {
           mouthZoneTinyCount++;
         }
         continue;
       }
       const measured =
-        k === 'path' || k === 'bezier' || String(k) === 'polyline' || k === 'polygon' || (s.x === undefined && s.y === undefined)
+        k === 'path' ||
+        k === 'bezier' ||
+        k === 'ellipse' ||
+        String(k) === 'polyline' ||
+        k === 'polygon' ||
+        (s.x === undefined && s.y === undefined)
           ? measureShapeBox(s)
           : null;
       const sx = measured ? measured.cx : s.x ?? 0;
@@ -21540,15 +21629,34 @@ function drawArticulatedCustomCharacter2D(
         ? Math.max(measured.rx * 2, measured.ry * 2)
         : k === 'circle' || k === 'ring'
           ? (s.outerRadius ?? s.r ?? 0) * 2
-          : Math.max(s.w ?? 0, s.h ?? 0, s.r ?? 0);
+          : Math.max(
+              s.w ?? 0,
+              s.h ?? 0,
+              s.r ?? 0,
+              typeof s.rx === 'number' && Number.isFinite(s.rx) ? Math.abs(s.rx) * 2 : 0,
+              typeof s.ry === 'number' && Number.isFinite(s.ry) ? Math.abs(s.ry) * 2 : 0,
+            );
       const normDist = Math.hypot(
         (sx - detectedHead.cx) / Math.max(10, detectedHead.rx),
         (sy - detectedHead.cy) / Math.max(10, detectedHead.ry),
       );
+      const isCenteredMouthCandidate =
+        isHeadTaggedChild &&
+        (k === 'ellipse' || k === 'circle' || k === 'rounded_rect' || k === 'path' || k === 'bezier' || k === 'arc') &&
+        Math.abs(sx - detectedHead.cx) <= Math.max(8, detectedHead.rx * 0.35) &&
+        sy > mouthSplitY &&
+        sy <= (explicitEyesCenterY !== null ? explicitEyesCenterY + Math.max(28, detectedHead.ry * 0.95) : detectedHead.cy + detectedHead.ry * 0.88) &&
+        maxDim > 0 &&
+        maxDim <= centeredMouthMaxDim &&
+        normDist <= 0.92;
+      if (isCenteredMouthCandidate) {
+        mouthZoneTinyCount++;
+        continue;
+      }
       const maxAllowedDim = isHeadTaggedChild ? headNestedEyeCap : 14;
       const maxAllowedNormDist = isHeadTaggedChild ? 0.88 : 0.92;
       if (maxDim > 0 && maxDim <= maxAllowedDim && normDist <= maxAllowedNormDist) {
-        if (sy <= detectedHead.cy + detectedHead.ry * 0.14) {
+        if (sy <= mouthSplitY) {
           // Exclude small hair tufts / crown ornaments sitting high above the brow line
           if (!isHeadTaggedChild || sy >= detectedHead.cy - detectedHead.ry * 0.52) {
             eyeZoneTinyCount++;
@@ -22237,10 +22345,10 @@ function drawArticulatedCustomCharacter2D(
     if (buckets.cape.length === 0) return;
     const [px, py] = getPivot(buckets.cape, 0, shoulderY - 4, 'cape');
     const capeSway =
-      Math.sin(globalSec * (isFlying ? 7.2 : 3.2)) * (isFlying ? 0.14 : isWalking ? 0.08 : 0.035);
+      Math.sin(globalSec * (isFlying ? 7.2 : 3.2)) * (isFlying ? 0.14 : isWalking ? 0.06 : 0.03);
     const capeHemShear =
       Math.sin(globalSec * (isFlying ? 8.6 : 4.2) + 0.85) *
-      (isFlying ? 0.065 : isWalking ? 0.038 : 0.018);
+      (isFlying ? 0.055 : isWalking ? 0.022 : 0.012);
     const capeShapes = enforceSolid
       ? buckets.cape.map((s) => ({
           ...s,
@@ -22252,8 +22360,22 @@ function drawArticulatedCustomCharacter2D(
     if (enforceSolid) {
       ctx.globalAlpha = 1;
     }
-    ctx.translate(combatPose.recoilX, hipY + nonPelvisTorsoBobY + groundedPelvisShiftY);
-    ctx.rotate(torsoSwayRad + jumpState.torsoLeanRad + combatPose.torsoLeanRad);
+    // Keep cape transform strictly locked to upper body transform (`groundedPelvisShiftX` + quadruped bob/pitch when applicable).
+    const capeQuadGaitPhase = stride * (effectiveRigType === 'quadruped' && combatPose.isRunning ? 1.25 : 1.12);
+    const capeQuadSpineBobY =
+      effectiveRigType === 'quadruped' && isLocomoting
+        ? -Math.abs(Math.sin(capeQuadGaitPhase)) * (combatPose.isRunning ? 3.8 : 2.4)
+        : 0;
+    const capeQuadTorsoPitchRad =
+      effectiveRigType === 'quadruped' && isLocomoting
+        ? Math.sin(capeQuadGaitPhase * 2) * (combatPose.isRunning ? 0.072 : 0.024) * authoredQuadForwardSign
+        : 0;
+    ctx.translate(groundedPelvisShiftX, hipY + nonPelvisTorsoBobY + capeQuadSpineBobY + groundedPelvisShiftY);
+    ctx.rotate(
+      (effectiveRigType === 'quadruped' ? torsoSwayRad * 0.45 + capeQuadTorsoPitchRad : torsoSwayRad) +
+        jumpState.torsoLeanRad +
+        combatPose.torsoLeanRad,
+    );
     ctx.scale(breathScaleX, breathScaleY);
     ctx.translate(0, -hipY - breathLiftY * 0.5);
     ctx.translate(px, py);
@@ -25271,6 +25393,15 @@ function drawArticulatedCustomCharacter2D(
     }));
     ctx.save();
     ctx.globalAlpha = 1;
+    // Sync back-view cape with the upper body pelvis shift, lean, and breathing so it stays welded during travel.
+    ctx.translate(groundedPelvisShiftX, hipY + nonPelvisTorsoBobY + quadSpineBobY + groundedPelvisShiftY);
+    ctx.rotate(
+      (effectiveRigType === 'quadruped' ? torsoSwayRad * 0.45 + quadTorsoPitchRad : torsoSwayRad) +
+        jumpState.torsoLeanRad +
+        combatPose.torsoLeanRad,
+    );
+    ctx.scale(breathScaleX, breathScaleY);
+    ctx.translate(0, -hipY - breathLiftY * 0.5);
     ctx.translate(px, py);
     ctx.rotate(capeSway);
     ctx.transform(1, 0, capeHemShear, 1, 0, 0);
@@ -26283,6 +26414,7 @@ function drawArticulatedCustomCharacter2D(
         (detectedHead?.cy ?? -58) + 9,
       );
       const overrideCustomMouth =
+        spec.style !== 'custom' &&
         !isCreatureCustomRig &&
         !hasModularImageHead &&
         ['happy', 'laughing', 'shocked', 'surprised', 'angry', 'sad', 'focused', 'serious', 'confident'].includes(
@@ -26414,6 +26546,8 @@ interface BackgroundPillSafeFitContext {
   footerBrandText?: string;
   clipDecorBelowY?: number;
   clipDecorAboveY?: number;
+  /** Enable 3-copy modulo horizontal parallax tiling ONLY for continuous wrap cameras (e.g. `orbit360`). */
+  allowParallaxWrap?: boolean;
 }
 
 function drawBackgroundCustomShapes(
@@ -26688,8 +26822,64 @@ function drawBackgroundCustomShapes(
       }
     }
 
-    let changed = false;
+    const isDarkLowOpacityShadowRect = (sh: BlueprintCustomShape): boolean => {
+      const k = String(sh.kind || sh.type || '').toLowerCase();
+      if (k !== 'rect' && k !== 'rounded_rect') return false;
+      const op = typeof sh.opacity === 'number' && Number.isFinite(sh.opacity) ? sh.opacity : 1;
+      if (op > 0.6) return false;
+      const fill = typeof sh.fill === 'string' ? sh.fill.trim().toLowerCase() : '';
+      if (!fill || fill === 'none' || fill === 'transparent') return false;
+      const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(fill);
+      if (hexMatch) {
+        const h = hexMatch[1];
+        const r = parseInt(h.length === 3 ? h[0] + h[0] : h.slice(0, 2), 16) / 255;
+        const g = parseInt(h.length === 3 ? h[1] + h[1] : h.slice(2, 4), 16) / 255;
+        const b = parseInt(h.length === 3 ? h[2] + h[2] : h.slice(4, 6), 16) / 255;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18;
+      }
+      const rgbMatch = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i.exec(fill);
+      if (rgbMatch) {
+        const r = Number(rgbMatch[1]) / 255;
+        const g = Number(rgbMatch[2]) / 255;
+        const b = Number(rgbMatch[3]) / 255;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18;
+      }
+      return fill === 'black';
+    };
+
     const pctUnit = spaceMax / 100;
+    // Keep manual drop-shadow companion rects (e.g. x+1, y+1, fill:"#000000", opacity:0.35)
+    // in the exact same center-origin space as their paired foreground pill rect.
+    if (textMatchedCenterRects.size > 0) {
+      const centerMatchesSnapshot = Array.from(textMatchedCenterRects);
+      for (const bi of centerMatchesSnapshot) {
+        const bSh = inputShapes[bi];
+        if (typeof bSh.w !== 'number' || typeof bSh.h !== 'number') continue;
+        const bw = Math.abs(bSh.w);
+        const bh = Math.abs(bSh.h);
+        if (bw <= 0 || bh <= 0) continue;
+        const bx = typeof bSh.x === 'number' && Number.isFinite(bSh.x) ? bSh.x : 0;
+        const by = typeof bSh.y === 'number' && Number.isFinite(bSh.y) ? bSh.y : 0;
+        for (let si = Math.max(0, bi - 3); si <= Math.min(inputShapes.length - 1, bi + 3); si++) {
+          if (si === bi || textMatchedCenterRects.has(si)) continue;
+          const sSh = inputShapes[si];
+          if (!isDarkLowOpacityShadowRect(sSh)) continue;
+          if (typeof sSh.w !== 'number' || typeof sSh.h !== 'number') continue;
+          const sw = Math.abs(sSh.w);
+          const sh = Math.abs(sSh.h);
+          if (Math.abs(sw - bw) > bw * 0.2 || Math.abs(sh - bh) > bh * 0.2) continue;
+          const sx = typeof sSh.x === 'number' && Number.isFinite(sSh.x) ? sSh.x : 0;
+          const sy = typeof sSh.y === 'number' && Number.isFinite(sSh.y) ? sSh.y : 0;
+          const offDist = Math.hypot(sx - bx, sy - by);
+          if (offDist > 0 && offDist <= 4.5 * pctUnit) {
+            textMatchedCenterRects.add(si);
+            textMatchedTopLeftRects.delete(si);
+          }
+        }
+      }
+    }
+
+    let changed = false;
     const normalizedTallPillars: Array<{ origRx: number; origRy: number; origRw: number; origRh: number }> = [];
     const normalizedIndices = new Set<number>();
     const mapped = inputShapes.map((sh, i) => {
@@ -26863,6 +27053,10 @@ function drawBackgroundCustomShapes(
     defaultParallaxSpeed,
     foregroundOpacity,
     volumetricOpts,
+    cornerRadiusScale:
+      !usesCenteredCoords && !usesNormalizedUnitCoords
+        ? Math.max(0.5, Math.min(2.2, Math.min(width, height) / 720))
+        : undefined,
   };
   const dimScale = Math.min(Math.abs(drawOpts.scaleX), Math.abs(drawOpts.scaleY));
 
@@ -27014,6 +27208,31 @@ function drawBackgroundCustomShapes(
   const textToPillBackdrop = new Map<number, number>();
   const standaloneTextOrBadgeIndices: number[] = [];
 
+  const isDarkLowOpacityShadowShape = (sh: BlueprintCustomShape): boolean => {
+    const k = String(sh.kind || sh.type || '').toLowerCase();
+    if (k !== 'rect' && k !== 'rounded_rect') return false;
+    const op = typeof sh.opacity === 'number' && Number.isFinite(sh.opacity) ? sh.opacity : 1;
+    if (op > 0.6) return false;
+    const fill = typeof sh.fill === 'string' ? sh.fill.trim().toLowerCase() : '';
+    if (!fill || fill === 'none' || fill === 'transparent') return false;
+    const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(fill);
+    if (hexMatch) {
+      const h = hexMatch[1];
+      const r = parseInt(h.length === 3 ? h[0] + h[0] : h.slice(0, 2), 16) / 255;
+      const g = parseInt(h.length === 3 ? h[1] + h[1] : h.slice(2, 4), 16) / 255;
+      const b = parseInt(h.length === 3 ? h[2] + h[2] : h.slice(4, 6), 16) / 255;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18;
+    }
+    const rgbMatch = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i.exec(fill);
+    if (rgbMatch) {
+      const r = Number(rgbMatch[1]) / 255;
+      const g = Number(rgbMatch[2]) / 255;
+      const b = Number(rgbMatch[3]) / 255;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18;
+    }
+    return fill === 'black';
+  };
+
   for (let ti = 0; ti < drawSpaceShapes.length; ti++) {
     const sh = drawSpaceShapes[ti];
     const kind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
@@ -27027,6 +27246,7 @@ function drawBackgroundCustomShapes(
     const tParallax = typeof sh.parallaxSpeed === 'number' && Number.isFinite(sh.parallaxSpeed) ? sh.parallaxSpeed : 0;
     let bestBackdropIdx = -1;
     let bestBackdropArea = Infinity;
+    let bestBackdropIsShadow = true;
     for (let bi = 0; bi < drawSpaceShapes.length; bi++) {
       if (bi === ti) continue;
       const bSh = drawSpaceShapes[bi];
@@ -27048,9 +27268,15 @@ function drawBackgroundCustomShapes(
         tBox.cy <= bBox.y + bBox.h + padTol;
       if (!containsTextCenter) continue;
       const area = bBox.w * bBox.h;
-      if (area < bestBackdropArea) {
+      const candIsShadow = isDarkLowOpacityShadowShape(bSh);
+      const isBetterCandidate =
+        bestBackdropIdx < 0 ||
+        (!candIsShadow && bestBackdropIsShadow && area <= bestBackdropArea * 1.25) ||
+        (candIsShadow === bestBackdropIsShadow && area < bestBackdropArea);
+      if (isBetterCandidate) {
         bestBackdropArea = area;
         bestBackdropIdx = bi;
+        bestBackdropIsShadow = candIsShadow;
       }
     }
     if (bestBackdropIdx >= 0) {
@@ -27060,6 +27286,35 @@ function drawBackgroundCustomShapes(
       pillBackdropToTexts.set(bestBackdropIdx, arr);
     } else {
       standaloneTextOrBadgeIndices.push(ti);
+    }
+  }
+
+  // Pair manual drop-shadow `rect`/`rounded_rect` shapes (e.g. x+1, y+1, fill:"#000000", opacity:0.35)
+  // directly behind a pill/card backdrop so layer promotion, nudging, and auto-expand keep them locked together.
+  const pillBackdropToShadow = new Map<number, number>();
+  const shadowRectIndexSet = new Set<number>();
+  const maxShadowOffsetPx = Math.max(24, minDim * 0.045);
+  for (const bIdx of pillBackdropToTexts.keys()) {
+    const bBox = shapePixelBoxes[bIdx];
+    if (!bBox || bBox.w < 16 || bBox.h < 12) continue;
+    let bestShadowIdx = -1;
+    let bestShadowDist = Infinity;
+    for (let si = Math.max(0, bIdx - 3); si <= Math.min(drawSpaceShapes.length - 1, bIdx + 3); si++) {
+      if (si === bIdx || pillBackdropToTexts.has(si) || shadowRectIndexSet.has(si)) continue;
+      const sSh = drawSpaceShapes[si];
+      if (!isDarkLowOpacityShadowShape(sSh)) continue;
+      const sBox = shapePixelBoxes[si];
+      if (!sBox || sBox.w < 16 || sBox.h < 12) continue;
+      if (Math.abs(sBox.w - bBox.w) > bBox.w * 0.2 || Math.abs(sBox.h - bBox.h) > bBox.h * 0.2) continue;
+      const offDist = Math.hypot(sBox.cx - bBox.cx, sBox.cy - bBox.cy);
+      if (offDist > 0 && offDist <= maxShadowOffsetPx && offDist < bestShadowDist) {
+        bestShadowDist = offDist;
+        bestShadowIdx = si;
+      }
+    }
+    if (bestShadowIdx >= 0) {
+      pillBackdropToShadow.set(bIdx, bestShadowIdx);
+      shadowRectIndexSet.add(bestShadowIdx);
     }
   }
 
@@ -27210,39 +27465,88 @@ function drawBackgroundCustomShapes(
       }
       hudIndexSet.add(i);
       hudIndexSet.add(pairedBackdrop);
+      const pairedShadow = pillBackdropToShadow.get(pairedBackdrop);
+      if (pairedShadow !== undefined) hudIndexSet.add(pairedShadow);
       const siblings = pillBackdropToTexts.get(pairedBackdrop);
       if (siblings) siblings.forEach((si) => hudIndexSet.add(si));
       continue;
     }
     hudIndexSet.add(i);
+    const selfShadow = pillBackdropToShadow.get(i);
+    if (selfShadow !== undefined) hudIndexSet.add(selfShadow);
     const pairedTexts = pillBackdropToTexts.get(i);
     if (pairedTexts) pairedTexts.forEach((ti) => hudIndexSet.add(ti));
   }
-  // Keep radial UI card icons/bullets (`circle`/`ellipse`/`ring`) in the EXACT same layer (HUD overlay)
-  // as their containing recap/UI card (`rounded_rect`/`rect` + `text`) so they NEVER split across camera parallax!
-  const hudCardRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+  // Keep UI card interior icons, play triangles, bullets, and progress bars
+  // (`circle`/`ellipse`/`ring`/`polygon`/`path`/`bezier`/`star`/`line`/`rect`/`rounded_rect`)
+  // in the EXACT same HUD overlay layer as their containing card so nothing gets hidden behind it!
+  const hudCardRects: Array<{ x: number; y: number; w: number; h: number; idx: number }> = [];
   for (const hi of hudIndexSet) {
+    if (shadowRectIndexSet.has(hi)) continue;
     const hSh = drawSpaceShapes[hi];
     const hKind = String(hSh.kind || hSh.type || '').toLowerCase();
     if (hKind !== 'rect' && hKind !== 'rounded_rect') continue;
     const hBox = shapePixelBoxes[hi];
     if (!hBox || hBox.w < 20 || hBox.h < 14) continue;
     if (hBox.w / Math.max(1, width) > 0.90 || hBox.h / Math.max(1, height) > 0.48) continue;
-    hudCardRects.push(hBox);
+    hudCardRects.push({ x: hBox.x, y: hBox.y, w: hBox.w, h: hBox.h, idx: hi });
   }
   if (hudCardRects.length > 0) {
+    // Also pair manual drop-shadow rects sitting right behind tall HUD cards (h: 0.28..0.48)
+    // that skipped textToPillBackdrop's compact 0.28 height ceiling so card shadows never split behind characters.
+    for (const cb of hudCardRects) {
+      if (pillBackdropToShadow.has(cb.idx)) continue;
+      const cbCx = cb.x + cb.w * 0.5;
+      const cbCy = cb.y + cb.h * 0.5;
+      let bestCardShadowIdx = -1;
+      let bestCardShadowDist = Infinity;
+      for (let si = Math.max(0, cb.idx - 3); si <= Math.min(drawSpaceShapes.length - 1, cb.idx + 3); si++) {
+        if (si === cb.idx || hudIndexSet.has(si) || pillBackdropToTexts.has(si) || shadowRectIndexSet.has(si)) continue;
+        const sSh = drawSpaceShapes[si];
+        if (!isDarkLowOpacityShadowShape(sSh)) continue;
+        const sBox = shapePixelBoxes[si];
+        if (!sBox || sBox.w < 16 || sBox.h < 12) continue;
+        if (Math.abs(sBox.w - cb.w) > cb.w * 0.2 || Math.abs(sBox.h - cb.h) > cb.h * 0.2) continue;
+        const offDist = Math.hypot(sBox.cx - cbCx, sBox.cy - cbCy);
+        if (offDist > 0 && offDist <= maxShadowOffsetPx && offDist < bestCardShadowDist) {
+          bestCardShadowDist = offDist;
+          bestCardShadowIdx = si;
+        }
+      }
+      if (bestCardShadowIdx >= 0) {
+        pillBackdropToShadow.set(cb.idx, bestCardShadowIdx);
+        shadowRectIndexSet.add(bestCardShadowIdx);
+        hudIndexSet.add(bestCardShadowIdx);
+      }
+    }
+    const hudInteriorKinds = new Set([
+      'circle',
+      'ellipse',
+      'ring',
+      'polygon',
+      'path',
+      'bezier',
+      'star',
+      'line',
+      'rect',
+      'rounded_rect',
+    ]);
     for (let i = 0; i < drawSpaceShapes.length; i++) {
-      if (hudIndexSet.has(i)) continue;
+      if (hudIndexSet.has(i) || shadowRectIndexSet.has(i)) continue;
       const sh = drawSpaceShapes[i];
       if (sh.layer === 'background' || (typeof sh.zIndex === 'number' && sh.zIndex < 0)) continue;
-      const kind = String(sh.kind || sh.type || '').toLowerCase();
-      if (kind !== 'circle' && kind !== 'ellipse' && kind !== 'ring') continue;
+      const kind = String(sh.kind || sh.type || (sh.d ? 'path' : '')).toLowerCase();
+      if (!hudInteriorKinds.has(kind)) continue;
+      if ((kind === 'rect' || kind === 'rounded_rect') && pillBackdropToTexts.has(i)) continue;
       const idStr = String((sh as BlueprintCustomShape & { id?: string; name?: string }).id || (sh as BlueprintCustomShape & { name?: string }).name || '');
-      if (/(?:moon|sun|star|cloud|planet|aurora|nebula|bg_decor)/i.test(idStr)) continue;
+      if (/(?:moon|sun|star|cloud|planet|aurora|nebula|bg_decor|sky|backdrop|ground|floor)/i.test(idStr)) continue;
       const b = shapePixelBoxes[i];
-      if (!b || b.w > width * 0.35 || b.h > height * 0.35) continue;
+      if (!b || b.w > width * 0.85 || b.h > height * 0.45) continue;
       const insideCard = hudCardRects.some(
         (cb) =>
+          cb.idx !== i &&
+          b.w <= cb.w * 0.96 &&
+          b.h <= cb.h * 0.96 &&
           b.cx >= cb.x - 10 &&
           b.cx <= cb.x + cb.w + 10 &&
           b.cy >= cb.y - 10 &&
@@ -27437,21 +27741,50 @@ function drawBackgroundCustomShapes(
 
     for (const [bIdx, textIndices] of pillBackdropToTexts.entries()) {
       if (!indexToPos.has(bIdx)) continue;
-      const members = [bIdx, ...textIndices.filter((ti) => indexToPos.has(ti))];
-      // Include any radial card bullets/icons (`circle`/`ellipse`/`ring`) seated inside this backdrop so cards move atomically
+      const pairedShadowOrigIdx = pillBackdropToShadow.get(bIdx);
+      const hasPairedShadowInLayer =
+        pairedShadowOrigIdx !== undefined && indexToPos.has(pairedShadowOrigIdx);
+      const members = [
+        ...(hasPairedShadowInLayer ? [pairedShadowOrigIdx!] : []),
+        bIdx,
+        ...textIndices.filter((ti) => indexToPos.has(ti)),
+      ];
+      // Include interior UI card icons, play triangles, bullets, and progress bars so cards move atomically
       const bBoxForRadials = shapePixelBoxes[bIdx];
       if (
         bBoxForRadials &&
         bBoxForRadials.w / Math.max(1, width) <= 0.88 &&
         bBoxForRadials.h / Math.max(1, height) <= 0.48
       ) {
+        const cardInteriorKinds = new Set([
+          'circle',
+          'ellipse',
+          'ring',
+          'polygon',
+          'path',
+          'bezier',
+          'star',
+          'line',
+          'rect',
+          'rounded_rect',
+        ]);
         for (const origCandidateIdx of indices) {
-          if (visited.has(origCandidateIdx) || origCandidateIdx === bIdx) continue;
+          if (
+            visited.has(origCandidateIdx) ||
+            origCandidateIdx === bIdx ||
+            origCandidateIdx === pairedShadowOrigIdx ||
+            shadowRectIndexSet.has(origCandidateIdx)
+          ) {
+            continue;
+          }
           const cSh = drawSpaceShapes[origCandidateIdx];
-          const cKind = String(cSh.kind || cSh.type || '').toLowerCase();
-          if (cKind !== 'circle' && cKind !== 'ellipse' && cKind !== 'ring') continue;
+          const cKind = String(cSh.kind || cSh.type || (cSh.d ? 'path' : '')).toLowerCase();
+          if (!cardInteriorKinds.has(cKind)) continue;
+          if ((cKind === 'rect' || cKind === 'rounded_rect') && pillBackdropToTexts.has(origCandidateIdx)) continue;
+          const cIdStr = String((cSh as BlueprintCustomShape & { id?: string; name?: string }).id || (cSh as BlueprintCustomShape & { name?: string }).name || '');
+          if (/(?:moon|sun|star|cloud|planet|aurora|nebula|bg_decor|sky|backdrop|ground|floor)/i.test(cIdStr)) continue;
           const cBox = shapePixelBoxes[origCandidateIdx];
-          if (!cBox || cBox.w > bBoxForRadials.w * 0.9 || cBox.h > bBoxForRadials.h * 1.15) continue;
+          if (!cBox || cBox.w > bBoxForRadials.w * 0.96 || cBox.h > bBoxForRadials.h * 0.96) continue;
           if (
             cBox.cx >= bBoxForRadials.x - 10 &&
             cBox.cx <= bBoxForRadials.x + bBoxForRadials.w + 10 &&
@@ -27486,11 +27819,22 @@ function drawBackgroundCustomShapes(
         const extraIndicPadY = hasIndicInPill ? Math.max(10, Math.round(maxTextH * 0.22)) : 0;
         const neededH = Math.min(height * 0.26, maxTextH + Math.max(12, minDim * 0.016) + extraIndicPadY);
         if (neededW > bBox.w + 2 || neededH > bBox.h + 2) {
+          const nextWUnit = Math.max(bBox.w, neededW) / (drawOpts.scaleX || 1);
+          const nextHUnit = Math.max(bBox.h, neededH) / (drawOpts.scaleY || 1);
           working[bPos] = {
             ...bSh,
-            w: Math.max(bBox.w, neededW) / (drawOpts.scaleX || 1),
-            h: Math.max(bBox.h, neededH) / (drawOpts.scaleY || 1),
+            w: nextWUnit,
+            h: nextHUnit,
           };
+          if (hasPairedShadowInLayer) {
+            const sPos = indexToPos.get(pairedShadowOrigIdx!)!;
+            const sSh = working[sPos];
+            working[sPos] = {
+              ...sSh,
+              w: nextWUnit,
+              h: nextHUnit,
+            };
+          }
         }
       }
       const box = makeGroupBox(members);
@@ -27933,6 +28277,16 @@ function drawBackgroundCustomShapes(
       drawClampedCustomShapes(targetCtx, staticShapes, optsToUse);
     }
     speedGroups.forEach((groupList, sp) => {
+      const shouldWrapGroup =
+        Boolean(stageLayoutCtx?.allowParallaxWrap) ||
+        groupList.some((g) => {
+          const meta = g as BlueprintCustomShape & { tileX?: boolean; seamlessWrap?: boolean };
+          return meta.tileX === true || meta.seamlessWrap === true;
+        });
+      if (!shouldWrapGroup) {
+        drawClampedCustomShapes(targetCtx, groupList, optsToUse);
+        return;
+      }
       const rawDx = optsToUse.parallaxBaseX * sp;
       const wrappedDx = computeWrappedParallaxOffsetPx(rawDx, width);
       for (const tileDx of [wrappedDx - rawDx, wrappedDx - rawDx + width, wrappedDx - rawDx + width * 2]) {
@@ -37365,6 +37719,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
               }) + 14
             : undefined,
           clipDecorAboveY: !shot.hideCaption && shot.hideHud !== true ? height * 0.778 - 12 : undefined,
+          allowParallaxWrap:
+            camFrame.cameraAngle === 'orbit360' ||
+            /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
         },
         sceneVolumetricOpts,
       );
@@ -43229,6 +43586,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         topBrandText: !shot.hideHud ? brandName : '',
         clipDecorBelowY: !hideHudMode && topHeaderClearY > 0 ? topHeaderClearY + 14 : undefined,
         clipDecorAboveY: !shot.hideCaption && !hideHudMode ? height * 0.778 - 12 : undefined,
+        allowParallaxWrap:
+          camFrame.cameraAngle === 'orbit360' ||
+          /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
       },
       sceneVolumetricOpts,
     );
@@ -43398,23 +43758,61 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       const worldCrowdCount = visibleWorldPillEntries.length;
       const worldCrowdDensity =
         worldCrowdCount >= 12
-          ? isPortrait ? 0.62 : 0.68
+          ? isPortrait ? 0.78 : 0.82
           : worldCrowdCount >= 9
-            ? isPortrait ? 0.66 : 0.72
+            ? isPortrait ? 0.80 : 0.84
             : worldCrowdCount >= 6
-              ? isPortrait ? 0.68 : 0.72
+              ? isPortrait ? 0.82 : 0.86
               : worldCrowdCount >= 4
-                ? isPortrait ? 0.84 : 0.90
+                ? isPortrait ? 0.90 : 0.94
                 : 1.0;
       const isCompactWorldThumb = worldCrowdCount < 4 && minDim < 540;
       const worldThumbScale = isCompactWorldThumb ? Math.max(0.25, Math.min(1, minDim / 1080)) : 1;
       const invCamScale = 1 / worldPillCamScale;
+
+      // Group name pills into horizontal rows so dense multi-character rows compute exact
+      // neighbor slot widths and compact 2-tier alternating vertical stagger without runaway stacking.
+      const rowClusterTolY = height * 0.10;
+      const pillRows: Array<{ meanY: number; entries: typeof visibleWorldPillEntries }> = [];
+      for (const entry of visibleWorldPillEntries) {
+        const ey = entry.sc.charFootY;
+        const matchedRow = pillRows.find((r) => Math.abs(r.meanY - ey) <= rowClusterTolY);
+        if (matchedRow) {
+          const n = matchedRow.entries.length;
+          matchedRow.meanY = (matchedRow.meanY * n + ey) / (n + 1);
+          matchedRow.entries.push(entry);
+        } else {
+          pillRows.push({ meanY: ey, entries: [entry] });
+        }
+      }
+      const rowMetaByOwner = new Map<number, { rowIdx: number; rowLen: number; slotSpacingPx: number }>();
+      for (const row of pillRows) {
+        row.entries.sort((a, b) => a.sc.cx - b.sc.cx || a.sc.idx - b.sc.idx);
+        for (let rIdx = 0; rIdx < row.entries.length; rIdx++) {
+          let minNeighborDxWorld = Infinity;
+          if (rIdx > 0) {
+            minNeighborDxWorld = Math.min(minNeighborDxWorld, Math.abs(row.entries[rIdx].sc.cx - row.entries[rIdx - 1].sc.cx));
+          }
+          if (rIdx < row.entries.length - 1) {
+            minNeighborDxWorld = Math.min(minNeighborDxWorld, Math.abs(row.entries[rIdx + 1].sc.cx - row.entries[rIdx].sc.cx));
+          }
+          const slotSpacingPx = Number.isFinite(minNeighborDxWorld)
+            ? minNeighborDxWorld * worldPillCamScale
+            : width * 0.44;
+          rowMetaByOwner.set(row.entries[rIdx].ownerIdx, {
+            rowIdx: rIdx,
+            rowLen: row.entries.length,
+            slotSpacingPx,
+          });
+        }
+      }
+
       const placedWorldPillRects: Array<{ x: number; y: number; w: number; h: number; ownerIdx: number }> = [];
 
       for (const { sc, pillName, ownerIdx } of visibleWorldPillEntries) {
-        const minFontPx = worldCrowdCount >= 6 ? (isPortrait ? 10 : 11) : 13;
-        const maxFontPx = worldCrowdCount >= 10 ? 13 : worldCrowdCount >= 6 ? 14 : 17;
-        const effVisualScale = Math.min(1.15, Math.max(0.75, sc.finalCharScale));
+        const minFontPx = worldCrowdCount >= 6 ? (isPortrait ? 11 : 12) : 13;
+        const maxFontPx = worldCrowdCount >= 10 ? 14 : worldCrowdCount >= 6 ? 15 : 17;
+        const effVisualScale = Math.min(1.15, Math.max(0.88, sc.finalCharScale));
         const baseFontPx = Math.max(
           minFontPx,
           Math.min(maxFontPx, Math.round(14 * effVisualScale * worldCrowdDensity)),
@@ -43423,6 +43821,15 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ? Math.max(3, Math.round(baseFontPx * worldThumbScale))
           : baseFontPx;
         const worldFontPx = screenFontPx * invCamScale;
+
+        const rowMeta = rowMetaByOwner.get(ownerIdx);
+        const slotCapPx = rowMeta && rowMeta.rowLen >= 2
+          ? Math.max(64, rowMeta.slotSpacingPx * 0.90)
+          : width * 0.44;
+        const maxAllowedPillW = Math.min(
+          width * (worldCrowdCount >= 5 ? 0.22 : 0.44),
+          slotCapPx,
+        );
 
         ctx.save();
         ctx.font = `700 ${worldFontPx}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
@@ -43446,7 +43853,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           headTopY: 0,
           safeMinY: -9999,
           safeMaxY: 9999,
-          maxAllowedPillW: width * (worldCrowdCount >= 5 ? 0.24 : 0.44),
+          maxAllowedPillW,
           crowdCount: worldCrowdCount,
           preferAboveHead: sc.charSpec.namePillPosition !== 'bottom',
           allowCompactThumbnailScale: isCompactWorldThumb,
@@ -43516,22 +43923,27 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         let worldPillX = anchorWorldX - pillW * 0.5;
         let worldPillY = anchorWorldY - pillH * 0.5;
 
-        // Clamp inside top safe margin so pills never clip off the top edge of the stage
-        if (sc.charSpec.namePillPosition !== 'bottom') {
-          const topSafeScreenY =
-            !_insideSplitPanel && !shot.hideHud && topHeaderClearY > 0
-              ? Math.min(height * 0.22, topHeaderClearY + 4)
-              : Math.max(8, height * 0.02);
-          const minWorldPillY =
-            camFrame.pivotY + (topSafeScreenY - camFrame.offsetY - camFrame.pivotY) * invCamScale;
-          if (worldPillY < minWorldPillY && minWorldPillY + pillH <= sc.headTopY + dDy) {
-            worldPillY = minWorldPillY;
-          }
+        // Compact 2-tier alternating vertical stagger inside dense horizontal rows (4+ chars per row)
+        if (
+          sc.charSpec.namePillPosition !== 'bottom' &&
+          rowMeta &&
+          rowMeta.rowLen >= 4 &&
+          rowMeta.rowIdx % 2 === 1
+        ) {
+          worldPillY -= pillH + 4 * invCamScale;
         }
 
-        // Vertical-only de-overlap if two pills collide directly (never shifts horizontally off live head!)
+        // Compute top safe margin once so both stagger and collision clamp cleanly below headers
+        const topSafeScreenY =
+          !_insideSplitPanel && !shot.hideHud && topHeaderClearY > 0
+            ? Math.min(height * 0.22, topHeaderClearY + 4)
+            : Math.max(8, height * 0.02);
+        const minWorldPillY =
+          camFrame.pivotY + (topSafeScreenY - camFrame.offsetY - camFrame.pivotY) * invCamScale;
+
+        // Vertical-only de-overlap (compact; never runaway stacking above the row)
         const overlapPad = 4 * invCamScale;
-        for (let attempt = 0; attempt < 6; attempt++) {
+        for (let attempt = 0; attempt < 4; attempt++) {
           const hit = placedWorldPillRects.find(
             (r) =>
               worldPillX < r.x + r.w + overlapPad &&
@@ -43540,7 +43952,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
               worldPillY + pillH + overlapPad > r.y,
           );
           if (!hit) break;
-          worldPillY = hit.y - pillH - overlapPad;
+          const shiftedY = hit.y - pillH - overlapPad;
+          if (sc.charSpec.namePillPosition !== 'bottom' && shiftedY < minWorldPillY) {
+            break;
+          }
+          worldPillY = shiftedY;
+        }
+
+        // Clamp inside top safe margin so pills never clip off the top edge of the stage
+        if (sc.charSpec.namePillPosition !== 'bottom') {
+          if (worldPillY < minWorldPillY && minWorldPillY + pillH <= sc.headTopY + dDy) {
+            worldPillY = minWorldPillY;
+          }
         }
         placedWorldPillRects.push({ x: worldPillX, y: worldPillY, w: pillW, h: pillH, ownerIdx });
 

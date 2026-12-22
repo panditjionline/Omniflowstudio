@@ -21,6 +21,7 @@ import {
 import type { ProBlueprintCompilerConfig } from '../../services/localScriptBlueprintCompiler';
 import type { RenderAspectRatio } from '../../services/mp4DirectorService';
 import { buildUniversalAiDirectorPrompt } from '../../services/parametricSynthesisEngine';
+import { trackEvent } from '../../services/analytics';
 import {
   UniversalFileImporterBar,
   UniversalFileImporterBarProps,
@@ -83,6 +84,10 @@ export function StudioPresetBar({
         (!validated.preset.content?.shots || validated.preset.content.shots.length === 0);
       onApplyPresetFile(validated.preset, {
         mode: isAlreadyStyleOnly ? 'style_only' : 'full',
+      });
+      trackEvent('blueprint_uploaded', {
+        mode: isAlreadyStyleOnly ? 'style_only' : 'full',
+        shots: validated.preset.shots?.length ?? validated.preset.content?.shots?.length ?? 0,
       });
       setToast({
         kind: 'success',
@@ -153,6 +158,7 @@ export function StudioPresetBar({
   const handleDownloadSampleBlueprint = () => {
     const sample = createSampleMasterBlueprintFile();
     triggerJsonFileDownload('omniflow-master-video-blueprint-v4.4-sample.json', sample);
+    trackEvent('sample_blueprint_downloaded', { version: 'v4.4' });
     setToast({
       kind: 'success',
       message:

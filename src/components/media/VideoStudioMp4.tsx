@@ -27,6 +27,7 @@ import {
   renderProceduralStudioBackdropBlob,
 } from '../../services/imageService';
 import { generateVideoStoryboardWithFallback } from '../../services/llmClient';
+import { trackEvent } from '../../services/analytics';
 import {
   CAPTION_ANIMATION_OPTIONS,
   decodeAudioDurationSec,
@@ -909,6 +910,12 @@ export function VideoStudioMp4({
     renderAbortRef.current = controller;
 
     try {
+      trackEvent('video_generate_started', {
+        studio: 'video_studio_mp4',
+        aspect_ratio: aspect,
+        fps: exportFps,
+        shots: scenes.length,
+      });
       const result = await renderStoryboardToMp4({
         scenes,
         aspect,
@@ -929,6 +936,12 @@ export function VideoStudioMp4({
 
       if (renderedUrl) URL.revokeObjectURL(renderedUrl);
       const nextUrl = URL.createObjectURL(result.blob);
+      trackEvent('video_generate_completed', {
+        studio: 'video_studio_mp4',
+        aspect_ratio: aspect,
+        fps: result.fps,
+        extension: result.extension,
+      });
       setRenderedResult(result);
       setRenderedUrl(nextUrl);
       setNotice({
