@@ -1,0 +1,8 @@
+{
+  "name": "Remix 20 December 2026 OmniFlow Mobile AI Studio",
+  "description": "100% client-side mobile-first AI coding studio with local API key isolation, multi-provider auto-fallback, virtual multi-file workspace, live preview sandbox, and SEO generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

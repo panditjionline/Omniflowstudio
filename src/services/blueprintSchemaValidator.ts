@@ -1,0 +1,4678 @@
+/**
+ * OmniFlow Unified Single-File Blueprint Contract, Single Source of Truth Bounds,
+ * and Strict Schema Validator + One-Click Auto-Fix Engine.
+ *
+ * Replaces ~50 KB of duplicated/conflicting `_aiBuilderInstructions` + `_aiStrictContract`
+ * headers with ONE razor-sharp ~4.8–5.2 KB `_aiBuilderContract`, unifies all numeric
+ * ranges across every AI & rendering service, and provides transparent schema diagnostics
+ * (errors, warnings, auto-fixes) with zero silent field drops.
+ */
+
+import { STUDIO_REMIX_SAFE_DEFAULTS } from '../data/creatorPresets';
+import {
+  CLIP_TO_PREVIOUS_SUPPORTED_KINDS,
+  isClipToPreviousSupportedKind,
+  normalizeBlueprintBlendMode,
+  VALID_BLUEPRINT_BLEND_MODES,
+} from './blueprintCinematicFx';
+import {
+  isCustomAssetVaultEnabled,
+  mergeVaultIntoAssetLibrary,
+} from './customAssetVaultService';
+import type { BlueprintAssetLibrary } from './mp4DirectorService';
+import {
+  applyDirectorEmotionToCharacter,
+  hasExplicitCustomBackgroundVectors,
+  mapDirectorAudioMood,
+  mapDirectorTransition,
+  repairAndParseBlueprintJson,
+  synthesizeParametricBackground,
+} from './parametricSynthesisEngine';
+
+export const BLUEPRINT_CONTRACT_BOUNDS = {
+  zeroPresetCustomFirst: STUDIO_REMIX_SAFE_DEFAULTS.zeroPresetCustomFirst,
+  charScale: { min: 0.4, max: 2.5, default: 1.0 },
+  propScale: { min: 0.25, max: 3.0, default: 1.0 },
+  voicePitch: { min: 0.65, max: 1.45, default: 1.0 },
+  voiceRate: { min: 0.75, max: 1.35, default: 1.0 },
+  durationSec: { min: 0.5, max: 180.0, default: 4.5 },
+  cameraZoom: { min: 0.6, max: 3.5, default: 1.0 },
+  zIndex: { min: -100, max: 200 },
+  sfxVolume: { min: 0, max: 1, default: 0.65 },
+  maxCharactersPerShot: 24,
+  maxPropsPerShot: 64,
+  maxEntityShapes: 1200,
+  maxBackgroundShapes: 600,
+  maxClipChildren: 96,
+  maxClipDepth: 4,
+  maxPolygonPoints: 256,
+  maxSvgPathChars: 16_000,
+  maxLayersPerShot: 48,
+  maxLayerShapes: 200,
+  maxCameraKeyframes: 48,
+  maxParticleEmitters: 16,
+  maxParticlesPerEmitter: 200,
+  maxDialogueTurns: 40,
+  maxPartKeyframes: 64,
+  maxAssetLibraryBackgrounds: 128,
+  maxAssetLibraryCharacters: 128,
+  maxAssetLibraryProps: 200,
+  maxAssetLibraryMedia: 96,
+  maxAssetLibraryFonts: 32,
+  maxInlineMediaBytes: 2_097_152, // 2048 KB (2 MB) per inline SVG/data-URI asset
+  softWarnActiveFrameShapes: 2000,
+  softWarnShadowBlurShapes: 25,
+} as const;
+
+export function clampUnifiedCharScale(raw?: number, fallback = BLUEPRINT_CONTRACT_BOUNDS.charScale.default): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Number(
+    Math.max(BLUEPRINT_CONTRACT_BOUNDS.charScale.min, Math.min(BLUEPRINT_CONTRACT_BOUNDS.charScale.max, raw)).toFixed(3),
+  );
+}
+
+export function clampUnifiedPropScale(raw?: number, fallback = BLUEPRINT_CONTRACT_BOUNDS.propScale.default): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Number(
+    Math.max(BLUEPRINT_CONTRACT_BOUNDS.propScale.min, Math.min(BLUEPRINT_CONTRACT_BOUNDS.propScale.max, raw)).toFixed(3),
+  );
+}
+
+export function clampUnifiedVoicePitch(raw?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return BLUEPRINT_CONTRACT_BOUNDS.voicePitch.default;
+  return Number(
+    Math.max(BLUEPRINT_CONTRACT_BOUNDS.voicePitch.min, Math.min(BLUEPRINT_CONTRACT_BOUNDS.voicePitch.max, raw)).toFixed(3),
+  );
+}
+
+export function clampUnifiedVoiceRate(raw?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return BLUEPRINT_CONTRACT_BOUNDS.voiceRate.default;
+  return Number(
+    Math.max(BLUEPRINT_CONTRACT_BOUNDS.voiceRate.min, Math.min(BLUEPRINT_CONTRACT_BOUNDS.voiceRate.max, raw)).toFixed(3),
+  );
+}
+
+export const CANONICAL_VOICE_PROFILES = [
+  'male_deep',
+  'male_youth',
+  'male_elder',
+  'female_warm',
+  'female_bright',
+  'child_voice',
+] as const;
+
+export type CanonicalVoiceProfile = (typeof CANONICAL_VOICE_PROFILES)[number];
+
+const VOICE_PROFILE_ALIAS_MAP: Record<string, CanonicalVoiceProfile> = {
+  male_deep: 'male_deep',
+  male_calm: 'male_deep',
+  male_warm: 'male_deep',
+  male_baritone: 'male_deep',
+  male_bass: 'male_deep',
+  male_narrator: 'male_deep',
+  male_narrative: 'male_deep',
+  male_authority: 'male_deep',
+  male_bold: 'male_deep',
+  male_hero: 'male_deep',
+  male_serious: 'male_deep',
+  male_strong: 'male_deep',
+  madhur: 'male_deep',
+  male: 'male_deep',
+  male_youth: 'male_youth',
+  male_young: 'male_youth',
+  male_energetic: 'male_youth',
+  male_bright: 'male_youth',
+  male_teen: 'male_youth',
+  male_casual: 'male_youth',
+  male_friendly: 'male_youth',
+  teen_male: 'male_youth',
+  male_elder: 'male_elder',
+  male_wise: 'male_elder',
+  male_old: 'male_elder',
+  male_sage: 'male_elder',
+  male_guru: 'male_elder',
+  male_grandfather: 'male_elder',
+  elder_male: 'male_elder',
+  sage: 'male_elder',
+  female_warm: 'female_warm',
+  female_soft: 'female_warm',
+  female_gentle: 'female_warm',
+  female_calm: 'female_warm',
+  female_soothing: 'female_warm',
+  female_narrator: 'female_warm',
+  female_narrative: 'female_warm',
+  female_mature: 'female_warm',
+  female_deep: 'female_warm',
+  female_motherly: 'female_warm',
+  female_sweet: 'female_warm',
+  woman_warm: 'female_warm',
+  woman_soft: 'female_warm',
+  swara: 'female_warm',
+  female: 'female_warm',
+  female_bright: 'female_bright',
+  female_energetic: 'female_bright',
+  female_young: 'female_bright',
+  female_youth: 'female_bright',
+  female_cheerful: 'female_bright',
+  female_upbeat: 'female_bright',
+  female_clear: 'female_bright',
+  female_crisp: 'female_bright',
+  teen_female: 'female_bright',
+  girl: 'female_bright',
+  child_voice: 'child_voice',
+  child: 'child_voice',
+  kid: 'child_voice',
+  kid_voice: 'child_voice',
+  child_male: 'child_voice',
+  child_female: 'child_voice',
+  boy: 'child_voice',
+  little_boy: 'child_voice',
+  little_girl: 'child_voice',
+};
+
+/**
+ * Maps canonical and legacy/alias `voiceProfile` strings (e.g. `"female_soft"` -> `"female_warm"`)
+ * into one of the 6 canonical `BlueprintVoiceProfile` values so voice synthesis never skips a speaker.
+ */
+export function normalizeVoiceProfileAlias(raw: unknown): CanonicalVoiceProfile | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!slug) return undefined;
+  if (VOICE_PROFILE_ALIAS_MAP[slug]) return VOICE_PROFILE_ALIAS_MAP[slug];
+  if (slug.includes('child') || slug.includes('kid')) return 'child_voice';
+  if (slug.includes('female') || slug.includes('woman') || slug.includes('girl') || slug.includes('swara')) {
+    return /bright|energetic|young|youth|cheerful|upbeat|crisp/.test(slug) ? 'female_bright' : 'female_warm';
+  }
+  if (slug.includes('male') || slug.includes('man') || slug.includes('madhur')) {
+    if (/elder|old|wise|sage|guru|grand/.test(slug)) return 'male_elder';
+    if (/youth|young|teen|energetic|bright|casual/.test(slug)) return 'male_youth';
+    return 'male_deep';
+  }
+  return undefined;
+}
+
+const GROUND_ANCHORED_PROP_TYPES = new Set<string>([
+  'car',
+  'suv',
+  'bike',
+  'chariot',
+  'horse',
+  'house',
+  'tree',
+  'table',
+  'bed',
+  'shop_counter',
+  'doorway',
+  'brand_logo',
+]);
+
+const GROUND_ANCHORED_PROP_HINT_RE =
+  /\b(ground|floor|road|path|grass|earth|stage|platform|podium|pedestal|bench|chair|desk|table|bed|car|suv|bike|vehicle|chariot|rath|horse|cart|wagon|boat|ship|bridge|house|building|tree|rock|mountain|cliff|river|lake|water|pond|shore|bank|door|gate|wall|fence|counter|throne|altar|brand_logo)\b/i;
+
+function isGroundAnchoredPropRecord(pr: Record<string, unknown>): boolean {
+  if (pr.attachTo && typeof pr.attachTo === 'object') return true;
+  if (pr.gravity === true) return true;
+  const typeStr = String(pr.type ?? '').trim().toLowerCase();
+  if (GROUND_ANCHORED_PROP_TYPES.has(typeStr)) return true;
+  const speciesStr = String(pr.species ?? '').trim().toLowerCase();
+  if (speciesStr === 'horse' || speciesStr === 'quadruped') return true;
+  const hint = `${pr.id ?? ''} ${pr.propId ?? ''} ${pr.assetRef ?? ''} ${pr.label ?? ''}`;
+  if (GROUND_ANCHORED_PROP_HINT_RE.test(hint)) return true;
+  return false;
+}
+
+export interface AiBuilderContractSpec {
+  version: 'omniflow-ai-contract-v4.4';
+  schemaVersion: 'omniflow-master-blueprint-v4';
+  presetKind: 'master_video_blueprint';
+  coreRules: string[];
+  workflow: {
+    turn1: string;
+    turn2: string;
+  };
+  coords: {
+    backgroundShapes: string;
+    entityCustomShapes: string;
+    stagePosition: string;
+  };
+  shapes: {
+    rect: string;
+    rounded_rect: string;
+    circle: string;
+    ellipse: string;
+    ring: string;
+    star: string;
+    polygon: string;
+    path: string;
+    arc: string;
+    line: string;
+    text: string;
+    badge: string;
+    image: string;
+    connector: string;
+    fillGradient: string;
+    compositing: string;
+    partRoles: string[];
+    surfaceDeform: string[];
+  };
+  ranges: {
+    charScale: [number, number];
+    propScale: [number, number];
+    voicePitch: [number, number];
+    voiceRate: [number, number];
+    durationSec: [number, number];
+    cameraZoom: [number, number];
+    zIndex: [number, number];
+    maxCharactersPerShot: number;
+    maxPropsPerShot: number;
+    maxEntityShapes: number;
+    maxBackgroundShapes: number;
+    maxClipChildren: number;
+    maxClipDepth: number;
+    maxPolygonPoints: number;
+    maxSvgPathChars: number;
+    maxCameraKeyframes: number;
+    maxParticleEmitters: number;
+    maxParticlesPerEmitter: number;
+    maxDialogueTurns: number;
+    maxInlineMediaKB: number;
+  };
+  enums: {
+    aspectRatios: string[];
+    sceneTypes: string[];
+    cameraMoves: string[];
+    cameraAngles: string[];
+    visualPresets: string[];
+    bgmModes: string[];
+    voiceModes: string[];
+    characterPresets: string[];
+    propTypes: string[];
+    positions: string[];
+    actions: string[];
+    poses: string[];
+    facing: string[];
+    expressions: string[];
+    facialExpressions: string[];
+    emotions: string[];
+    handGestures: string[];
+    heldProps: string[];
+    ambientEffects: string[];
+    transitions: string[];
+    sockets: string[];
+    voiceProfiles: string[];
+    sfx: string[];
+  };
+  sceneFields: {
+    facialExpression: string;
+    travelMotion: string;
+    cardAndDiagramFields: string;
+    fxAndTransitions: string;
+  };
+  extremeFeatures: {
+    dialogueTurns: string;
+    cameraKeyframes: string;
+    cameraAndLightingFx: string;
+    socketAttachment: string;
+    propTrajectory: string;
+    multiViewAndRigging: string;
+    splitScreen: string;
+    particleEmitters: string;
+    waterlineGrounding: string;
+  };
+  minimalExample: Record<string, unknown>;
+}
+
+/**
+ * Generates the single, compact `_aiBuilderContract` (v4.4) embedded at the top
+ * of every exported, compiled, or generated OmniFlow Master Blueprint JSON.
+ */
+export function createCompactAiBuilderContract(): AiBuilderContractSpec {
+  return {
+    version: 'omniflow-ai-contract-v4.4',
+    schemaVersion: 'omniflow-master-blueprint-v4',
+    presetKind: 'master_video_blueprint',
+    coreRules: [
+      'ONE FILE, OPTIONAL CONTRACT & TRUE ASSET REUSE: Keep language, format (9:16|16:9|1:1|4:5), audio, style, assetLibrary (backgrounds/characters/props/media/fonts), seo ({title,description,hashtags}) & shots[] in ONE JSON (_aiBuilderContract is optional on Lite imports and always accepted when present). Define reusable characters ONCE in assetLibrary.characters and keep per-shot character entries minimal ({characterId,assetRef,x/y/position,action,pose,expression,facialExpression,facing,turnYaw,fromX/toX}) instead of repeating full character objects across shots.',
+      'ZERO-PRESET CUSTOM FIRST & SPRITE PACKS: Always default to sceneType:"custom", background:"blank_canvas"+canvasGradient+backgroundShapes[], style:"custom" chars+customShapes[] (or saved sprite packs resolved via baseSpriteId/libraryPosePackId), type:"custom" props, and custom text/badge shapes instead of preset comparison_card/diagram/checklist/characterPresets (legacy presets remain 100% accepted for backward compatibility). Prefer native vector shapes and self-contained offline media (#/assetLibrary/media/<key> or compact data:image/... within maxInlineMediaKB) over external network URLs.',
+      'FACELESS / CHARACTER-FREE VIDEOS: characters:[] is 100% valid for faceless motion-graphics, explainer, diagram & facts videos — drive visual life via animated custom props[], backgroundShapes[], custom text/badge shapes, cameraKeyframes (zoom/orbitDeg), ambientEffect, particleEmitters & narration (speakerCharacterId is optional when characters:[]).',
+      'GENRE RESET & ZERO SAMPLE LEAK: Always regenerate presetName, description, language, format.aspectRatio (9:16|16:9|1:1|4:5), visualPreset, style, seo ({title,description,hashtags}) & audio.bgmMode freshly from the user\'s actual topic — NEVER copy sample titles, sample SEO wording/hashtags, sample character names, or stale defaults (like vedic_astrology or vedic_tanpura) from a reference JSON.',
+      'VISUAL SPEC & COLOR SHADE ADHERENCE: Whenever the user specifies a silhouette, outfit, proportions, or color palette/shade, strictly preserve and follow those user-defined visual specs & color shades instead of overriding them with unrelated defaults.',
+      'FULL PALETTE FREEDOM & SKIN TONE DEFAULT: ZERO region, ethnicity, or forced-brown restrictions — support any skin tone, hair color, outfit palette, or custom hex shade the user requests. When skin tone is not explicitly specified, default human characters (head/neck/arms/hands) to a clean bright fair/warm-peach palette (base #F5C7A5, highlight #FFF0E2, soft shadow #D49A74) with soft gradients; always honor user-requested deeper, tanned, warm, or stylized shades.',
+      'SINGLE-HIERARCHY LIMBS, MULTI-VIEW TURNS & HIGH-SHAPE RIGS: Support up to 24 chars/shot (10-24 crowds auto-space across 0.06..0.94), 64 props/shot, 1200 shapes/entity, 600 bgShapes/shot, 96 clipChildren@depth4, 256 polygon pts, 16000-char path.d. Use a clean single-hierarchy limb rig per character (EITHER parent left_arm/right_arm/left_leg/right_leg OR granular upper_arm/forearm/hand & thigh/shin/foot sub-roles — never duplicate overlapping limb sets). Use turnYaw (-180..360) + views:{front,side,back} for turns and back-views.',
+      'GROUNDING, SEATED RIDERS, 3/4 FACING & FACE Z: Ground chars/props lock to footY via lockFeetToGround:true (floating:true|action:"flying" airborne). Keep left_leg x/cx negative and right_leg x/cx positive. Seated/driving riders (pose:"seated"|action:"driving") and meditating chars (pose:"meditating") should use clean left_leg/right_leg (or granular *_thigh/*_shin/*_foot) partRoles so knee-bend & lotus-tuck rigging activate automatically; seated riders preserve elevated y (0.45..0.88), NEVER include hardcoded ground shadows inside their customShapes, lock seat travel cleanly to moving vehicles/chariots without locking limb/pose/partKeyframes animation, and anchor name pills above head (headTopY-12px). 3/4 facing ("left"|"right") keeps both eyes, mouth & hair visible unless pose:"side_profile" is set. Draw head before blush/decor, eyes/mouth last.',
+      'AUDIO, BRAND & VOICE LOCK: Always include top-level narration on every shot even when using dialogueTurns[] (clean spoken text, no JSON keys, ~2.4-2.8 wps). Always update audio.voiceMode to match language (en->en_neerja_india, mr->mr_marathi, gu->gu_gujarati, bn->bn_bengali, hi->hi_*). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + canonical voiceProfile (male_deep|male_youth|male_elder|female_warm|female_bright|child_voice) in assetLibrary.characters instead of duplicating top-level shot.speaker or per-turn voiceProfile (legacy shot.speaker and aliases like female_soft->female_warm are auto-normalized). Set explicit brandName and footerHandle (or "" to hide them cleanly).',
+      'PARTICLES, CLEAN BEAT TITLES & SAFE ZONES: Author particleEmitters x,y,width,height in 0..1 viewport fractions with layer:"behind_characters"|"foreground". Keep title:"" and badge:"" empty on clean visual/story/narration beats unless a script-derived headline is needed — NEVER emit generic filler labels. Keep all backgroundShapes y and polygon points >= 0 (no negative-Y off-canvas rays), non-ground props at y<=0.76 (above bottom captions), arrange >2 badges in a spacious 2x2 grid (not a cramped 4-badge row), and keep custom pill+text pairs clear of top headers (bubbles y>=headerBottom+14px), bottom captions (y<=78), and active subjects.',
+      'ORIGINALITY: 100% copyright-free visuals. Preserve shots[], x, y, scale, customShapes, partRole & durationSec on edits.',
+    ],
+    workflow: {
+      turn1: 'No topic yet? Do NOT echo JSON. Ask: (1) Language, (2) Brand/Handle or keep, (3) Topic, length & aspect (9:16/16:9/1:1/4:5), (4) Custom visuals (default) or saved style.',
+      turn2: 'Return ONE valid omniflow-master-blueprint-v4 JSON (zero broken $refs, 100% custom blank_canvas scenes, reusable assetLibrary.characters via assetRef, fresh topic-matched language/format.aspectRatio/visualPreset/style/audio.bgmMode/seo with zero copied sample text) + copy-ready SEO title, description & hashtags.',
+    },
+    coords: {
+      backgroundShapes: '0..100% canvas (keep all polygon/path points & y strictly >= 0 — no negative-Y off-canvas rays); rect/rounded_rect/text/badge use center-origin (anchor:"center"); parallaxSpeed 0.0 sky->1.2 fg.',
+      entityCustomShapes: 'Local units around (0,0) (0..100 auto-normalized); pivotX/Y, partRole (including 16-joint limb sub-roles), motion.',
+      stagePosition: 'Numeric 0..1 viewport (safeX 0.12..0.88, crowd 10-24 0.06..0.94, footY 0.78..0.88, seated rider y 0.45..0.88, skyY 0.20..0.40) OR named position ("left"|"center"|"right"|"top_left"|"top_right"|"bottom_left"|"bottom_right").',
+    },
+    shapes: {
+      rect: '{kind:"rect",x,y,w,h,anchor?:"center"|"top_left",rx?,borderRadius?,fill,stroke?,strokeWidth?|lineWidth?,opacity?,surfaceDeform?} (default center x,y; always pass explicit anchor:"center" or "top_left")',
+      rounded_rect: '{kind:"rounded_rect",x,y,w,h,anchor?:"center"|"top_left",borderRadius?|rx?,fill,stroke?,strokeWidth?|lineWidth?,opacity?} (default center x,y; always pass explicit anchor:"center" or "top_left")',
+      circle: '{kind:"circle",cx|x,cy|y,r,fill,stroke?,strokeWidth?|lineWidth?,opacity?}',
+      ellipse: '{kind:"ellipse",cx|x,cy|y,rx,ry,fill,stroke?,strokeWidth?|lineWidth?} (x,y,w,h ok)',
+      ring: '{kind:"ring",cx|x,cy|y,r|outerRadius,innerRadius?,stroke,strokeWidth?|lineWidth?,opacity?}',
+      star: '{kind:"star",cx|x,cy|y,r|outerRadius,innerRadius?,spikes?,fill,stroke?,strokeWidth?|lineWidth?,opacity?}',
+      polygon: '{kind:"polygon",points:[[x,y],...],fill,stroke?,strokeWidth?|lineWidth?,closed?}',
+      path: '{kind:"path",d:"M...Z",x?,y?,fill,stroke?,strokeWidth?|lineWidth?}',
+      arc: '{kind:"arc",cx|x,cy|y,r,startDeg,endDeg,anticlockwise?,stroke,strokeWidth?|lineWidth?,fill?} (deg 0..360)',
+      line: '{kind:"line",x1,y1,x2,y2,stroke,strokeWidth?|lineWidth?,lineCap?,lineDash?}',
+      text: '{kind:"text",text,x,y,fontSize,fontFamily?,fill|textColor,strokeColor?,strokeWidth?,textOutline?,align?} (center x,y)',
+      badge: '{kind:"badge",text,x,y,w?,h?,borderRadius?,fill,textColor?,stroke?,fontSize?} (center x,y)',
+      image: '{kind:"image",src:"#/assetLibrary/media/id|data:image/... (preferred offline-safe) | https://...png/.webp",x,y,w,h,fit?,partRole?,pivotX?,pivotY?}',
+      connector: '{kind:"connector",fromId,toId,connectorStyle,stroke,strokeWidth?|lineWidth?}',
+      fillGradient: '{type:"linear"|"radial",angleDeg?,x1?,y1?,x2?,y2?,cx?,cy?,r?,stops:[{offset,color}]}',
+      compositing: `per-shape & layer blendMode ("source-over"|"screen"|"multiply"|"overlay"|"lighter"), shadowBlur (0..18), shadowColor, shadowOffsetX, shadowOffsetY, clipToPrevious:true (clips to immediately preceding zIndex-sorted shape; supported kinds: ${CLIP_TO_PREVIOUS_SUPPORTED_KINDS.join('|')}; open/text/image kinds line|arrow|bezier|arc|text|badge|image|connector fall back unclipped) | clipMask:true+clipChildren[]`,
+      partRoles: [
+        'head', 'hair', 'eyebrows', 'eyes', 'mouth',
+        'neck', 'chest', 'mid_spine', 'pelvis', 'torso',
+        'left_arm', 'right_arm', 'left_upper_arm', 'left_forearm', 'left_hand',
+        'right_upper_arm', 'right_forearm', 'right_hand',
+        'left_leg', 'right_leg', 'left_thigh', 'left_shin', 'left_foot',
+        'right_thigh', 'right_shin', 'right_foot',
+        'front_left_leg', 'front_right_leg', 'back_left_leg', 'back_right_leg',
+        'cape', 'wing', 'left_wing', 'right_wing', 'left_wing_tip', 'right_wing_tip',
+        'tail', 'tail_tip', 'snout', 'jaw', 'horns', 'wheel', 'front_wheel', 'back_wheel', 'spokes', 'decor',
+      ],
+      surfaceDeform: ['liquid', 'cloth', 'flame'],
+    },
+    ranges: {
+      charScale: [BLUEPRINT_CONTRACT_BOUNDS.charScale.min, BLUEPRINT_CONTRACT_BOUNDS.charScale.max],
+      propScale: [BLUEPRINT_CONTRACT_BOUNDS.propScale.min, BLUEPRINT_CONTRACT_BOUNDS.propScale.max],
+      voicePitch: [BLUEPRINT_CONTRACT_BOUNDS.voicePitch.min, BLUEPRINT_CONTRACT_BOUNDS.voicePitch.max],
+      voiceRate: [BLUEPRINT_CONTRACT_BOUNDS.voiceRate.min, BLUEPRINT_CONTRACT_BOUNDS.voiceRate.max],
+      durationSec: [BLUEPRINT_CONTRACT_BOUNDS.durationSec.min, BLUEPRINT_CONTRACT_BOUNDS.durationSec.max],
+      cameraZoom: [BLUEPRINT_CONTRACT_BOUNDS.cameraZoom.min, BLUEPRINT_CONTRACT_BOUNDS.cameraZoom.max],
+      zIndex: [BLUEPRINT_CONTRACT_BOUNDS.zIndex.min, BLUEPRINT_CONTRACT_BOUNDS.zIndex.max],
+      maxCharactersPerShot: BLUEPRINT_CONTRACT_BOUNDS.maxCharactersPerShot,
+      maxPropsPerShot: BLUEPRINT_CONTRACT_BOUNDS.maxPropsPerShot,
+      maxEntityShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+      maxBackgroundShapes: BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes,
+      maxClipChildren: BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren,
+      maxClipDepth: BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth,
+      maxPolygonPoints: BLUEPRINT_CONTRACT_BOUNDS.maxPolygonPoints,
+      maxSvgPathChars: BLUEPRINT_CONTRACT_BOUNDS.maxSvgPathChars,
+      maxCameraKeyframes: BLUEPRINT_CONTRACT_BOUNDS.maxCameraKeyframes,
+      maxParticleEmitters: BLUEPRINT_CONTRACT_BOUNDS.maxParticleEmitters,
+      maxParticlesPerEmitter: BLUEPRINT_CONTRACT_BOUNDS.maxParticlesPerEmitter,
+      maxDialogueTurns: BLUEPRINT_CONTRACT_BOUNDS.maxDialogueTurns,
+      maxInlineMediaKB: Math.round(BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes / 1024),
+    },
+    enums: {
+      aspectRatios: ['9:16', '16:9', '1:1', '4:5'],
+      sceneTypes: ['cartoon_story', 'comparison_card', 'checklist', 'diagram', 'vedic_frame', 'custom_frame', 'custom'],
+      cameraMoves: [
+        'zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'beat_pulse',
+        'slow_dolly', 'parallax_glide', 'kinetic_push', 'executive_pan', 'zoom_out_reveal', 'static_crisp', 'orbit360',
+      ],
+      cameraAngles: [
+        'wide', 'medium', 'close_up', 'low_angle', 'over_shoulder',
+        'eye_level', 'top_bird_eye', 'high_angle', 'low_angle_hero', 'dutch_tilt', 'orbit360',
+      ],
+      visualPresets: ['general_shorts', 'educational', 'storytelling', 'finance_facts', 'motivation', 'vedic_astrology', 'custom_topic'],
+      bgmModes: ['none', 'auto_match', 'vedic_tanpura', 'tech_cyber', 'cinematic_rise', 'corporate_news', 'mystery_suspense', 'upload_bgm'],
+      voiceModes: [
+        'hi_madhur_male', 'hi_swara_natural', 'hi_dialogue_swara_madhur', 'hi_acharya_deep', 'hi_vikram_impact',
+        'en_neerja_india', 'en_prabhat_male', 'mr_marathi', 'mr_manohar_male', 'gu_gujarati', 'gu_niranjan_male', 'bn_bengali', 'bn_bashkar_male',
+      ],
+      characterPresets: [
+        'vedic_acharya', 'modern_jyotish', 'anime_hero', 'anime_student', 'curious_child',
+        'indian_householder', 'corporate_mentor', 'female_seeker', 'young_entrepreneur', 'narrator_host',
+      ],
+      propTypes: [
+        'custom', 'lightbulb', 'diya', 'lotus', 'kundali_wheel', 'scroll', 'book', 'chart', 'trophy', 'clock',
+        'coins', 'compass', 'laptop', 'smartphone', 'scales_justice', 'megaphone', 'money_bag', 'heart_pulse',
+        'star_icon', 'sparkles', 'car', 'bike', 'house', 'table', 'tree', 'rocket', 'crown', 'brain_diagram', 'moon_phase', 'brand_logo',
+      ],
+      positions: ['left', 'center', 'right', 'top_left', 'top_right', 'bottom_left', 'bottom_right'],
+      actions: [
+        'speaking', 'pointing', 'explaining', 'thinking', 'walking', 'running', 'jumping',
+        'flying', 'swimming', 'meditating', 'namaste', 'waving', 'celebrating', 'idle', 'driving',
+        'throwing', 'reading', 'working_laptop', 'turning', 'spinning', 'action_pose',
+      ],
+      poses: ['standing', 'seated', 'meditating', 'side_profile', 'back_view', 'dynamic'],
+      facing: ['front', 'left', 'right', 'back'],
+      expressions: ['calm', 'happy', 'confident', 'thinking', 'surprised', 'serious', 'neutral'],
+      facialExpressions: ['neutral', 'happy', 'laughing', 'shocked', 'angry', 'sad', 'focused', 'confident'],
+      emotions: ['neutral', 'happy', 'laughing', 'shocked', 'angry', 'sad', 'focused', 'confident'],
+      handGestures: ['none', 'pointing', 'explaining', 'namaste', 'thumbs_up', 'thinking_chin', 'holding_prop'],
+      heldProps: ['none', 'phone', 'book', 'laptop', 'bag', 'mic', 'stick', 'tool', 'sword', 'trishul', 'bow', 'shield', 'diya', 'lotus', 'wand'],
+      ambientEffects: ['none', 'sun_dust', 'rain', 'snow', 'sparks', 'petals', 'speed_lines', 'flower_shower', 'lightning', 'fireflies', 'divine_aura', 'confetti', 'mist'],
+      transitions: ['cut', 'smooth_fade', 'slide_left', 'zoom_through', 'flash_impact', 'iris_circle', 'wipe_right', 'wipe_up', 'blur_dissolve', 'glitch_cut', 'whip_pan'],
+      sockets: ['rightHandSocket', 'leftHandSocket', 'headSocket', 'backSocket', 'chestSocket'],
+      voiceProfiles: ['male_deep', 'male_youth', 'male_elder', 'female_warm', 'female_bright', 'child_voice'],
+      sfx: ['none', 'temple_bell', 'thunder', 'whoosh', 'sword', 'wind', 'sparkle', 'footsteps', 'bell', 'chime', 'pop'],
+    },
+    sceneFields: {
+      facialExpression: 'char.facialExpression (neutral|happy|laughing|shocked|angry|sad|focused|confident) drives brow/eye/mouth rigging alongside char.expression.',
+      travelMotion: 'char/prop fromX, toX, fromY?, toY? (0..1 stage coords) or motionPath:{fromX,toX,fromY?,toY?,easing?}.',
+      cardAndDiagramFields: 'shot.items[] (checklist/diagram steps), shot.leftLabel/leftText/rightLabel/rightText (comparison_card), shot.highlightCallout (callout banner), shot.houses[] (1..12) & kundali_wheel prop.houseMarkers:{"10":["PlanetA","PlanetB"]}.',
+      fxAndTransitions: 'shot.transition (BlueprintTransitionType), shot.ambientEffect (BlueprintAmbientEffect), shot.sfx (BlueprintShotSfxCue) + shot.sfxVolume (0..1).',
+    },
+    extremeFeatures: {
+      dialogueTurns: '[{speakerCharacterId|speakerId,text,voiceProfile?,voicePitch?,voiceRate?,emotion?,pauseAfterSec?}] (auto-focuses active speaker up to 1.12x; inherits voiceProfile from assetLibrary.characters—only set voiceProfile on a turn to override voice; omit redundant top-level shot.speaker)',
+      cameraKeyframes: '[{t:0..1,x:0..100,y:0..100,zoom,pitchDeg?,rollDeg?,rotationDeg?,orbitDeg?,fromOrbitDeg?,toOrbitDeg?,targetX?,targetY?,tiltDeg?,easing?}]',
+      cameraAndLightingFx: 'shot.camera|shot.cameraAngle (eye_level|top_bird_eye|high_angle|low_angle_hero|dutch_tilt|orbit360), shot.pitchDeg (-45..60), shot.rollDeg (-25..25), shot.orbitDeg|fromOrbitDeg|toOrbitDeg (-360..360), targetX (50), targetY (65), shot.tiltDeg (-30..30), shot.depthOfField, shot.motionBlur, shot.lightDirectionDeg (0..360), renderMode ("2d" default | "volumetric_25d" procedural 3D-look shading, rim light & extrusion)',
+      socketAttachment: 'prop.attachTo:{characterId,socket,offsetX?,offsetY?,rotateWithLimb?}',
+      propTrajectory: 'prop.trajectory:{type:"arc"|"linear"|"homing",startT,endT,toX,toY,arcHeight?,spinDegPerSec?}',
+      multiViewAndRigging: 'char/prop views:{front:[],side:[],back:[]}, turnDeg|turnYaw (-180..360), turnPitch (-45..45), ikTargets:{leftHand?,rightHand?,leftFoot?,rightFoot?}, lockFeetToGround:true, partKeyframes:[{t,partRole,rotationDeg?,x?,y?,scale?}] (supports granular 16-joint partRoles)',
+      splitScreen: 'shot.splitScreen:{layout:"vertical"|"horizontal"|"grid",dividerColor?,dividerWidth?,panels:[...]} (vertical auto-maps left x<0.5 & right x>=0.5 stage halves)',
+      particleEmitters: '[{id?,x,y,width?,height?,shape:"circle"|"ellipse"|"star"|"leaf"|"petal"|"spark"|"bubble"|"polygon"|"flower"|"confetti"|"ember"|"snowflake"|"heart",count|rate,vx?,vy?,wind?,gravity?,spinDegPerSec?,size?,color?,secondaryColor?,opacity?,lifeSec?,layer?:"behind_characters"|"foreground"}]',
+      waterlineGrounding: 'inWater:true|action:"swimming" clips under water; walkOnWater:true|floating:true overrides shore-snap; lockFeetToGround:true (default) anchors planted feet to footY',
+    },
+    minimalExample: {
+      shotId: 'shot_1',
+      title: '',
+      badge: '',
+      durationSec: 4.5,
+      sceneType: 'custom',
+      background: 'blank_canvas',
+      canvasGradient: {
+        type: 'linear',
+        angleDeg: 180,
+        stops: [
+          { offset: 0, color: '#0F172A' },
+          { offset: 0.55, color: '#1E293B' },
+          { offset: 1, color: '#334155' },
+        ],
+      },
+      backgroundShapes: [
+        { kind: 'rect', anchor: 'center', x: 50, y: 89, w: 100, h: 22, fill: '#1E3A2F' },
+        { kind: 'badge', text: 'अध्याय 01', x: 50, y: 18, fill: '#F59E0B', textColor: '#0F172A', fontSize: 16 },
+      ],
+      speakerCharacterId: 'story_guide',
+      narration: 'एक नई कहानी यहीं से शुरू होती है।',
+      characters: [{ characterId: 'story_guide', assetRef: 'story_guide', x: 0.5, y: 0.84, pose: 'standing', expression: 'calm', facialExpression: 'confident', action: 'speaking' }],
+      props: [{ type: 'custom', assetRef: 'golden_compass_orb', x: 0.8, y: 0.34, scale: 0.8 }],
+      particleEmitters: [{ id: 'ambient_sparks', x: 0.5, y: 0.3, width: 0.6, height: 0.2, shape: 'spark', count: 12, layer: 'behind_characters' }],
+      transition: 'cut',
+    },
+  };
+}
+
+/**
+ * Safely derives a spoken narration string from `dialogueTurns[]` when top-level `narration` is omitted.
+ */
+export function deriveNarrationFromDialogueTurns(rawTurns: unknown): string {
+  if (!Array.isArray(rawTurns) || rawTurns.length === 0) return '';
+  return rawTurns
+    .map((turn) => {
+      if (!turn || typeof turn !== 'object') return '';
+      const rec = turn as Record<string, unknown>;
+      return typeof rec.text === 'string' ? rec.text.trim() : '';
+    })
+    .filter((txt) => txt.length > 0)
+    .join(' ')
+    .trim();
+}
+
+function normalizeBlueprintShapeListPoints(rawList: unknown, depth = 0): unknown {
+  if (!Array.isArray(rawList) || depth > 4) return rawList;
+  return rawList.map((rawShape) => {
+    if (!rawShape || typeof rawShape !== 'object' || Array.isArray(rawShape)) return rawShape;
+    const sh = { ...(rawShape as Record<string, unknown>) };
+    if (Array.isArray(sh.points) && sh.points.length > 0) {
+      sh.points = sh.points.map((pt) => {
+        if (Array.isArray(pt)) return pt;
+        if (pt && typeof pt === 'object') {
+          const pRec = pt as Record<string, unknown>;
+          const px = typeof pRec.x === 'number' && Number.isFinite(pRec.x) ? pRec.x : Number(pRec.x ?? 0);
+          const py = typeof pRec.y === 'number' && Number.isFinite(pRec.y) ? pRec.y : Number(pRec.y ?? 0);
+          return [Number.isFinite(px) ? px : 0, Number.isFinite(py) ? py : 0];
+        }
+        return pt;
+      });
+    }
+    if (Array.isArray(sh.clipChildren) && depth < 4) {
+      sh.clipChildren = normalizeBlueprintShapeListPoints(sh.clipChildren, depth + 1);
+    }
+    return sh;
+  });
+}
+
+function normalizeObjectBackgroundOntoTarget(
+  target: Record<string, unknown>,
+  rawBg: Record<string, unknown>,
+): boolean {
+  const skyTop = typeof rawBg.skyTop === 'string' && rawBg.skyTop.trim() ? rawBg.skyTop.trim() : undefined;
+  const skyMid = typeof rawBg.skyMid === 'string' && rawBg.skyMid.trim() ? rawBg.skyMid.trim() : undefined;
+  const skyBottom = typeof rawBg.skyBottom === 'string' && rawBg.skyBottom.trim() ? rawBg.skyBottom.trim() : undefined;
+  const horizonColor =
+    typeof rawBg.horizonColor === 'string' && rawBg.horizonColor.trim() ? rawBg.horizonColor.trim() : undefined;
+  const groundColor =
+    typeof rawBg.groundColor === 'string' && rawBg.groundColor.trim() ? rawBg.groundColor.trim() : undefined;
+  const sunPosition = rawBg.sunPosition;
+  const terrainStyle =
+    typeof rawBg.terrainStyle === 'string' && rawBg.terrainStyle.trim() ? rawBg.terrainStyle.trim() : undefined;
+
+  const bgCustomShapes = Array.isArray(rawBg.customShapes)
+    ? rawBg.customShapes
+    : Array.isArray(rawBg.backgroundShapes)
+      ? rawBg.backgroundShapes
+      : Array.isArray(rawBg.shapes)
+        ? rawBg.shapes
+        : undefined;
+  const hasAtmoParams = Boolean(
+    skyTop || skyBottom || horizonColor || groundColor || sunPosition || terrainStyle,
+  );
+  const hasUpgradableBgFields = Boolean(
+    hasAtmoParams ||
+      bgCustomShapes ||
+      rawBg.canvasGradient ||
+      rawBg.canvasBaseColor ||
+      Array.isArray(rawBg.layers) ||
+      typeof rawBg.background === 'string',
+  );
+  if (!hasUpgradableBgFields) return false;
+
+  const targetOrRawHasCustom =
+    Boolean(bgCustomShapes && bgCustomShapes.length > 0) ||
+    (Array.isArray(rawBg.layers) && rawBg.layers.length > 0) ||
+    hasExplicitCustomBackgroundVectors(target);
+
+  if (hasAtmoParams && !targetOrRawHasCustom) {
+    // Parametric atmospheric synthesis -> multi-layer depth parallax sky + horizon + terrain
+    const synth = synthesizeParametricBackground({
+      skyTop,
+      skyBottom: skyBottom || skyMid,
+      horizonColor,
+      groundColor,
+      sunPosition: sunPosition as string | { x: number; y: number } | undefined,
+      terrainStyle,
+    });
+    target.background = 'blank_canvas';
+    if (!target.canvasGradient) {
+      target.canvasGradient = rawBg.canvasGradient || synth.canvasGradient;
+    }
+    if (!target.canvasBaseColor) {
+      target.canvasBaseColor =
+        (typeof rawBg.canvasBaseColor === 'string' && rawBg.canvasBaseColor.trim()) || synth.canvasBaseColor;
+    }
+    if (!Array.isArray(target.layers) || target.layers.length === 0) {
+      target.layers = synth.layers;
+    }
+    return true;
+  }
+
+  target.background =
+    typeof rawBg.background === 'string' && rawBg.background.trim() && !hasAtmoParams && !bgCustomShapes
+      ? rawBg.background.trim()
+      : 'blank_canvas';
+
+  if (!target.canvasGradient) {
+    if (rawBg.canvasGradient) {
+      target.canvasGradient = rawBg.canvasGradient;
+    } else if (skyTop || skyBottom) {
+      const stops: string[] = [];
+      if (skyTop) stops.push(skyTop);
+      if (skyMid) stops.push(skyMid);
+      if (skyBottom) stops.push(skyBottom);
+      if (stops.length === 1) stops.push(stops[0]);
+      target.canvasGradient = stops;
+    }
+  }
+  if (!target.canvasBaseColor && typeof rawBg.canvasBaseColor === 'string' && rawBg.canvasBaseColor.trim()) {
+    target.canvasBaseColor = rawBg.canvasBaseColor.trim();
+  }
+  if (bgCustomShapes && bgCustomShapes.length > 0) {
+    const existingShapes = Array.isArray(target.backgroundShapes) ? target.backgroundShapes : [];
+    target.backgroundShapes = [
+      ...(normalizeBlueprintShapeListPoints(bgCustomShapes) as unknown[]),
+      ...existingShapes,
+    ];
+  }
+  if (Array.isArray(rawBg.layers) && rawBg.layers.length > 0) {
+    const existingLayers = Array.isArray(target.layers) ? target.layers : [];
+    target.layers = [...rawBg.layers, ...existingLayers];
+  }
+  return true;
+}
+
+/**
+ * Strips stray out-of-bounds negative-Y `polygon` / `polyline` shapes from stage-space
+ * (`0..100` or normalized `0..1`) background/layer shape arrays while leaving centered
+ * (`-50..+50`) sprite geometry untouched.
+ */
+export function stripOutOfBoundsNegativeYPolygons<T = unknown>(
+  rawShapes: T[],
+): { shapes: T[]; strippedCount: number; strippedIndices: number[] } {
+  if (!Array.isArray(rawShapes) || rawShapes.length === 0) {
+    return { shapes: rawShapes, strippedCount: 0, strippedIndices: [] };
+  }
+
+  let maxPosCoord = 0;
+  let maxBgDim = 0;
+  let negNonPolyAnchorCount = 0;
+  let minNonPolyX = Infinity;
+  let minNonPolyY = Infinity;
+  let hasStageExtent = false;
+  let hasTopLeftEdgeBand = false;
+
+  for (const item of rawShapes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const bs = item as Record<string, unknown>;
+    const k = String(bs.kind ?? bs.type ?? (bs.d ? 'path' : bs.text ? 'text' : '')).toLowerCase();
+    const isPoly = k === 'polygon' || k === 'polyline';
+    const bx = typeof bs.x === 'number' && Number.isFinite(bs.x) ? bs.x : typeof bs.cx === 'number' && Number.isFinite(bs.cx) ? bs.cx : 0;
+    const by = typeof bs.y === 'number' && Number.isFinite(bs.y) ? bs.y : typeof bs.cy === 'number' && Number.isFinite(bs.cy) ? bs.cy : 0;
+    const bw = typeof bs.w === 'number' && Number.isFinite(bs.w) ? Math.abs(bs.w) : 0;
+    const bh = typeof bs.h === 'number' && Number.isFinite(bs.h) ? Math.abs(bs.h) : 0;
+    const br = typeof bs.outerRadius === 'number' && Number.isFinite(bs.outerRadius)
+      ? Math.abs(bs.outerRadius)
+      : typeof bs.r === 'number' && Number.isFinite(bs.r)
+        ? Math.abs(bs.r)
+        : Math.max(
+            typeof bs.rx === 'number' && Number.isFinite(bs.rx) ? Math.abs(bs.rx) : 0,
+            typeof bs.ry === 'number' && Number.isFinite(bs.ry) ? Math.abs(bs.ry) : 0,
+          );
+    const dimR = k === 'badge' || k === 'text' ? 0 : br;
+    maxBgDim = Math.max(maxBgDim, bw, bh, dimR);
+
+    if (!isPoly) {
+      if (bx < -2 || by < -2) negNonPolyAnchorCount++;
+      if (bx < minNonPolyX) minNonPolyX = bx;
+      if (by < minNonPolyY) minNonPolyY = by;
+      maxPosCoord = Math.max(maxPosCoord, bx, by, bx + bw, by + bh, bx + br, by + br);
+      if (bx > 54 || by > 54 || bx + bw > 54 || by + bh > 54 || bx + br > 54 || by + br > 54) {
+        hasStageExtent = true;
+      }
+      if ((k === 'rect' || k === 'rounded_rect') && bw > 0 && bh > 0 && bx >= -2 && by >= -2 && (bx + bw > 54 || by + bh > 54)) {
+        hasTopLeftEdgeBand = true;
+      }
+    } else {
+      maxPosCoord = Math.max(maxPosCoord, bx, by);
+      if (bx > 54 || by > 54) hasStageExtent = true;
+    }
+
+    if (Array.isArray(bs.points)) {
+      for (const pt of bs.points) {
+        let px = NaN;
+        let py = NaN;
+        if (Array.isArray(pt) && pt.length >= 2) {
+          px = Number(pt[0]);
+          py = Number(pt[1]);
+        } else if (pt && typeof pt === 'object') {
+          const pr = pt as Record<string, unknown>;
+          if (typeof pr.x === 'number') px = pr.x;
+          if (typeof pr.y === 'number') py = pr.y;
+        }
+        if (Number.isFinite(px)) {
+          maxPosCoord = Math.max(maxPosCoord, px);
+          if (px > 54) hasStageExtent = true;
+        }
+        if (Number.isFinite(py)) {
+          maxPosCoord = Math.max(maxPosCoord, py);
+          if (py > 54) hasStageExtent = true;
+        }
+      }
+    }
+  }
+
+  const isNormalizedUnitStage =
+    maxPosCoord > 0.25 &&
+    maxPosCoord <= 1.25 &&
+    maxBgDim <= 2.2 &&
+    negNonPolyAnchorCount === 0 &&
+    (minNonPolyX === Infinity || minNonPolyX >= -0.05) &&
+    (minNonPolyY === Infinity || minNonPolyY >= -0.05);
+  const isPctStage =
+    !isNormalizedUnitStage &&
+    (hasStageExtent || hasTopLeftEdgeBand || (maxPosCoord > 26 && negNonPolyAnchorCount < 2));
+
+  if (!isNormalizedUnitStage && !isPctStage) {
+    return { shapes: rawShapes, strippedCount: 0, strippedIndices: [] };
+  }
+
+  const negThreshold = -0.001;
+  const strippedIndices: number[] = [];
+  const filtered: T[] = [];
+
+  for (let idx = 0; idx < rawShapes.length; idx++) {
+    const item = rawShapes[idx];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      filtered.push(item);
+      continue;
+    }
+    const bs = item as Record<string, unknown>;
+    const k = String(bs.kind ?? bs.type ?? '').toLowerCase();
+    if (k !== 'polygon' && k !== 'polyline') {
+      filtered.push(item);
+      continue;
+    }
+    const anchorY =
+      typeof bs.y === 'number' && Number.isFinite(bs.y)
+        ? bs.y
+        : typeof bs.cy === 'number' && Number.isFinite(bs.cy)
+          ? bs.cy
+          : 0;
+    let hasNegativeY = anchorY < negThreshold;
+    if (!hasNegativeY && Array.isArray(bs.points)) {
+      for (const pt of bs.points) {
+        const py = Array.isArray(pt) && pt.length >= 2
+          ? Number(pt[1])
+          : pt && typeof pt === 'object'
+            ? Number((pt as Record<string, unknown>).y)
+            : NaN;
+        if (Number.isFinite(py) && py < negThreshold) {
+          hasNegativeY = true;
+          break;
+        }
+      }
+    }
+    if (hasNegativeY) {
+      strippedIndices.push(idx);
+      continue;
+    }
+    filtered.push(item);
+  }
+
+  if (strippedIndices.length === 0) {
+    return { shapes: rawShapes, strippedCount: 0, strippedIndices: [] };
+  }
+  return {
+    shapes: filtered,
+    strippedCount: strippedIndices.length,
+    strippedIndices,
+  };
+}
+
+/**
+ * Non-destructive healing counterpart to `stripOutOfBoundsNegativeYPolygons`:
+ * keeps EVERY polygon/polyline shape in `rawShapes` while clamping negative `y`/`cy`/point Y values
+ * to `0` on normalized (`0..1`) or percent (`0..100`) stages. Centered (`-50..+50`) sprites stay untouched.
+ */
+export function clampOutOfBoundsNegativeYPolygons<T = unknown>(
+  rawShapes: T[],
+): { shapes: T[]; clampedCount: number; clampedIndices: number[] } {
+  if (!Array.isArray(rawShapes) || rawShapes.length === 0) {
+    return { shapes: rawShapes, clampedCount: 0, clampedIndices: [] };
+  }
+
+  let maxPosCoord = 0;
+  let maxBgDim = 0;
+  let negNonPolyAnchorCount = 0;
+  let minNonPolyX = Infinity;
+  let minNonPolyY = Infinity;
+  let hasStageExtent = false;
+  let hasTopLeftEdgeBand = false;
+
+  for (const item of rawShapes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const bs = item as Record<string, unknown>;
+    const k = String(bs.kind ?? bs.type ?? (bs.d ? 'path' : bs.text ? 'text' : '')).toLowerCase();
+    const isPoly = k === 'polygon' || k === 'polyline';
+    const bx = typeof bs.x === 'number' && Number.isFinite(bs.x) ? bs.x : typeof bs.cx === 'number' && Number.isFinite(bs.cx) ? bs.cx : 0;
+    const by = typeof bs.y === 'number' && Number.isFinite(bs.y) ? bs.y : typeof bs.cy === 'number' && Number.isFinite(bs.cy) ? bs.cy : 0;
+    const bw = typeof bs.w === 'number' && Number.isFinite(bs.w) ? Math.abs(bs.w) : 0;
+    const bh = typeof bs.h === 'number' && Number.isFinite(bs.h) ? Math.abs(bs.h) : 0;
+    const br = typeof bs.outerRadius === 'number' && Number.isFinite(bs.outerRadius)
+      ? Math.abs(bs.outerRadius)
+      : typeof bs.r === 'number' && Number.isFinite(bs.r)
+        ? Math.abs(bs.r)
+        : Math.max(
+            typeof bs.rx === 'number' && Number.isFinite(bs.rx) ? Math.abs(bs.rx) : 0,
+            typeof bs.ry === 'number' && Number.isFinite(bs.ry) ? Math.abs(bs.ry) : 0,
+          );
+    const dimR = k === 'badge' || k === 'text' ? 0 : br;
+    maxBgDim = Math.max(maxBgDim, bw, bh, dimR);
+
+    if (!isPoly) {
+      if (bx < -2 || by < -2) negNonPolyAnchorCount++;
+      if (bx < minNonPolyX) minNonPolyX = bx;
+      if (by < minNonPolyY) minNonPolyY = by;
+      maxPosCoord = Math.max(maxPosCoord, bx, by, bx + bw, by + bh, bx + br, by + br);
+      if (bx > 54 || by > 54 || bx + bw > 54 || by + bh > 54 || bx + br > 54 || by + br > 54) {
+        hasStageExtent = true;
+      }
+      if ((k === 'rect' || k === 'rounded_rect') && bw > 0 && bh > 0 && bx >= -2 && by >= -2 && (bx + bw > 54 || by + bh > 54)) {
+        hasTopLeftEdgeBand = true;
+      }
+    } else {
+      maxPosCoord = Math.max(maxPosCoord, bx, by);
+      if (bx > 54 || by > 54) hasStageExtent = true;
+    }
+
+    if (Array.isArray(bs.points)) {
+      for (const pt of bs.points) {
+        let px = NaN;
+        let py = NaN;
+        if (Array.isArray(pt) && pt.length >= 2) {
+          px = Number(pt[0]);
+          py = Number(pt[1]);
+        } else if (pt && typeof pt === 'object') {
+          const pr = pt as Record<string, unknown>;
+          if (typeof pr.x === 'number') px = pr.x;
+          if (typeof pr.y === 'number') py = pr.y;
+        }
+        if (Number.isFinite(px)) {
+          maxPosCoord = Math.max(maxPosCoord, px);
+          if (px > 54) hasStageExtent = true;
+        }
+        if (Number.isFinite(py)) {
+          maxPosCoord = Math.max(maxPosCoord, py);
+          if (py > 54) hasStageExtent = true;
+        }
+      }
+    }
+  }
+
+  const isNormalizedUnitStage =
+    maxPosCoord > 0.25 &&
+    maxPosCoord <= 1.25 &&
+    maxBgDim <= 2.2 &&
+    negNonPolyAnchorCount === 0 &&
+    (minNonPolyX === Infinity || minNonPolyX >= -0.05) &&
+    (minNonPolyY === Infinity || minNonPolyY >= -0.05);
+  const isPctStage =
+    !isNormalizedUnitStage &&
+    (hasStageExtent || hasTopLeftEdgeBand || (maxPosCoord > 26 && negNonPolyAnchorCount < 2));
+
+  if (!isNormalizedUnitStage && !isPctStage) {
+    return { shapes: rawShapes, clampedCount: 0, clampedIndices: [] };
+  }
+
+  const clampedIndices: number[] = [];
+  const nextShapes = rawShapes.map((item, idx) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const bs = item as Record<string, unknown>;
+    const k = String(bs.kind ?? bs.type ?? '').toLowerCase();
+    if (k !== 'polygon' && k !== 'polyline') return item;
+
+    let touched = false;
+    const copy: Record<string, unknown> = { ...bs };
+    if (typeof copy.y === 'number' && Number.isFinite(copy.y) && copy.y < 0) {
+      copy.y = 0;
+      touched = true;
+    }
+    if (typeof copy.cy === 'number' && Number.isFinite(copy.cy) && copy.cy < 0) {
+      copy.cy = 0;
+      touched = true;
+    }
+    if (Array.isArray(copy.points)) {
+      copy.points = copy.points.map((pt) => {
+        if (Array.isArray(pt) && pt.length >= 2) {
+          const py = Number(pt[1]);
+          if (Number.isFinite(py) && py < 0) {
+            touched = true;
+            return [pt[0], 0, ...pt.slice(2)];
+          }
+          return pt;
+        }
+        if (pt && typeof pt === 'object') {
+          const pr = pt as Record<string, unknown>;
+          if (typeof pr.y === 'number' && Number.isFinite(pr.y) && pr.y < 0) {
+            touched = true;
+            return { ...pr, y: 0 };
+          }
+        }
+        return pt;
+      });
+    }
+    if (touched) {
+      clampedIndices.push(idx);
+      return copy as unknown as T;
+    }
+    return item;
+  });
+
+  if (clampedIndices.length === 0) {
+    return { shapes: rawShapes, clampedCount: 0, clampedIndices: [] };
+  }
+  return {
+    shapes: nextShapes,
+    clampedCount: clampedIndices.length,
+    clampedIndices,
+  };
+}
+
+function normalizeBlueprintShotObject(
+  rawShot: unknown,
+  opts?: { skipNegativeYPolygonStrip?: boolean },
+): { shot: unknown; upgradedBg: boolean } {
+  if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) {
+    return { shot: rawShot, upgradedBg: false };
+  }
+  const shot: Record<string, unknown> = { ...(rawShot as Record<string, unknown>) };
+  let upgradedBg = false;
+
+  // Map `shot.id` -> `shot.shotId` and `shot.caption` -> `shot.captionText`
+  if (
+    (typeof shot.shotId !== 'string' || !shot.shotId.trim()) &&
+    (typeof shot.id === 'string' || typeof shot.id === 'number') &&
+    String(shot.id).trim()
+  ) {
+    shot.shotId = String(shot.id).trim();
+  }
+  if (
+    (typeof shot.captionText !== 'string' || !shot.captionText.trim()) &&
+    typeof shot.caption === 'string' &&
+    shot.caption.trim()
+  ) {
+    shot.captionText = shot.caption.trim();
+  }
+
+  // Separate voiceover `narration` from character `dialogue` + `speaker` (`characterId`) cleanly
+  const rawSpeakerToken = typeof shot.speaker === 'string' ? shot.speaker.trim() : '';
+  const rawSpeakerLower = rawSpeakerToken.toLowerCase();
+  if (
+    rawSpeakerToken &&
+    rawSpeakerLower !== 'male' &&
+    rawSpeakerLower !== 'female' &&
+    rawSpeakerLower !== 'narrator' &&
+    (typeof shot.speakerCharacterId !== 'string' || !shot.speakerCharacterId.trim())
+  ) {
+    shot.speakerCharacterId = rawSpeakerToken;
+  }
+  const existingNarr = typeof shot.narration === 'string' ? shot.narration.trim() : '';
+  const existingDialogue = typeof shot.dialogue === 'string' ? shot.dialogue.trim() : '';
+  if (!existingNarr && existingDialogue) {
+    shot.narration = existingDialogue;
+  } else if (existingNarr && existingDialogue && existingNarr !== existingDialogue && !Array.isArray(shot.dialogueTurns)) {
+    const spkId =
+      typeof shot.speakerCharacterId === 'string' && shot.speakerCharacterId.trim()
+        ? shot.speakerCharacterId.trim()
+        : 'speaker_1';
+    shot.dialogueTurns = [
+      { speakerId: 'narrator', text: existingNarr },
+      { speakerId: spkId, speakerCharacterId: spkId, text: existingDialogue },
+    ];
+  }
+  if (shot.transition !== undefined) {
+    const mappedTrans = mapDirectorTransition(shot.transition);
+    if (mappedTrans) {
+      shot.transition = mappedTrans;
+    }
+  }
+
+  // Derive top-level `narration` from `dialogueTurns[]` when omitted/empty so shot is never skipped
+  const currNarr = typeof shot.narration === 'string' ? shot.narration.trim() : '';
+  if (!currNarr && Array.isArray(shot.dialogueTurns) && shot.dialogueTurns.length > 0) {
+    const derived = deriveNarrationFromDialogueTurns(shot.dialogueTurns);
+    if (derived) {
+      shot.narration = derived;
+    }
+  }
+  // Derive missing top-level `speakerCharacterId` from the first non-narrator turn when present
+  if (
+    (typeof shot.speakerCharacterId !== 'string' || !shot.speakerCharacterId.trim()) &&
+    shot.isNarrator !== true &&
+    Array.isArray(shot.dialogueTurns)
+  ) {
+    for (const rawTurn of shot.dialogueTurns) {
+      if (!rawTurn || typeof rawTurn !== 'object' || Array.isArray(rawTurn)) continue;
+      const tr = rawTurn as Record<string, unknown>;
+      const cand =
+        (typeof tr.speakerCharacterId === 'string' && tr.speakerCharacterId.trim()) ||
+        (typeof tr.speakerId === 'string' && tr.speakerId.trim()) ||
+        '';
+      if (cand && cand.toLowerCase() !== 'narrator') {
+        shot.speakerCharacterId = cand;
+        break;
+      }
+    }
+  }
+
+  // Alias normalization: `shot.camera` (string) <-> `shot.cameraMove`
+  if (
+    (typeof shot.cameraMove !== 'string' || !shot.cameraMove.trim()) &&
+    typeof shot.camera === 'string' &&
+    shot.camera.trim()
+  ) {
+    shot.cameraMove = shot.camera.trim();
+  } else if (
+    (typeof shot.cameraMove !== 'string' || !shot.cameraMove.trim()) &&
+    shot.camera &&
+    typeof shot.camera === 'object' &&
+    !Array.isArray(shot.camera)
+  ) {
+    const camRec = shot.camera as Record<string, unknown>;
+    if (typeof camRec.move === 'string' && camRec.move.trim()) {
+      shot.cameraMove = camRec.move.trim();
+    } else if (typeof camRec.cameraMove === 'string' && camRec.cameraMove.trim()) {
+      shot.cameraMove = camRec.cameraMove.trim();
+    }
+  }
+
+  // Alias normalization: `shot.shapes` -> `shot.backgroundShapes` when top-level shapes array is provided
+  if (!Array.isArray(shot.backgroundShapes) && Array.isArray(shot.shapes)) {
+    shot.backgroundShapes = shot.shapes;
+  }
+
+  // Upgrade object `shot.background` ({ skyTop, skyBottom, horizonColor, groundColor, sunPosition, terrainStyle, customShapes })
+  // OR flat shot atmospheric params -> blank_canvas + canvasGradient + parallax layers / backgroundShapes
+  if (shot.background && typeof shot.background === 'object' && !Array.isArray(shot.background)) {
+    upgradedBg = normalizeObjectBackgroundOntoTarget(shot, shot.background as Record<string, unknown>) || upgradedBg;
+  } else if (
+    (shot.skyTop || shot.skyBottom || shot.horizonColor || shot.groundColor || shot.sunPosition || shot.terrainStyle) &&
+    !hasExplicitCustomBackgroundVectors(shot)
+  ) {
+    upgradedBg = normalizeObjectBackgroundOntoTarget(shot, shot) || upgradedBg;
+  }
+
+  // Recursively normalize `polygon.points` [{x, y}] -> [[x, y]] across all shape lists and strip out-of-bounds negative-Y background polygons
+  const maybeStripNegY = (list: unknown): unknown[] => {
+    const arr = Array.isArray(list) ? list : [];
+    return opts?.skipNegativeYPolygonStrip ? arr : stripOutOfBoundsNegativeYPolygons(arr).shapes;
+  };
+  if (Array.isArray(shot.backgroundShapes)) {
+    shot.backgroundShapes = maybeStripNegY(
+      normalizeBlueprintShapeListPoints(shot.backgroundShapes),
+    );
+  }
+  if (Array.isArray(shot.characters)) {
+    const shotEmotion = typeof shot.emotion === 'string' && shot.emotion.trim() ? shot.emotion.trim() : undefined;
+    shot.characters = shot.characters.map((ch) => {
+      if (!ch || typeof ch !== 'object' || Array.isArray(ch)) return ch;
+      let cRec = { ...(ch as Record<string, unknown>) };
+      if (!Array.isArray(cRec.customShapes) && Array.isArray(cRec.shapes)) {
+        cRec.customShapes = cRec.shapes;
+      }
+      if (Array.isArray(cRec.customShapes)) {
+        cRec.customShapes = normalizeBlueprintShapeListPoints(cRec.customShapes);
+      }
+      cRec = applyDirectorEmotionToCharacter(
+        cRec as unknown as import('./mp4DirectorService').BlueprintCharacterSpec,
+        shotEmotion,
+      ) as unknown as Record<string, unknown>;
+      return cRec;
+    });
+  }
+  if (Array.isArray(shot.props)) {
+    shot.props = shot.props.map((pr) => {
+      if (!pr || typeof pr !== 'object' || Array.isArray(pr)) return pr;
+      const pRec = { ...(pr as Record<string, unknown>) };
+      if (!Array.isArray(pRec.customShapes) && Array.isArray(pRec.shapes)) {
+        pRec.customShapes = pRec.shapes;
+      }
+      if (Array.isArray(pRec.customShapes)) {
+        pRec.customShapes = normalizeBlueprintShapeListPoints(pRec.customShapes);
+      }
+      return pRec;
+    });
+  }
+  if (Array.isArray(shot.layers)) {
+    shot.layers = shot.layers.map((ly) => {
+      if (!ly || typeof ly !== 'object' || Array.isArray(ly)) return ly;
+      const lRec = { ...(ly as Record<string, unknown>) };
+      if (!Array.isArray(lRec.shapes) && Array.isArray(lRec.layers)) {
+        lRec.shapes = lRec.layers;
+      }
+      if (Array.isArray(lRec.shapes)) {
+        lRec.shapes = maybeStripNegY(
+          normalizeBlueprintShapeListPoints(lRec.shapes),
+        );
+      }
+      return lRec;
+    });
+  }
+
+  // Also normalize nested `customAnim.blueprintShot` or `blueprint` container if present
+  if (shot.blueprint && typeof shot.blueprint === 'object' && !Array.isArray(shot.blueprint)) {
+    const nested = normalizeBlueprintShotObject(shot.blueprint, opts);
+    shot.blueprint = nested.shot;
+    upgradedBg = upgradedBg || nested.upgradedBg;
+  }
+  if (shot.customAnim && typeof shot.customAnim === 'object' && !Array.isArray(shot.customAnim)) {
+    const ca = { ...(shot.customAnim as Record<string, unknown>) };
+    if (ca.blueprintShot && typeof ca.blueprintShot === 'object' && !Array.isArray(ca.blueprintShot)) {
+      const nested = normalizeBlueprintShotObject(ca.blueprintShot, opts);
+      ca.blueprintShot = nested.shot;
+      upgradedBg = upgradedBg || nested.upgradedBg;
+      // Propagate derived narration up to parent scene when missing
+      const nestedRec = nested.shot as Record<string, unknown>;
+      if ((!shot.narration || !String(shot.narration).trim()) && typeof nestedRec.narration === 'string' && nestedRec.narration.trim()) {
+        shot.narration = nestedRec.narration.trim();
+      }
+    }
+    shot.customAnim = ca;
+  }
+
+  return { shot, upgradedBg };
+}
+
+/**
+ * Universal pre-processor that safely upgrades common OmniFlow blueprint JSON variations before
+ * validation, parsing, or rendering without mutating the input object or breaking v4/v4.2 blueprints:
+ * - Maps `shot.id` -> `shot.shotId` and `shot.caption` -> `shot.captionText`
+ * - Derives missing top-level `shot.narration` from `shot.dialogueTurns[].text`
+ * - Converts `polygon.points` from `[{x, y}]` objects to `[[x, y]]` arrays across all shape collections
+ * - Converts object `shot.background` (`{ skyTop, skyBottom, customShapes }`) into
+ *   `background: "blank_canvas"`, `canvasGradient`, and `backgroundShapes`, defaulting `rich2dSceneEngineEnabled: true`
+ * - Normalizes raw string `assetLibrary.media[id]` values into `{ dataUri }` entries
+ */
+export function normalizeBlueprint<T = unknown>(
+  json: T,
+  opts?: { skipNegativeYPolygonStrip?: boolean },
+): T {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return json;
+  let root: Record<string, unknown>;
+  try {
+    root = JSON.parse(JSON.stringify(json)) as Record<string, unknown>;
+  } catch {
+    root = { ...(json as Record<string, unknown>) };
+  }
+
+  let upgradedAnyBg = false;
+
+  // Normalize root `shots[]` and `scenes[]`
+  if (Array.isArray(root.shots)) {
+    root.shots = root.shots.map((s) => {
+      const res = normalizeBlueprintShotObject(s, opts);
+      if (res.upgradedBg) upgradedAnyBg = true;
+      return res.shot;
+    });
+  }
+  if (Array.isArray(root.scenes)) {
+    root.scenes = root.scenes.map((s) => {
+      const res = normalizeBlueprintShotObject(s, opts);
+      if (res.upgradedBg) upgradedAnyBg = true;
+      return res.shot;
+    });
+  }
+  if (root.content && typeof root.content === 'object' && !Array.isArray(root.content)) {
+    const contentRec = { ...(root.content as Record<string, unknown>) };
+    if (Array.isArray(contentRec.shots)) {
+      contentRec.shots = contentRec.shots.map((s) => {
+        const res = normalizeBlueprintShotObject(s, opts);
+        if (res.upgradedBg) upgradedAnyBg = true;
+        return res.shot;
+      });
+    }
+    if (Array.isArray(contentRec.scenes)) {
+      contentRec.scenes = contentRec.scenes.map((s) => {
+        const res = normalizeBlueprintShotObject(s, opts);
+        if (res.upgradedBg) upgradedAnyBg = true;
+        return res.shot;
+      });
+    }
+    root.content = contentRec;
+  }
+
+  // Schema alias: merge `root.assets` <-> `root.assetLibrary` seamlessly (preserving object maps AND array-style character/prop lists)
+  const rawAssetsObj =
+    root.assets && typeof root.assets === 'object' && !Array.isArray(root.assets)
+      ? (root.assets as Record<string, unknown>)
+      : null;
+  const rawLibObj =
+    root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+      ? (root.assetLibrary as Record<string, unknown>)
+      : null;
+  const arrayToAssetMap = (rawVal: unknown, idKeys: string[]): Record<string, unknown> | undefined => {
+    if (!Array.isArray(rawVal)) {
+      return rawVal && typeof rawVal === 'object' ? (rawVal as Record<string, unknown>) : undefined;
+    }
+    const map: Record<string, unknown> = {};
+    rawVal.forEach((entry, idx) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+      const rec = entry as Record<string, unknown>;
+      let key = '';
+      for (const ik of idKeys) {
+        if (typeof rec[ik] === 'string' && rec[ik]!.toString().trim()) {
+          key = String(rec[ik]).trim();
+          break;
+        }
+      }
+      map[key || `item_${idx + 1}`] = rec;
+    });
+    return map;
+  };
+  const libTarget: Record<string, unknown> | null =
+    rawLibObj || (rawAssetsObj && (rawAssetsObj.characters || rawAssetsObj.props || rawAssetsObj.backgrounds || rawAssetsObj.media || rawAssetsObj.fonts))
+      ? {
+          ...(rawAssetsObj && !Array.isArray(rawAssetsObj.characters) ? rawAssetsObj : {}),
+          ...(rawLibObj || {}),
+          ...(arrayToAssetMap(rawLibObj?.characters ?? rawAssetsObj?.characters, ['characterId', 'id', 'name'])
+            ? { characters: arrayToAssetMap(rawLibObj?.characters ?? rawAssetsObj?.characters, ['characterId', 'id', 'name']) }
+            : {}),
+          ...(arrayToAssetMap(rawLibObj?.props ?? rawAssetsObj?.props, ['propId', 'id', 'label', 'type'])
+            ? { props: arrayToAssetMap(rawLibObj?.props ?? rawAssetsObj?.props, ['propId', 'id', 'label', 'type']) }
+            : {}),
+          ...(rawLibObj?.backgrounds ?? rawAssetsObj?.backgrounds
+            ? { backgrounds: rawLibObj?.backgrounds ?? rawAssetsObj?.backgrounds }
+            : {}),
+          ...(rawLibObj?.media ?? rawAssetsObj?.media
+            ? { media: rawLibObj?.media ?? rawAssetsObj?.media }
+            : {}),
+          ...(rawLibObj?.fonts ?? rawAssetsObj?.fonts
+            ? { fonts: rawLibObj?.fonts ?? rawAssetsObj?.fonts }
+            : {}),
+        }
+      : null;
+  if (libTarget) {
+    if (libTarget.backgrounds && typeof libTarget.backgrounds === 'object' && !Array.isArray(libTarget.backgrounds)) {
+      const bgs = { ...(libTarget.backgrounds as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(bgs)) {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+        const bRec = { ...(v as Record<string, unknown>) };
+        if (
+          bRec.skyTop ||
+          bRec.skyBottom ||
+          bRec.horizonColor ||
+          bRec.groundColor ||
+          bRec.sunPosition ||
+          bRec.terrainStyle ||
+          Array.isArray(bRec.customShapes)
+        ) {
+          if (normalizeObjectBackgroundOntoTarget(bRec, bRec)) {
+            upgradedAnyBg = true;
+          }
+          delete bRec.skyTop;
+          delete bRec.skyMid;
+          delete bRec.skyBottom;
+          delete bRec.horizonColor;
+          delete bRec.groundColor;
+          delete bRec.sunPosition;
+          delete bRec.terrainStyle;
+          delete bRec.customShapes;
+        }
+        const maybeStripBgNegY = (list: unknown): unknown[] => {
+          const arr = Array.isArray(list) ? list : [];
+          return opts?.skipNegativeYPolygonStrip ? arr : stripOutOfBoundsNegativeYPolygons(arr).shapes;
+        };
+        if (Array.isArray(bRec.backgroundShapes)) {
+          bRec.backgroundShapes = maybeStripBgNegY(
+            normalizeBlueprintShapeListPoints(bRec.backgroundShapes),
+          );
+        }
+        if (Array.isArray(bRec.shapes)) {
+          bRec.shapes = maybeStripBgNegY(
+            normalizeBlueprintShapeListPoints(bRec.shapes),
+          );
+        }
+        if (Array.isArray(bRec.layers)) {
+          bRec.layers = bRec.layers.map((ly) => {
+            if (!ly || typeof ly !== 'object' || Array.isArray(ly)) return ly;
+            const lRec = { ...(ly as Record<string, unknown>) };
+            if (!Array.isArray(lRec.shapes) && Array.isArray(lRec.layers)) {
+              lRec.shapes = lRec.layers;
+            }
+            if (Array.isArray(lRec.shapes)) {
+              lRec.shapes = maybeStripBgNegY(
+                normalizeBlueprintShapeListPoints(lRec.shapes),
+              );
+            }
+            return lRec;
+          });
+        }
+        bgs[k] = bRec;
+      }
+      libTarget.backgrounds = bgs;
+    }
+    if (libTarget.characters && typeof libTarget.characters === 'object' && !Array.isArray(libTarget.characters)) {
+      const chars = { ...(libTarget.characters as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(chars)) {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+        const cRec = { ...(v as Record<string, unknown>) };
+        if (!Array.isArray(cRec.customShapes) && Array.isArray(cRec.shapes)) {
+          cRec.customShapes = cRec.shapes;
+        }
+        if (Array.isArray(cRec.customShapes)) {
+          cRec.customShapes = normalizeBlueprintShapeListPoints(cRec.customShapes);
+        }
+        chars[k] = cRec;
+      }
+      libTarget.characters = chars;
+    }
+    if (libTarget.props && typeof libTarget.props === 'object' && !Array.isArray(libTarget.props)) {
+      const props = { ...(libTarget.props as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(props)) {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+        const pRec = { ...(v as Record<string, unknown>) };
+        if (!Array.isArray(pRec.customShapes) && Array.isArray(pRec.shapes)) {
+          pRec.customShapes = pRec.shapes;
+        }
+        if (Array.isArray(pRec.customShapes)) {
+          pRec.customShapes = normalizeBlueprintShapeListPoints(pRec.customShapes);
+        }
+        props[k] = pRec;
+      }
+      libTarget.props = props;
+    }
+    if (libTarget.media && typeof libTarget.media === 'object' && !Array.isArray(libTarget.media)) {
+      const media = { ...(libTarget.media as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(media)) {
+        if (typeof v === 'string' && v.trim()) {
+          const trimmed = v.trim();
+          media[k] = /^https?:\/\//i.test(trimmed)
+            ? { url: trimmed }
+            : trimmed.startsWith('<svg')
+              ? { svg: trimmed }
+              : { dataUri: trimmed };
+        }
+      }
+      libTarget.media = media;
+    }
+    root.assetLibrary = libTarget;
+  }
+
+  // Map v4.4 `audioMood` onto `audio.bgmMode` when explicit `bgmMode` is absent
+  const firstShotAudioMood = Array.isArray(root.shots)
+    ? (root.shots as Array<Record<string, unknown>>).find((s) => typeof s?.audioMood === 'string')?.audioMood
+    : undefined;
+  const mappedRootAudioMood = mapDirectorAudioMood(root.audioMood ?? firstShotAudioMood);
+  if (mappedRootAudioMood) {
+    const curAudio =
+      root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)
+        ? { ...(root.audio as Record<string, unknown>) }
+        : {};
+    if (typeof curAudio.bgmMode !== 'string' || !curAudio.bgmMode.trim()) {
+      curAudio.bgmMode = mappedRootAudioMood;
+      if (typeof curAudio.bgmEnabled !== 'boolean') {
+        curAudio.bgmEnabled = true;
+      }
+      root.audio = curAudio;
+    }
+  }
+
+  // Default `rich2dSceneEngineEnabled: true` whenever omitted (or when upgrading object backgrounds)
+  if (typeof root.rich2dSceneEngineEnabled !== 'boolean') {
+    if (upgradedAnyBg || Array.isArray(root.shots) || Array.isArray(root.scenes) || Boolean(root.assetLibrary)) {
+      root.rich2dSceneEngineEnabled = true;
+    }
+  }
+
+  return root as T;
+}
+
+export type BlueprintDiagnosticSeverity = 'error' | 'warning' | 'autofix';
+
+export interface BlueprintDiagnosticItem {
+  severity: BlueprintDiagnosticSeverity;
+  path: string;
+  code: string;
+  message: string;
+}
+
+export interface BlueprintValidationStats {
+  shotCount: number;
+  totalDurationSec: number;
+  detectedAspectRatio: '9:16' | '16:9' | '1:1' | '4:5' | 'auto';
+  characterCount: number;
+  propCount: number;
+  customShapeCount: number;
+  backgroundShapeCount: number;
+  maxShotActiveShapes: number;
+  maxShotShadowBlurShapes: number;
+  assetLibraryEntries: number;
+  inlineMediaBytes: number;
+  estimatedJsonKB: number;
+}
+
+export interface StaleTemplateMismatchInfo {
+  detectedGenre: string;
+  staleVisualPreset?: string;
+  staleBgmMode?: string;
+  suggestedVisualPreset:
+    | 'storytelling'
+    | 'educational'
+    | 'finance_facts'
+    | 'motivation'
+    | 'general_shorts'
+    | 'custom_topic';
+  suggestedBgmMode:
+    | 'tech_cyber'
+    | 'cinematic_rise'
+    | 'corporate_news'
+    | 'mystery_suspense'
+    | 'auto_match';
+  message: string;
+}
+
+export interface BlueprintValidationReport {
+  ok: boolean;
+  syntaxError?: string;
+  errors: BlueprintDiagnosticItem[];
+  warnings: BlueprintDiagnosticItem[];
+  autoFixes: BlueprintDiagnosticItem[];
+  stats: BlueprintValidationStats;
+  staleTemplateMismatch?: StaleTemplateMismatchInfo;
+  fixedObject: Record<string, unknown> | null;
+  fixedJsonText: string;
+}
+
+function toAsciiDigits(text: string): string {
+  return text.replace(/[\u0966-\u096F]/g, (ch) => String(ch.charCodeAt(0) - 0x0966));
+}
+
+function isPunctOrEmptyDialogueText(raw: unknown): boolean {
+  if (typeof raw !== 'string') return true;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  return /^[\s?!.,।॥…—–\-:;'"()[\]{}/\\|~`@#$%^&*_+=<>]+$/u.test(trimmed);
+}
+
+function normalizeDevanagariField(
+  obj: Record<string, unknown>,
+  key: string,
+  path: string,
+  autoFixes: BlueprintDiagnosticItem[],
+): void {
+  const val = obj[key];
+  if (typeof val !== 'string' || !/[\u0966-\u096F]/.test(val)) return;
+  const next = toAsciiDigits(val);
+  if (next !== val) {
+    obj[key] = next;
+    autoFixes.push({
+      severity: 'autofix',
+      path,
+      code: 'DEVANAGARI_DIGITS_NORMALIZED',
+      message: `Normalized Devanagari digits (०–९ → 0–9) in "${key}".`,
+    });
+  }
+}
+
+const KNOWN_ROOT_KEYS = new Set([
+  '_aiBuilderContract',
+  '_aiStrictContract',
+  '_aiBuilderInstructions',
+  'schemaVersion',
+  'presetKind',
+  'presetName',
+  'title',
+  'caption',
+  'visual',
+  'topic',
+  'language',
+  'preset',
+  'visualPreset',
+  'tone',
+  'customTone',
+  'directorStylePrompt',
+  'scriptLength',
+  'aspectRatio',
+  'narration',
+  'elevenlabs_script',
+  'brandName',
+  'brandPresetId',
+  'footerHandle',
+  'websiteCta',
+  'brand',
+  'brandBadge',
+  'footerHandleConfig',
+  'description',
+  'exportedAt',
+  'rich2dSceneEngineEnabled',
+  'renderMode',
+  'format',
+  'lighting',
+  'captionStyle',
+  'animation',
+  'blueprintConfig',
+  'assets',
+  'assetLibrary',
+  'audio',
+  'audioMood',
+  'style',
+  'seo',
+  'shots',
+  'scenes',
+  'customCharacters',
+  'content',
+  'houses',
+  'slices',
+  'summaryNote',
+  'metadata',
+  'studioSettings',
+  'subtitle',
+  'tags',
+]);
+
+const KNOWN_SHOT_KEYS = new Set([
+  'id', 'shotId', 'index', 'title', 'badge', 'kicker', 'caption', 'captionText', 'narration', 'dialogue',
+  'elevenlabs_script', 'durationSec', 'duration_sec', 'holdEndSec', 'sceneType', 'scene_type',
+  'background', 'backgroundAssetRef', 'backgroundRef', '$ref', 'customScenePrompt',
+  'canvasBaseColor', 'canvasGradient', 'backgroundShapes', 'layers', 'characters', 'props',
+  'skyTop', 'skyBottom', 'horizonColor', 'groundColor', 'sunPosition', 'terrainStyle',
+  'speaker', 'speakerCharacterId', 'isNarrator', 'characterAction', 'dialogueTurns', 'autoFocusSpeaker',
+  'emotion', 'audioMood', 'horses', 'crowd',
+  'camera', 'cameraMove', 'camera_move', 'cameraAngle', 'cameraZoom', 'cameraKeyframes', 'focusTarget',
+  'pitchDeg', 'rollDeg', 'orbitDeg', 'fromOrbitDeg', 'toOrbitDeg', 'targetX', 'orbitTargetX', 'targetY', 'orbitTargetY',
+  'tiltDeg', 'depthOfField', 'motionBlur', 'lightDirection', 'lightDirectionDeg', 'renderMode', 'splitScreen',
+  'depthPreset', 'easing', 'parallaxSpeed', 'lighting', 'lightingMood', 'rimLightIntensity', 'shadowOpacity',
+  'depthHaze', 'ambientEffect', 'particleEmitters', 'transition', 'sfx', 'sfxCue', 'sfxVolume',
+  'hideHud', 'hideTitle', 'hideCaption', 'brandBadge', 'footerHandleConfig',
+  'captionVariant', 'captionX', 'captionY', 'captionWidth',
+  'captionAlign', 'captionBgColor', 'captionTextColor', 'captionHighlightColor',
+  'captionBorderColor', 'captionBorderRadius', 'captionFontSize', 'captionStrokeColor',
+  'captionStrokeWidth', 'textOutline', 'safeZoneOverride',
+  'leftLabel', 'rightLabel', 'leftText', 'rightText', 'items', 'highlightCallout', 'houses', 'slices', 'accent_keyword',
+  'cardStyle', 'accentColor', 'fontFamily', 'fontWeight', 'typography',
+  'blueprint', 'customAnim', 'cast', 'useAiImage', 'visual', 'audio', 'notes',
+  'directorSpec', 'imagePrompt', 'authoredDurationLocked',
+]);
+
+const KNOWN_SHAPE_KEYS = new Set([
+  'id', 'kind', 'type', 'anchor', 'x', 'y', 'w', 'h', 'cx', 'cy', 'r', 'rx', 'ry', 'borderRadius', 'outerRadius', 'innerRadius',
+  'spikes', 'starPoints', 'x1', 'y1', 'x2', 'y2',
+  'd', 'points', 'closed', 'startAngle', 'endAngle', 'startDeg', 'endDeg', 'anticlockwise',
+  'text', 'textColor', 'fontSize', 'fontFamily', 'fontWeight', 'align', 'maxWidth', 'src', 'fit', 'assetRef',
+  'fill', 'fillGradient', 'gradient', 'stroke', 'strokeColor', 'strokeWidth', 'lineWidth', 'textOutline',
+  'lineCap', 'lineJoin', 'dash', 'lineDash', 'opacity',
+  'rotationDeg', 'scale', 'scaleX', 'scaleY', 'shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY',
+  'partRole', 'colorRole', 'color_role', 'pivotX', 'pivotY', 'motion', 'motionSpeed', 'motionAmp', 'parallaxSpeed',
+  'surfaceDeform', 'deformAmp', 'deformSpeed', 'jitterAmp', 'clipMask', 'clipChildren', 'clipToPrevious', 'fromId', 'toId', 'connectorStyle', 'zIndex',
+  'coordMode', 'vectorAnim', 'label', 'blendMode', 'extrudeDepth',
+]);
+
+function normalizeRefSlug(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .replace(/^#\//, '')
+    .replace(/^assetLibrary\//i, '')
+    .replace(/^(backgrounds|characters|props|media|fonts)\//i, '')
+    .trim();
+}
+
+function findFuzzyRefMatch(refKey: string, mapObj: Record<string, unknown> | undefined): string | null {
+  if (!refKey || !mapObj) return null;
+  if (Object.prototype.hasOwnProperty.call(mapObj, refKey)) return refKey;
+  const lower = refKey.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const keys = Object.keys(mapObj);
+  for (const k of keys) {
+    if (k.toLowerCase().replace(/[^a-z0-9]/g, '') === lower) return k;
+  }
+  // Safe unambiguous turnaround suffix fallback (e.g. missing "hero_360" -> sole "*_360" character entry)
+  if (/_360$/i.test(refKey)) {
+    const turnCandidates = keys.filter((k) => /_360$/i.test(k));
+    if (turnCandidates.length === 1) return turnCandidates[0];
+  }
+  return null;
+}
+
+function tryParseJsonLenient(raw: string): {
+  parsed: Record<string, unknown> | null;
+  syntaxError?: string;
+  repairedSyntax: boolean;
+  wasTruncated: boolean;
+  repairs: string[];
+} {
+  const repaired = repairAndParseBlueprintJson(raw);
+  if (repaired.ok) {
+    return {
+      parsed: repaired.parsed,
+      repairedSyntax: repaired.repairedSyntax,
+      wasTruncated: repaired.wasTruncated,
+      repairs: repaired.repairs,
+    };
+  }
+  return {
+    parsed: null,
+    syntaxError: repaired.error,
+    repairedSyntax: false,
+    wasTruncated: false,
+    repairs: [],
+  };
+}
+
+function sanitizeAndValidateShape(
+  rawShape: unknown,
+  pathPrefix: string,
+  errors: BlueprintDiagnosticItem[],
+  warnings: BlueprintDiagnosticItem[],
+  autoFixes: BlueprintDiagnosticItem[],
+  mediaMap?: Record<string, unknown>,
+  depth = 0,
+): Record<string, unknown> | null {
+  if (!rawShape || typeof rawShape !== 'object' || Array.isArray(rawShape)) {
+    errors.push({
+      severity: 'error',
+      path: pathPrefix,
+      code: 'INVALID_SHAPE_OBJECT',
+      message: 'Shape entry must be a JSON object.',
+    });
+    return null;
+  }
+
+  const shape: Record<string, unknown> = { ...(rawShape as Record<string, unknown>) };
+
+  // Common AI alias repairs (transparent — always logged in autoFixes)
+  if (!shape.kind && typeof shape.type === 'string') {
+    shape.kind = shape.type;
+    delete shape.type;
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.kind`,
+      code: 'ALIAS_TYPE_TO_KIND',
+      message: `Converted shape.type "${String(shape.kind)}" → shape.kind.`,
+    });
+  }
+  if (!shape.fill && typeof shape.color === 'string') {
+    shape.fill = shape.color;
+    delete shape.color;
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.fill`,
+      code: 'ALIAS_COLOR_TO_FILL',
+      message: 'Converted shape.color → shape.fill.',
+    });
+  }
+  const rawKindHint =
+    typeof shape.kind === 'string'
+      ? shape.kind.trim().toLowerCase()
+      : typeof shape.type === 'string'
+        ? shape.type.trim().toLowerCase()
+        : '';
+  // Preserve explicit `strokeColor` on `text` and `badge` shapes (used for crisp text outline over busy backgrounds)
+  if (!shape.stroke && typeof shape.strokeColor === 'string' && rawKindHint !== 'text' && rawKindHint !== 'badge') {
+    shape.stroke = shape.strokeColor;
+    delete shape.strokeColor;
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.stroke`,
+      code: 'ALIAS_STROKECOLOR_TO_STROKE',
+      message: 'Converted shape.strokeColor → shape.stroke.',
+    });
+  }
+  if (shape.strokeWidth === undefined && typeof shape.lineWidth === 'number') {
+    shape.strokeWidth = shape.lineWidth;
+    delete shape.lineWidth;
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.strokeWidth`,
+      code: 'ALIAS_LINEWIDTH',
+      message: 'Converted shape.lineWidth → shape.strokeWidth.',
+    });
+  }
+
+  if (shape.fill && typeof shape.fill === 'object' && !Array.isArray(shape.fill)) {
+    const fillObj = shape.fill as Record<string, unknown>;
+    const looksLikeGradientObj =
+      Array.isArray(fillObj.stops) ||
+      Array.isArray(fillObj.colors) ||
+      (typeof fillObj.from === 'string' && typeof fillObj.to === 'string') ||
+      (typeof fillObj.startColor === 'string' && typeof fillObj.endColor === 'string');
+    if (looksLikeGradientObj && !shape.fillGradient) {
+      shape.fillGradient = fillObj;
+      delete shape.fill;
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.fill`,
+        code: 'FILL_GRADIENT_OBJECT_PROMOTED',
+        message: 'Promoted object-valued shape.fill gradient → shape.fillGradient.',
+      });
+    } else if (!looksLikeGradientObj) {
+      shape.fill = '#94A3B8';
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.fill`,
+        code: 'FILL_INVALID_COERCED',
+        message: 'Replaced invalid non-gradient object shape.fill with safe fallback "#94A3B8" to keep shape visible.',
+      });
+    }
+  } else if (typeof shape.fill === 'number' && Number.isFinite(shape.fill)) {
+    const intVal = Math.trunc(shape.fill);
+    const coercedHex =
+      intVal >= 0 && intVal <= 0xffffff
+        ? `#${intVal.toString(16).padStart(6, '0').toUpperCase()}`
+        : '#94A3B8';
+    shape.fill = coercedHex;
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.fill`,
+      code: 'FILL_NUMERIC_COERCED',
+      message: `Converted numeric shape.fill (${intVal}) → "${coercedHex}" without dropping shape.`,
+    });
+  } else if (typeof shape.fill === 'boolean') {
+    shape.fill = shape.fill ? '#94A3B8' : 'none';
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.fill`,
+      code: 'FILL_INVALID_COERCED',
+      message: `Converted boolean shape.fill → "${shape.fill}".`,
+    });
+  } else if (
+    typeof shape.fill === 'string' &&
+    /^(linear|radial)-gradient\(/i.test(shape.fill.trim()) &&
+    !shape.fillGradient
+  ) {
+    shape.fillGradient = shape.fill.trim();
+    delete shape.fill;
+    autoFixes.push({
+      severity: 'autofix',
+      path: `${pathPrefix}.fill`,
+      code: 'FILL_CSS_GRADIENT_PROMOTED',
+      message: 'Promoted CSS gradient string on shape.fill → shape.fillGradient.',
+    });
+  }
+
+  const kind = typeof shape.kind === 'string' ? shape.kind.trim().toLowerCase() : '';
+  if (!kind) {
+    errors.push({
+      severity: 'error',
+      path: `${pathPrefix}.kind`,
+      code: 'MISSING_SHAPE_KIND',
+      message: 'Shape is missing required "kind" (rect|circle|ellipse|polygon|path|arc|line|text|image|connector).',
+    });
+    return shape;
+  }
+  shape.kind = kind;
+
+  if ((kind === 'line' || kind === 'arrow' || kind === 'connector') && shape.x === undefined && typeof shape.x1 === 'number') {
+    shape.x = shape.x1;
+  }
+  if ((kind === 'line' || kind === 'arrow' || kind === 'connector') && shape.y === undefined && typeof shape.y1 === 'number') {
+    shape.y = shape.y1;
+  }
+
+  // Star geometry normalization (preserve outerRadius/innerRadius and numeric points -> spikes)
+  if (kind === 'star') {
+    if (typeof shape.cx === 'number' && shape.x === undefined) shape.x = shape.cx;
+    if (typeof shape.cy === 'number' && shape.y === undefined) shape.y = shape.cy;
+    if (typeof shape.outerRadius === 'number' && Number.isFinite(shape.outerRadius) && shape.outerRadius > 0 && shape.r === undefined) {
+      shape.r = shape.outerRadius;
+    }
+    if (typeof shape.points === 'number' && Number.isFinite(shape.points) && shape.spikes === undefined) {
+      shape.spikes = Math.max(3, Math.min(24, Math.round(shape.points)));
+      delete shape.points;
+    }
+  }
+
+  // Ellipse rx/ry ↔ w/h normalization (keep both synced for full engine compatibility)
+  if (kind === 'ellipse') {
+    const hasRx = typeof shape.rx === 'number' && Number.isFinite(shape.rx);
+    const hasRy = typeof shape.ry === 'number' && Number.isFinite(shape.ry);
+    if (hasRx && shape.w === undefined) {
+      shape.w = Number(((shape.rx as number) * 2).toFixed(3));
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.rx`,
+        code: 'ELLIPSE_RX_SYNCED',
+        message: `Synced ellipse rx=${shape.rx} → w=${shape.w}.`,
+      });
+    }
+    if (hasRy && shape.h === undefined) {
+      shape.h = Number(((shape.ry as number) * 2).toFixed(3));
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.ry`,
+        code: 'ELLIPSE_RY_SYNCED',
+        message: `Synced ellipse ry=${shape.ry} → h=${shape.h}.`,
+      });
+    }
+    if (typeof shape.cx === 'number' && shape.x === undefined) {
+      shape.x = shape.cx;
+    }
+    if (typeof shape.cy === 'number' && shape.y === undefined) {
+      shape.y = shape.cy;
+    }
+  }
+
+  // Circle cx/cy ↔ x/y alignment
+  if (kind === 'circle') {
+    if (typeof shape.cx === 'number' && shape.x === undefined) shape.x = shape.cx;
+    if (typeof shape.cy === 'number' && shape.y === undefined) shape.y = shape.cy;
+    if (typeof shape.r === 'number' && shape.r <= 0) {
+      shape.r = Math.abs(shape.r) || 4;
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.r`,
+        code: 'CIRCLE_RADIUS_FIXED',
+        message: 'Corrected non-positive circle radius to positive value.',
+      });
+    }
+  }
+
+  // Arc / wedge center cx/cy ↔ x/y alignment + degree normalization
+  if (kind === 'arc' || kind === 'wedge') {
+    if (typeof shape.cx === 'number' && Number.isFinite(shape.cx) && shape.x === undefined) shape.x = shape.cx;
+    if (typeof shape.cy === 'number' && Number.isFinite(shape.cy) && shape.y === undefined) shape.y = shape.cy;
+    if (typeof shape.x === 'number' && Number.isFinite(shape.x) && shape.cx === undefined) shape.cx = shape.x;
+    if (typeof shape.y === 'number' && Number.isFinite(shape.y) && shape.cy === undefined) shape.cy = shape.y;
+    if (shape.startDeg === undefined && typeof shape.startAngle === 'number' && Number.isFinite(shape.startAngle)) {
+      const raw = shape.startAngle;
+      const deg = Math.abs(raw) > Math.PI * 2.05 ? raw : Number(((raw * 180) / Math.PI).toFixed(2));
+      shape.startDeg = deg;
+      if (Math.abs(raw) > 0 && Math.abs(raw) <= 6.29) {
+        warnings.push({
+          severity: 'warning',
+          path: `${pathPrefix}.startAngle`,
+          code: 'ARC_RADIANS_CONVERTED',
+          message: `Converted legacy startAngle (${raw}) to startDeg (${deg}°). Prefer explicit startDeg/endDeg.`,
+        });
+      }
+    }
+    if (shape.endDeg === undefined && typeof shape.endAngle === 'number' && Number.isFinite(shape.endAngle)) {
+      const raw = shape.endAngle;
+      const deg = Math.abs(raw) > Math.PI * 2.05 ? raw : Number(((raw * 180) / Math.PI).toFixed(2));
+      shape.endDeg = deg;
+    }
+  }
+
+  // Polygon / polyline point format normalization ({x,y} -> [x,y]) + Max Stress Ceiling vertex check
+  if ((kind === 'polygon' || kind === 'polyline') && Array.isArray(shape.points)) {
+    let convertedObjPts = false;
+    const rawPts = shape.points as unknown[];
+    if (rawPts.length > BLUEPRINT_CONTRACT_BOUNDS.maxPolygonPoints) {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.points`,
+        code: 'POLYGON_POINTS_CAPPED',
+        message: `Polygon/polyline vertex count (${rawPts.length}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxPolygonPoints}.`,
+      });
+    }
+    shape.points = rawPts
+      .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxPolygonPoints)
+      .map((pt) => {
+        if (Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === 'number' && typeof pt[1] === 'number') {
+          return [pt[0], pt[1]];
+        }
+        if (pt && typeof pt === 'object' && !Array.isArray(pt)) {
+          const rec = pt as Record<string, unknown>;
+          if (typeof rec.x === 'number' && typeof rec.y === 'number') {
+            convertedObjPts = true;
+            return [rec.x, rec.y];
+          }
+        }
+        return null;
+      })
+      .filter((pt): pt is [number, number] => pt !== null);
+    if (convertedObjPts) {
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.points`,
+        code: 'POLYGON_POINTS_NORMALIZED',
+        message: 'Converted {x,y} point objects to [[x,y], ...] tuple arrays.',
+      });
+    }
+  }
+
+  // SVG path.d length check against Max Stress Ceiling
+  if (kind === 'path' && typeof shape.d === 'string' && shape.d.length > BLUEPRINT_CONTRACT_BOUNDS.maxSvgPathChars) {
+    warnings.push({
+      severity: 'warning',
+      path: `${pathPrefix}.d`,
+      code: 'SVG_PATH_LENGTH_CAPPED',
+      message: `SVG path.d length (${shape.d.length} chars) exceeded ${BLUEPRINT_CONTRACT_BOUNDS.maxSvgPathChars} chars and was capped.`,
+    });
+    shape.d = shape.d.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxSvgPathChars);
+  }
+
+  // Image shape src / media $ref check
+  if (kind === 'image') {
+    const src = typeof shape.src === 'string' ? shape.src.trim() : '';
+    if (!src) {
+      errors.push({
+        severity: 'error',
+        path: `${pathPrefix}.src`,
+        code: 'IMAGE_MISSING_SRC',
+        message: 'Image shape requires a non-empty "src" (assetLibrary.media ref, inline SVG, or data URI).',
+      });
+    } else if (
+      !src.startsWith('data:') &&
+      !src.startsWith('https://') &&
+      !src.startsWith('http://') &&
+      !src.startsWith('blob:') &&
+      !src.startsWith('/') &&
+      !src.startsWith('./') &&
+      !src.startsWith('../') &&
+      !src.startsWith('<svg') &&
+      mediaMap
+    ) {
+      const key = normalizeRefSlug(src);
+      const matched = findFuzzyRefMatch(key, mediaMap);
+      if (!matched) {
+        errors.push({
+          severity: 'error',
+          path: `${pathPrefix}.src`,
+          code: 'BROKEN_MEDIA_REF',
+          message: `Media reference "${src}" was not found in assetLibrary.media.`,
+        });
+      } else if (matched !== key) {
+        shape.src = `#/assetLibrary/media/${matched}`;
+        autoFixes.push({
+          severity: 'autofix',
+          path: `${pathPrefix}.src`,
+          code: 'MEDIA_REF_REPAIRED',
+          message: `Repaired media reference "${src}" → "#/assetLibrary/media/${matched}".`,
+        });
+      }
+    }
+  }
+
+  // Text shape Devanagari digit normalization
+  if (typeof shape.text === 'string' && /[\u0966-\u096F]/.test(shape.text)) {
+    const asciiText = toAsciiDigits(shape.text);
+    if (asciiText !== shape.text) {
+      shape.text = asciiText;
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.text`,
+        code: 'DEVANAGARI_DIGITS_NORMALIZED',
+        message: 'Normalized Devanagari digits (०–९ → 0–9) in shape text.',
+      });
+    }
+  }
+
+  // Opacity clamp
+  if (typeof shape.opacity === 'number' && Number.isFinite(shape.opacity)) {
+    const clamped = Math.max(0, Math.min(1, shape.opacity));
+    if (Math.abs(clamped - shape.opacity) > 0.001) {
+      shape.opacity = Number(clamped.toFixed(3));
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.opacity`,
+        code: 'OPACITY_CLAMPED',
+        message: `Clamped opacity into 0..1 (${shape.opacity}).`,
+      });
+    }
+  }
+
+  // Extrude depth clamp (0.2..2.5)
+  if (typeof shape.extrudeDepth === 'number' && Number.isFinite(shape.extrudeDepth)) {
+    const clampedDepth = Number(Math.max(0.2, Math.min(2.5, shape.extrudeDepth)).toFixed(3));
+    if (Math.abs(clampedDepth - shape.extrudeDepth) > 0.001) {
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.extrudeDepth`,
+        code: 'EXTRUDE_DEPTH_CLAMPED',
+        message: `Clamped extrudeDepth ${shape.extrudeDepth} → ${clampedDepth} (0.2..2.5).`,
+      });
+      shape.extrudeDepth = clampedDepth;
+    }
+  }
+
+  // Canonical partRole check (preserves wing, hair, decor, quadruped legs, and full anatomical roles)
+  if (typeof shape.partRole === 'string') {
+    const normalizedRole = shape.partRole.trim().toLowerCase();
+    const VALID_VALIDATOR_PART_ROLES = new Set([
+      'head', 'hair', 'eyebrows', 'eyes', 'mouth', 'snout', 'jaw', 'horns',
+      'pelvis', 'mid_spine', 'chest', 'neck', 'body_mid', 'torso',
+      'left_arm', 'right_arm', 'left_upper_arm', 'left_forearm', 'left_hand',
+      'right_upper_arm', 'right_forearm', 'right_hand',
+      'left_leg', 'right_leg', 'left_thigh', 'left_shin', 'left_foot',
+      'right_thigh', 'right_shin', 'right_foot',
+      'front_left_leg', 'front_right_leg', 'back_left_leg', 'back_right_leg',
+      'cape', 'wing', 'wings', 'left_wing', 'right_wing', 'left_wing_tip', 'right_wing_tip',
+      'tail', 'tail_tip', 'wheel', 'front_wheel', 'back_wheel', 'spokes', 'decor',
+    ]);
+    if (normalizedRole && normalizedRole !== shape.partRole && VALID_VALIDATOR_PART_ROLES.has(normalizedRole)) {
+      shape.partRole = normalizedRole;
+      autoFixes.push({
+        severity: 'autofix',
+        path: `${pathPrefix}.partRole`,
+        code: 'PART_ROLE_NORMALIZED',
+        message: `Normalized partRole to "${normalizedRole}".`,
+      });
+    } else if (normalizedRole && !VALID_VALIDATOR_PART_ROLES.has(normalizedRole)) {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.partRole`,
+        code: 'UNKNOWN_PART_ROLE',
+        message: `Unrecognized partRole "${shape.partRole}". Supported roles include head, hair, neck, torso, wing, decor, left_arm, right_arm, left_leg, right_leg, tail.`,
+      });
+    }
+  }
+
+  // Canonical per-shape blendMode normalization & validation
+  if (shape.blendMode !== undefined) {
+    const normalizedBlend = normalizeBlueprintBlendMode(shape.blendMode);
+    if (normalizedBlend) {
+      if (shape.blendMode !== normalizedBlend) {
+        autoFixes.push({
+          severity: 'autofix',
+          path: `${pathPrefix}.blendMode`,
+          code: 'SHAPE_BLEND_MODE_NORMALIZED',
+          message: `Normalized blendMode "${String(shape.blendMode)}" → "${normalizedBlend}".`,
+        });
+        shape.blendMode = normalizedBlend;
+      }
+    } else if (typeof shape.blendMode !== 'string' || shape.blendMode.trim() !== '') {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.blendMode`,
+        code: 'UNKNOWN_SHAPE_BLEND_MODE',
+        message: `Unrecognized blendMode "${String(shape.blendMode)}" (falling back to source-over). Supported: ${VALID_BLUEPRINT_BLEND_MODES.join(', ')}.`,
+      });
+    }
+  }
+
+  // Normalize & validate clipToPrevious flag
+  if (shape.clipToPrevious !== undefined) {
+    if (typeof shape.clipToPrevious === 'string') {
+      const normFlag = shape.clipToPrevious.trim().toLowerCase();
+      if (normFlag === 'true' || normFlag === 'false') {
+        shape.clipToPrevious = normFlag === 'true';
+        autoFixes.push({
+          severity: 'autofix',
+          path: `${pathPrefix}.clipToPrevious`,
+          code: 'CLIP_TO_PREVIOUS_NORMALIZED',
+          message: `Normalized clipToPrevious to boolean ${String(shape.clipToPrevious)}.`,
+        });
+      } else if (normFlag !== '') {
+        warnings.push({
+          severity: 'warning',
+          path: `${pathPrefix}.clipToPrevious`,
+          code: 'INVALID_CLIP_TO_PREVIOUS_VALUE',
+          message: `clipToPrevious must be a boolean; got "${shape.clipToPrevious}".`,
+        });
+      }
+    } else if (typeof shape.clipToPrevious !== 'boolean') {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.clipToPrevious`,
+        code: 'INVALID_CLIP_TO_PREVIOUS_VALUE',
+        message: 'clipToPrevious must be a boolean; ignoring non-boolean value.',
+      });
+    }
+  }
+
+  // Validate nested clipChildren up to maxClipDepth & maxClipChildren
+  if (Array.isArray(shape.clipChildren)) {
+    if (depth >= BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.clipChildren`,
+        code: 'CLIP_DEPTH_CAPPED',
+        message: `Nested clipChildren exceeded max depth (${BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth}) and was flattened/omitted.`,
+      });
+      delete shape.clipChildren;
+    } else {
+      const rawChildren = shape.clipChildren as unknown[];
+      if (rawChildren.length > BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren) {
+        warnings.push({
+          severity: 'warning',
+          path: `${pathPrefix}.clipChildren`,
+          code: 'CLIP_CHILDREN_CAPPED',
+          message: `clipChildren (${rawChildren.length}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren}.`,
+        });
+      }
+      const nextChildren = rawChildren
+        .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren)
+        .map((c, ci) =>
+          sanitizeAndValidateShape(c, `${pathPrefix}.clipChildren[${ci}]`, errors, warnings, autoFixes, mediaMap, depth + 1),
+        )
+        .filter(Boolean) as Array<Record<string, unknown>>;
+      validateClipToPreviousSequence(nextChildren, `${pathPrefix}.clipChildren`, warnings);
+      shape.clipChildren = nextChildren;
+    }
+  }
+
+  // Unknown key visibility (never silent)
+  for (const key of Object.keys(shape)) {
+    if (!KNOWN_SHAPE_KEYS.has(key)) {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.${key}`,
+        code: 'UNKNOWN_SHAPE_KEY',
+        message: `Unrecognized shape property "${key}" (kept untouched; check spelling).`,
+      });
+    }
+  }
+
+  return shape;
+}
+
+function validateClipToPreviousSequence(
+  shapes: unknown[],
+  pathPrefix: string,
+  warnings: BlueprintDiagnosticItem[],
+): void {
+  if (!Array.isArray(shapes) || shapes.length === 0) return;
+  const hasClipFlag = shapes.some(
+    (s) => Boolean(s && typeof s === 'object' && (s as Record<string, unknown>).clipToPrevious === true),
+  );
+  if (!hasClipFlag) return;
+
+  const ordered = shapes
+    .map((item, idx) => ({
+      item: item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : null,
+      idx,
+      zIndex:
+        item &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        typeof (item as Record<string, unknown>).zIndex === 'number' &&
+        Number.isFinite((item as Record<string, unknown>).zIndex)
+          ? ((item as Record<string, unknown>).zIndex as number)
+          : 0,
+    }))
+    .sort((a, b) => a.zIndex - b.zIndex || a.idx - b.idx);
+
+  for (let i = 0; i < ordered.length; i++) {
+    const cur = ordered[i];
+    if (!cur.item || cur.item.clipToPrevious !== true) continue;
+    const itemPath = `${pathPrefix}[${cur.idx}].clipToPrevious`;
+    if (i === 0) {
+      warnings.push({
+        severity: 'warning',
+        path: itemPath,
+        code: 'CLIP_TO_PREVIOUS_NO_PREDECESSOR',
+        message: 'clipToPrevious:true on the first shape in draw order has no preceding shape to clip to (rendering unclipped).',
+      });
+      continue;
+    }
+    const prev = ordered[i - 1].item;
+    const prevKind = prev
+      ? typeof prev.kind === 'string' && prev.kind.trim()
+        ? prev.kind.trim().toLowerCase()
+        : typeof prev.type === 'string' && prev.type.trim()
+          ? prev.type.trim().toLowerCase()
+          : typeof prev.d === 'string'
+            ? 'path'
+            : typeof prev.text === 'string'
+              ? 'text'
+              : ''
+      : '';
+    const hasValidPoly = prevKind !== 'polygon' || (Array.isArray(prev?.points) && prev.points.length >= 3);
+    const hasValidPath = prevKind !== 'path' || (typeof prev?.d === 'string' && prev.d.trim().length > 0);
+    if (!isClipToPreviousSupportedKind(prevKind) || !hasValidPoly || !hasValidPath) {
+      warnings.push({
+        severity: 'warning',
+        path: itemPath,
+        code: 'CLIP_TO_PREVIOUS_UNSUPPORTED_SOURCE',
+        message: `Preceding shape kind "${prevKind || 'unknown'}" cannot act as a clipToPrevious mask (supported kinds: ${CLIP_TO_PREVIOUS_SUPPORTED_KINDS.join(', ')}); falling back unclipped.`,
+      });
+    }
+  }
+}
+
+const CORE_STRUCTURAL_PART_ROLES = new Set<string>([
+  'head',
+  'hair',
+  'eyebrows',
+  'eyes',
+  'mouth',
+  'snout',
+  'jaw',
+  'horns',
+  'neck',
+  'torso',
+  'chest',
+  'mid_spine',
+  'pelvis',
+  'body_mid',
+  'left_arm',
+  'right_arm',
+  'left_upper_arm',
+  'left_forearm',
+  'left_hand',
+  'right_upper_arm',
+  'right_forearm',
+  'right_hand',
+  'left_leg',
+  'right_leg',
+  'left_thigh',
+  'left_shin',
+  'left_foot',
+  'right_thigh',
+  'right_shin',
+  'right_foot',
+  'front_left_leg',
+  'front_right_leg',
+  'back_left_leg',
+  'back_right_leg',
+  'cape',
+  'wing',
+  'wings',
+  'left_wing',
+  'right_wing',
+  'left_wing_tip',
+  'right_wing_tip',
+  'tail',
+  'tail_tip',
+  'wheel',
+  'front_wheel',
+  'back_wheel',
+  'spokes',
+]);
+
+/**
+ * Caps an entity's customShapes array to `maxShapes` while guaranteeing that core structural
+ * body/face `partRole` shapes (and modular image shapes) are never dropped ahead of decorative
+ * or untagged detail shapes. Original author draw order is strictly preserved.
+ */
+export function capEntityShapesPreservingCoreRoles<T>(shapes: T[], maxShapes: number): T[] {
+  if (!Array.isArray(shapes) || shapes.length <= maxShapes) return shapes;
+  if (maxShapes <= 0) return [];
+
+  const coreEntries: Array<{ idx: number; item: T }> = [];
+  const detailEntries: Array<{ idx: number; item: T }> = [];
+
+  for (let i = 0; i < shapes.length; i++) {
+    const item = shapes[i];
+    const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
+    const rawRole = typeof rec?.partRole === 'string' ? rec.partRole.trim().toLowerCase() : '';
+    const kind = typeof rec?.kind === 'string' ? rec.kind.trim().toLowerCase() : typeof rec?.type === 'string' ? rec.type.trim().toLowerCase() : '';
+    if (CORE_STRUCTURAL_PART_ROLES.has(rawRole) || kind === 'image') {
+      coreEntries.push({ idx: i, item });
+    } else {
+      detailEntries.push({ idx: i, item });
+    }
+  }
+
+  let kept: Array<{ idx: number; item: T }>;
+  if (coreEntries.length >= maxShapes) {
+    // Even if core shapes alone exceed maxShapes, preserve every distinct core role first via round-robin sampling
+    const byRole = new Map<string, Array<{ idx: number; item: T }>>();
+    for (const entry of coreEntries) {
+      const rec = entry.item as Record<string, unknown>;
+      const roleKey = (typeof rec.partRole === 'string' ? rec.partRole.trim().toLowerCase() : '') || '__image__';
+      const list = byRole.get(roleKey) || [];
+      list.push(entry);
+      byRole.set(roleKey, list);
+    }
+    const roleLists = Array.from(byRole.values());
+    const selected: Array<{ idx: number; item: T }> = [];
+    let cursor = 0;
+    while (selected.length < maxShapes) {
+      let addedAny = false;
+      for (const list of roleLists) {
+        if (cursor < list.length) {
+          selected.push(list[cursor]);
+          addedAny = true;
+          if (selected.length >= maxShapes) break;
+        }
+      }
+      if (!addedAny) break;
+      cursor += 1;
+    }
+    kept = selected;
+  } else {
+    const remaining = maxShapes - coreEntries.length;
+    if (detailEntries.length <= remaining) {
+      kept = [...coreEntries, ...detailEntries];
+    } else {
+      // Uniformly stride detail shapes so silhouette + accents across the full body remain balanced
+      const stride = detailEntries.length / remaining;
+      const sampledDetails: Array<{ idx: number; item: T }> = [];
+      for (let k = 0; k < remaining; k++) {
+        const pick = Math.min(detailEntries.length - 1, Math.floor(k * stride));
+        sampledDetails.push(detailEntries[pick]);
+      }
+      kept = [...coreEntries, ...sampledDetails];
+    }
+  }
+
+  kept.sort((a, b) => a.idx - b.idx);
+  return kept.map((e) => e.item);
+}
+
+function sanitizeAndValidateMultiViews(
+  rawViews: unknown,
+  pathPrefix: string,
+  errors: BlueprintDiagnosticItem[],
+  warnings: BlueprintDiagnosticItem[],
+  autoFixes: BlueprintDiagnosticItem[],
+  stats: BlueprintValidationStats,
+  mediaMap?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (!rawViews || typeof rawViews !== 'object' || Array.isArray(rawViews)) return undefined;
+  const viewsRec = rawViews as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  const viewKeys: Array<'front' | 'side' | 'back'> = ['front', 'side', 'back'];
+  for (const vk of viewKeys) {
+    if (Array.isArray(viewsRec[vk])) {
+      const rawList = viewsRec[vk] as unknown[];
+      if (rawList.length > BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes) {
+        warnings.push({
+          severity: 'warning',
+          path: `${pathPrefix}.${vk}`,
+          code: 'ENTITY_SHAPE_BUDGET_CAPPED',
+          message: `Multi-view "${vk}" shapes (${rawList.length}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes}.`,
+        });
+      }
+      const nextList = capEntityShapesPreservingCoreRoles(rawList, BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes)
+        .map((s, si) =>
+          sanitizeAndValidateShape(s, `${pathPrefix}.${vk}[${si}]`, errors, warnings, autoFixes, mediaMap),
+        )
+        .filter(Boolean);
+      validateClipToPreviousSequence(nextList, `${pathPrefix}.${vk}`, warnings);
+      if (nextList.length > 0) {
+        cleaned[vk] = nextList;
+        stats.customShapeCount += nextList.length;
+      }
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+function sanitizeAndValidatePartKeyframes(
+  rawKeyframes: unknown,
+  pathPrefix: string,
+  warnings: BlueprintDiagnosticItem[],
+): unknown[] | undefined {
+  if (!Array.isArray(rawKeyframes) || rawKeyframes.length === 0) return undefined;
+  if (rawKeyframes.length > BLUEPRINT_CONTRACT_BOUNDS.maxPartKeyframes) {
+    warnings.push({
+      severity: 'warning',
+      path: pathPrefix,
+      code: 'PART_KEYFRAMES_CAPPED',
+      message: `partKeyframes (${rawKeyframes.length}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxPartKeyframes}.`,
+    });
+  }
+  const out = rawKeyframes
+    .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxPartKeyframes)
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+      const rec = { ...(entry as Record<string, unknown>) };
+      const rawT = typeof rec.t === 'number' && Number.isFinite(rec.t) ? rec.t : 0;
+      rec.t = Math.max(0, Math.min(1, rawT > 1 && rawT <= 100 ? rawT / 100 : rawT));
+      if (typeof rec.partRole === 'string') {
+        rec.partRole = rec.partRole.trim().toLowerCase();
+      }
+      return typeof rec.partRole === 'string' && rec.partRole.length > 0 ? rec : null;
+    })
+    .filter(Boolean);
+  return out.length > 0 ? out : undefined;
+}
+
+function countShapeListBudget(shapes: unknown, depth = 0): { totalShapes: number; shadowBlurShapes: number } {
+  if (!Array.isArray(shapes) || depth > BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) {
+    return { totalShapes: 0, shadowBlurShapes: 0 };
+  }
+  let totalShapes = 0;
+  let shadowBlurShapes = 0;
+  for (const item of shapes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    totalShapes += 1;
+    if (typeof rec.shadowBlur === 'number' && Number.isFinite(rec.shadowBlur) && rec.shadowBlur > 0) {
+      shadowBlurShapes += 1;
+    }
+    if (Array.isArray(rec.clipChildren)) {
+      const childCounts = countShapeListBudget(rec.clipChildren, depth + 1);
+      totalShapes += childCounts.totalShapes;
+      shadowBlurShapes += childCounts.shadowBlurShapes;
+    }
+  }
+  return { totalShapes, shadowBlurShapes };
+}
+
+/**
+ * Validates and deterministically auto-fixes an OmniFlow Master Blueprint JSON
+ * (string or parsed object) with transparent Errors, Warnings, and Auto-Fixes.
+ */
+export interface BlueprintLinterContext {
+  voiceMode?: string;
+  brandLanguage?: string;
+}
+
+export function validateAndAutoFixBlueprint(
+  rawInput: string | object,
+  options?: {
+    refreshContract?: boolean;
+    stripLegacyBloatHeaders?: boolean;
+    linterContext?: BlueprintLinterContext;
+    nonDestructiveClamp?: boolean;
+    hasLockedExternalAudio?: boolean;
+  },
+): BlueprintValidationReport {
+  const errors: BlueprintDiagnosticItem[] = [];
+  const warnings: BlueprintDiagnosticItem[] = [];
+  const autoFixes: BlueprintDiagnosticItem[] = [];
+
+  const stats: BlueprintValidationStats = {
+    shotCount: 0,
+    totalDurationSec: 0,
+    detectedAspectRatio: 'auto',
+    characterCount: 0,
+    propCount: 0,
+    customShapeCount: 0,
+    backgroundShapeCount: 0,
+    maxShotActiveShapes: 0,
+    maxShotShadowBlurShapes: 0,
+    assetLibraryEntries: 0,
+    inlineMediaBytes: 0,
+    estimatedJsonKB: 0,
+  };
+
+  let root: Record<string, unknown> | null = null;
+  if (typeof rawInput === 'string') {
+    const res = tryParseJsonLenient(rawInput);
+    if (!res.parsed) {
+      return {
+        ok: false,
+        syntaxError: res.syntaxError || 'Invalid JSON syntax.',
+        errors: [
+          {
+            severity: 'error',
+            path: '$',
+            code: 'JSON_SYNTAX_ERROR',
+            message: res.syntaxError || 'Invalid JSON syntax.',
+          },
+        ],
+        warnings,
+        autoFixes,
+        stats,
+        fixedObject: null,
+        fixedJsonText: rawInput,
+      };
+    }
+    root = normalizeBlueprint(res.parsed, { skipNegativeYPolygonStrip: true }) as Record<string, unknown>;
+    if (res.repairedSyntax) {
+      autoFixes.push({
+        severity: 'autofix',
+        path: '$',
+        code: res.wasTruncated ? 'JSON_TRUNCATION_REPAIRED' : 'JSON_SYNTAX_CLEANED',
+        message:
+          res.repairs.length > 0
+            ? res.repairs.join(' ')
+            : 'Cleaned markdown fences, smart quotes, or trailing commas to recover valid JSON.',
+      });
+    }
+  } else if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    root = normalizeBlueprint(rawInput, { skipNegativeYPolygonStrip: true }) as Record<string, unknown>;
+  } else {
+    return {
+      ok: false,
+      syntaxError: 'Blueprint input must be a JSON string or object.',
+      errors: [
+        {
+          severity: 'error',
+          path: '$',
+          code: 'INVALID_ROOT',
+          message: 'Blueprint root must be an object.',
+        },
+      ],
+      warnings,
+      autoFixes,
+      stats,
+      fixedObject: null,
+      fixedJsonText: '',
+    };
+  }
+
+  // 1. Check unknown root keys
+  for (const key of Object.keys(root)) {
+    if (!KNOWN_ROOT_KEYS.has(key)) {
+      warnings.push({
+        severity: 'warning',
+        path: `$.${key}`,
+        code: 'UNKNOWN_ROOT_KEY',
+        message: `Unrecognized top-level key "${key}" (preserved; verify spelling).`,
+      });
+    }
+  }
+
+  // 2. Refresh compact `_aiBuilderContract` and optionally prune legacy ~50 KB bloat headers
+  const hadLegacyInstructions = Boolean(root._aiBuilderInstructions);
+  const hadLegacyStrictContract = Boolean(root._aiStrictContract);
+  if (options?.stripLegacyBloatHeaders && (hadLegacyInstructions || hadLegacyStrictContract)) {
+    delete root._aiBuilderInstructions;
+    delete root._aiStrictContract;
+    autoFixes.push({
+      severity: 'autofix',
+      path: '$._aiBuilderContract',
+      code: 'REPLACED_LEGACY_HEADER_BLOAT',
+      message: 'Replaced legacy bloated header blocks with compact ~5 KB _aiBuilderContract.',
+    });
+  }
+  if (options?.refreshContract) {
+    root = {
+      _aiBuilderContract: createCompactAiBuilderContract(),
+      ...root,
+    };
+  }
+
+  // 3. Schema version normalization & mismatch warning
+  if (root.schemaVersion !== 'omniflow-master-blueprint-v4' && root.schemaVersion !== '4.4') {
+    const prevVer = String(root.schemaVersion ?? 'missing');
+    if (prevVer !== 'omniflow-style-animation-v3') {
+      if (root.schemaVersion !== undefined) {
+        warnings.push({
+          severity: 'warning',
+          path: '$.schemaVersion',
+          code: 'SCHEMA_VERSION_MISMATCH',
+          message: `Schema version "${prevVer}" does not match "omniflow-master-blueprint-v4" — auto-upgraded for compatibility; verify authored fields.`,
+        });
+      }
+      root.schemaVersion = 'omniflow-master-blueprint-v4';
+      autoFixes.push({
+        severity: 'autofix',
+        path: '$.schemaVersion',
+        code: 'SCHEMA_VERSION_NORMALIZED',
+        message: `Normalized schemaVersion "${prevVer}" → "omniflow-master-blueprint-v4".`,
+      });
+    }
+  }
+
+  // 3a. Root renderMode validation ('2d' | 'volumetric_25d')
+  if (root.renderMode !== undefined && root.renderMode !== '2d' && root.renderMode !== 'volumetric_25d') {
+    warnings.push({
+      severity: 'warning',
+      path: '$.renderMode',
+      code: 'INVALID_RENDER_MODE',
+      message: `Unrecognized renderMode "${String(root.renderMode)}" — defaulting to "2d".`,
+    });
+    root.renderMode = '2d';
+  }
+
+  // Normalize Devanagari digits (०–९ -> 0–9) on top-level visible strings & badges
+  for (const rKey of ['title', 'caption', 'narration', 'elevenlabs_script', 'brandName', 'footerHandle', 'websiteCta'] as const) {
+    normalizeDevanagariField(root, rKey, `$.${rKey}`, autoFixes);
+  }
+  if (root.brand && typeof root.brand === 'object' && !Array.isArray(root.brand)) {
+    const brandObj = root.brand as Record<string, unknown>;
+    for (const bKey of ['name', 'cta', 'footerHandle', 'footerUrl'] as const) {
+      normalizeDevanagariField(brandObj, bKey, `$.brand.${bKey}`, autoFixes);
+    }
+  }
+
+  // 3b. Detect declared aspect ratio (`9:16` | `16:9` | `1:1` | `4:5` | `auto`)
+  {
+    const rawFormat =
+      root.format && typeof root.format === 'object' && !Array.isArray(root.format)
+        ? (root.format as Record<string, unknown>)
+        : undefined;
+    const rawContent =
+      root.content && typeof root.content === 'object' && !Array.isArray(root.content)
+        ? (root.content as Record<string, unknown>)
+        : undefined;
+    const rawRatioStr = String(
+      rawFormat?.aspectRatio ?? rawContent?.aspectRatio ?? root.aspectRatio ?? '',
+    ).trim();
+    if (rawRatioStr === '9:16' || rawRatioStr === '16:9' || rawRatioStr === '1:1' || rawRatioStr === '4:5') {
+      stats.detectedAspectRatio = rawRatioStr;
+    } else if (
+      rawFormat &&
+      typeof rawFormat.width === 'number' &&
+      typeof rawFormat.height === 'number' &&
+      rawFormat.width > 0 &&
+      rawFormat.height > 0
+    ) {
+      const ratioVal = rawFormat.width / rawFormat.height;
+      if (ratioVal > 1.15) {
+        stats.detectedAspectRatio = '16:9';
+      } else if (ratioVal < 0.72) {
+        stats.detectedAspectRatio = '9:16';
+      } else if (ratioVal < 0.9) {
+        stats.detectedAspectRatio = '4:5';
+      } else {
+        stats.detectedAspectRatio = '1:1';
+      }
+    }
+  }
+
+  // 4. Inspect `assetLibrary` (backgrounds, characters, props, media, fonts)
+  const assetLib =
+    root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+      ? (root.assetLibrary as Record<string, unknown>)
+      : undefined;
+  const vaultMergedLib = isCustomAssetVaultEnabled()
+    ? mergeVaultIntoAssetLibrary(assetLib as BlueprintAssetLibrary | undefined)
+    : undefined;
+  const bgMap =
+    (vaultMergedLib?.backgrounds as Record<string, unknown> | undefined) ??
+    (assetLib?.backgrounds && typeof assetLib.backgrounds === 'object' && !Array.isArray(assetLib.backgrounds)
+      ? (assetLib.backgrounds as Record<string, unknown>)
+      : undefined);
+  const charMap =
+    (vaultMergedLib?.characters as Record<string, unknown> | undefined) ??
+    (assetLib?.characters && typeof assetLib.characters === 'object' && !Array.isArray(assetLib.characters)
+      ? (assetLib.characters as Record<string, unknown>)
+      : undefined);
+  const propMap =
+    (vaultMergedLib?.props as Record<string, unknown> | undefined) ??
+    (assetLib?.props && typeof assetLib.props === 'object' && !Array.isArray(assetLib.props)
+      ? (assetLib.props as Record<string, unknown>)
+      : undefined);
+  const mediaMap =
+    (vaultMergedLib?.media as Record<string, unknown> | undefined) ??
+    (assetLib?.media && typeof assetLib.media === 'object' && !Array.isArray(assetLib.media)
+      ? (assetLib.media as Record<string, unknown>)
+      : undefined);
+  const fontsMap =
+    assetLib?.fonts && typeof assetLib.fonts === 'object' && !Array.isArray(assetLib.fonts)
+      ? (assetLib.fonts as Record<string, unknown>)
+      : undefined;
+
+  if (bgMap) stats.assetLibraryEntries += Object.keys(bgMap).length;
+  if (charMap) stats.assetLibraryEntries += Object.keys(charMap).length;
+  if (propMap) stats.assetLibraryEntries += Object.keys(propMap).length;
+  if (fontsMap) stats.assetLibraryEntries += Object.keys(fontsMap).length;
+  if (mediaMap) {
+    stats.assetLibraryEntries += Object.keys(mediaMap).length;
+    for (const [mKey, mVal] of Object.entries(mediaMap)) {
+      const strVal =
+        typeof mVal === 'string'
+          ? mVal
+          : mVal && typeof mVal === 'object' && typeof (mVal as Record<string, unknown>).dataUri === 'string'
+            ? String((mVal as Record<string, unknown>).dataUri)
+            : mVal && typeof mVal === 'object' && typeof (mVal as Record<string, unknown>).svg === 'string'
+              ? String((mVal as Record<string, unknown>).svg)
+              : '';
+      const bytes = strVal.length;
+      stats.inlineMediaBytes += bytes;
+      if (bytes > BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes) {
+        warnings.push({
+          severity: 'warning',
+          path: `$.assetLibrary.media.${mKey}`,
+          code: 'INLINE_MEDIA_TOO_LARGE',
+          message: `Inline media "${mKey}" is ${Math.round(bytes / 1024)} KB (recommended ≤ ${Math.round(BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes / 1024)} KB for smooth mobile browser RAM).`,
+        });
+      }
+    }
+  }
+
+  // Validate assetLibrary shapes
+  if (charMap) {
+    for (const [ck, cv] of Object.entries(charMap)) {
+      if (cv && typeof cv === 'object') {
+        const rec = cv as Record<string, unknown>;
+        if (typeof rec.voiceProfile === 'string' && rec.voiceProfile.trim()) {
+          const normVp = normalizeVoiceProfileAlias(rec.voiceProfile);
+          if (normVp && normVp !== rec.voiceProfile) {
+            autoFixes.push({
+              severity: 'autofix',
+              path: `$.assetLibrary.characters.${ck}.voiceProfile`,
+              code: 'VOICE_PROFILE_NORMALIZED',
+              message: `Asset character "${ck}": normalized voiceProfile "${rec.voiceProfile}" → "${normVp}".`,
+            });
+            rec.voiceProfile = normVp;
+          }
+        }
+        if (Array.isArray(rec.customShapes)) {
+          rec.customShapes = capEntityShapesPreservingCoreRoles(
+            rec.customShapes as unknown[],
+            BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+          )
+            .map((s, si) =>
+              sanitizeAndValidateShape(s, `$.assetLibrary.characters.${ck}.customShapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+            )
+            .filter(Boolean);
+          validateClipToPreviousSequence(rec.customShapes as unknown[], `$.assetLibrary.characters.${ck}.customShapes`, warnings);
+          stats.customShapeCount += (rec.customShapes as unknown[]).length;
+        }
+        // Guard against accidentally copied foreign `views` (e.g. a vehicle/chariot view block pasted onto a detailed humanoid character)
+        if (rec.views && typeof rec.views === 'object' && !Array.isArray(rec.views) && Array.isArray(rec.customShapes)) {
+          const baseShapes = rec.customShapes as Array<Record<string, unknown>>;
+          const baseHasHumanoidRoles = baseShapes.some(
+            (s) => s && (s.partRole === 'head' || s.partRole === 'left_arm' || s.partRole === 'right_arm'),
+          );
+          const viewsObj = rec.views as Record<string, unknown>;
+          const viewLists = Object.values(viewsObj).filter((v): v is Array<Record<string, unknown>> => Array.isArray(v));
+          const viewHasAnyHeadOrLimb = viewLists.some((vl) =>
+            vl.some((s) => s && (s.partRole === 'head' || s.partRole === 'left_arm' || s.partRole === 'right_arm')),
+          );
+          if (baseHasHumanoidRoles && baseShapes.length >= 10 && viewLists.length > 0 && !viewHasAnyHeadOrLimb) {
+            delete rec.views;
+            autoFixes.push({
+              severity: 'autofix',
+              path: `$.assetLibrary.characters.${ck}.views`,
+              code: 'MISMATCHED_CHARACTER_VIEWS_REMOVED',
+              message: `Removed mismatched views block on "${ck}" (missing head/limb roles present in its ${baseShapes.length}-shape customShapes rig).`,
+            });
+          }
+        }
+        if (rec.views && typeof rec.views === 'object' && !Array.isArray(rec.views)) {
+          const validViews = sanitizeAndValidateMultiViews(
+            rec.views,
+            `$.assetLibrary.characters.${ck}.views`,
+            errors,
+            warnings,
+            autoFixes,
+            stats,
+            mediaMap,
+          );
+          if (validViews) rec.views = validViews;
+        }
+        if (Array.isArray(rec.partKeyframes)) {
+          const validKfs = sanitizeAndValidatePartKeyframes(
+            rec.partKeyframes,
+            `$.assetLibrary.characters.${ck}.partKeyframes`,
+            warnings,
+          );
+          if (validKfs) rec.partKeyframes = validKfs;
+        }
+      }
+    }
+  }
+  if (propMap) {
+    for (const [pk, pv] of Object.entries(propMap)) {
+      if (pv && typeof pv === 'object') {
+        const rec = pv as Record<string, unknown>;
+        if (Array.isArray(rec.customShapes)) {
+          rec.customShapes = capEntityShapesPreservingCoreRoles(
+            rec.customShapes as unknown[],
+            BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+          )
+            .map((s, si) =>
+              sanitizeAndValidateShape(s, `$.assetLibrary.props.${pk}.customShapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+            )
+            .filter(Boolean);
+          validateClipToPreviousSequence(rec.customShapes as unknown[], `$.assetLibrary.props.${pk}.customShapes`, warnings);
+          stats.customShapeCount += (rec.customShapes as unknown[]).length;
+        }
+        if (rec.views && typeof rec.views === 'object' && !Array.isArray(rec.views)) {
+          const validViews = sanitizeAndValidateMultiViews(
+            rec.views,
+            `$.assetLibrary.props.${pk}.views`,
+            errors,
+            warnings,
+            autoFixes,
+            stats,
+            mediaMap,
+          );
+          if (validViews) rec.views = validViews;
+        }
+        if (Array.isArray(rec.partKeyframes)) {
+          const validKfs = sanitizeAndValidatePartKeyframes(
+            rec.partKeyframes,
+            `$.assetLibrary.props.${pk}.partKeyframes`,
+            warnings,
+          );
+          if (validKfs) rec.partKeyframes = validKfs;
+        }
+      }
+    }
+  }
+  if (bgMap) {
+    for (const [bk, bv] of Object.entries(bgMap)) {
+      if (!bv || typeof bv !== 'object' || Array.isArray(bv)) continue;
+      const rec = bv as Record<string, unknown>;
+      if (Array.isArray(rec.backgroundShapes)) {
+        rec.backgroundShapes = (rec.backgroundShapes as unknown[])
+          .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes)
+          .map((s, si) =>
+            sanitizeAndValidateShape(s, `$.assetLibrary.backgrounds.${bk}.backgroundShapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+          )
+          .filter(Boolean);
+        validateClipToPreviousSequence(rec.backgroundShapes as unknown[], `$.assetLibrary.backgrounds.${bk}.backgroundShapes`, warnings);
+        // Non-destructively clamp (when opted in) or strip out-of-bounds negative-Y polygon/polyline shapes from stage backgrounds
+        if (options?.nonDestructiveClamp) {
+          const clampRes = clampOutOfBoundsNegativeYPolygons(rec.backgroundShapes as unknown[]);
+          if (clampRes.clampedCount > 0) {
+            rec.backgroundShapes = clampRes.shapes;
+            autoFixes.push({
+              severity: 'autofix',
+              path: `$.assetLibrary.backgrounds.${bk}.backgroundShapes`,
+              code: 'BG_POLYGON_NEGATIVE_Y_CLAMPED',
+              message: `Background "${bk}": clamped ${clampRes.clampedCount} negative-Y polygon(s) to y>=0 without deleting shapes.`,
+            });
+          }
+        } else {
+          const stripRes = stripOutOfBoundsNegativeYPolygons(rec.backgroundShapes as unknown[]);
+          if (stripRes.strippedCount > 0) {
+            rec.backgroundShapes = stripRes.shapes;
+            autoFixes.push({
+              severity: 'autofix',
+              path: `$.assetLibrary.backgrounds.${bk}.backgroundShapes`,
+              code: 'BG_POLYGON_NEGATIVE_Y_STRIPPED',
+              message: `Background "${bk}": stripped ${stripRes.strippedCount} out-of-bounds negative-Y polygon(s).`,
+            });
+          }
+        }
+        stats.backgroundShapeCount += (rec.backgroundShapes as unknown[]).length;
+      }
+      if (Array.isArray(rec.layers)) {
+        rec.layers = (rec.layers as unknown[]).slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxLayersPerShot).map((rawLy, lIdx) => {
+          if (!rawLy || typeof rawLy !== 'object' || Array.isArray(rawLy)) return rawLy;
+          const layer = rawLy as Record<string, unknown>;
+          if (Array.isArray(layer.shapes)) {
+            layer.shapes = (layer.shapes as unknown[])
+              .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxLayerShapes)
+              .map((s, si) =>
+                sanitizeAndValidateShape(
+                  s,
+                  `$.assetLibrary.backgrounds.${bk}.layers[${lIdx}].shapes[${si}]`,
+                  errors,
+                  warnings,
+                  autoFixes,
+                  mediaMap,
+                ),
+              )
+              .filter(Boolean);
+            validateClipToPreviousSequence(
+              layer.shapes as unknown[],
+              `$.assetLibrary.backgrounds.${bk}.layers[${lIdx}].shapes`,
+              warnings,
+            );
+            if (options?.nonDestructiveClamp) {
+              const clampRes = clampOutOfBoundsNegativeYPolygons(layer.shapes as unknown[]);
+              if (clampRes.clampedCount > 0) {
+                layer.shapes = clampRes.shapes;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `$.assetLibrary.backgrounds.${bk}.layers[${lIdx}].shapes`,
+                  code: 'BG_POLYGON_NEGATIVE_Y_CLAMPED',
+                  message: `Background "${bk}" layer #${lIdx + 1}: clamped ${clampRes.clampedCount} negative-Y polygon(s) to y>=0 without deleting shapes.`,
+                });
+              }
+            } else {
+              const stripRes = stripOutOfBoundsNegativeYPolygons(layer.shapes as unknown[]);
+              if (stripRes.strippedCount > 0) {
+                layer.shapes = stripRes.shapes;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `$.assetLibrary.backgrounds.${bk}.layers[${lIdx}].shapes`,
+                  code: 'BG_POLYGON_NEGATIVE_Y_STRIPPED',
+                  message: `Background "${bk}" layer #${lIdx + 1}: stripped ${stripRes.strippedCount} out-of-bounds negative-Y polygon(s).`,
+                });
+              }
+            }
+            stats.backgroundShapeCount += (layer.shapes as unknown[]).length;
+          }
+          return layer;
+        });
+      }
+    }
+  }
+
+  // 5. Inspect shots[] / scenes[]
+  const shotsArrayKey = Array.isArray(root.shots) ? 'shots' : Array.isArray(root.scenes) ? 'scenes' : null;
+  if (!shotsArrayKey) {
+    if (root.presetKind !== 'style_animation_config' && root.schemaVersion !== 'omniflow-style-animation-v3') {
+      errors.push({
+        severity: 'error',
+        path: '$.shots',
+        code: 'MISSING_SHOTS_ARRAY',
+        message: 'Master Blueprint requires a populated "shots" (or "scenes") array.',
+      });
+    }
+  } else {
+    const rawShots = root[shotsArrayKey] as unknown[];
+    stats.shotCount = rawShots.length;
+    if (rawShots.length === 0) {
+      errors.push({
+        severity: 'error',
+        path: `$.${shotsArrayKey}`,
+        code: 'EMPTY_SHOTS_ARRAY',
+        message: `"${shotsArrayKey}" array is empty — add at least 1 shot.`,
+      });
+    }
+
+    // Cross-shot characterId palette registry (non-destructive continuity across shots unless overridden)
+    type CharPaletteBaseline = {
+      skinTone?: string;
+      topColor?: string;
+      outfitColor?: string;
+      bottomColor?: string;
+      hairColor?: string;
+      accentColor?: string;
+      shoeColor?: string;
+    };
+    const charPaletteRegistry = new Map<string, CharPaletteBaseline>();
+    const readCharColorFields = (obj: Record<string, unknown>): CharPaletteBaseline => {
+      const ap =
+        obj.appearance && typeof obj.appearance === 'object' && !Array.isArray(obj.appearance)
+          ? (obj.appearance as Record<string, unknown>)
+          : undefined;
+      const pick = (a: unknown, b?: unknown): string | undefined => {
+        if (typeof a === 'string' && a.trim()) return a.trim();
+        if (typeof b === 'string' && b.trim()) return b.trim();
+        return undefined;
+      };
+      return {
+        skinTone: pick(obj.skinTone, ap?.skinTone),
+        topColor: pick(obj.topColor, ap?.topColor),
+        outfitColor: pick(obj.outfitColor),
+        bottomColor: pick(obj.bottomColor, ap?.bottomColor),
+        hairColor: pick(obj.hairColor, ap?.hairColor),
+        accentColor: pick(obj.accentColor, ap?.accentColor),
+        shoeColor: pick(obj.shoeColor, ap?.shoeColor),
+      };
+    };
+    const mergePaletteBaseline = (key: string, next: CharPaletteBaseline) => {
+      if (!key) return;
+      const prev = charPaletteRegistry.get(key) || {};
+      const merged: CharPaletteBaseline = {
+        skinTone: prev.skinTone || next.skinTone,
+        topColor: prev.topColor || next.topColor,
+        outfitColor: prev.outfitColor || next.outfitColor,
+        bottomColor: prev.bottomColor || next.bottomColor,
+        hairColor: prev.hairColor || next.hairColor,
+        accentColor: prev.accentColor || next.accentColor,
+        shoeColor: prev.shoeColor || next.shoeColor,
+      };
+      if (Object.values(merged).some(Boolean)) {
+        charPaletteRegistry.set(key, merged);
+      }
+    };
+    if (charMap) {
+      for (const [libKey, libVal] of Object.entries(charMap)) {
+        if (!libVal || typeof libVal !== 'object' || Array.isArray(libVal)) continue;
+        const libRec = libVal as Record<string, unknown>;
+        const pal = readCharColorFields(libRec);
+        const normLibKey = normalizeRefSlug(libKey).toLowerCase();
+        const normCid = normalizeRefSlug(libRec.characterId ?? libRec.id ?? '').toLowerCase();
+        mergePaletteBaseline(normLibKey, pal);
+        if (normCid) mergePaletteBaseline(normCid, pal);
+      }
+    }
+
+    root[shotsArrayKey] = rawShots.map((rawShot, sIdx) => {
+      if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) {
+        errors.push({
+          severity: 'error',
+          path: `$.${shotsArrayKey}[${sIdx}]`,
+          code: 'INVALID_SHOT_OBJECT',
+          message: `Shot #${sIdx + 1} must be an object.`,
+        });
+        return rawShot;
+      }
+      const shot = rawShot as Record<string, unknown>;
+      const shotPath = `$.${shotsArrayKey}[${sIdx}]`;
+
+      // Check unknown keys on shot (surface transparently as warnings)
+      for (const k of Object.keys(shot)) {
+        if (!KNOWN_SHOT_KEYS.has(k)) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.${k}`,
+            code: 'UNKNOWN_SHOT_KEY',
+            message: `Shot #${sIdx + 1}: unrecognized key "${k}" (preserved; verify spelling).`,
+          });
+        }
+      }
+
+      // Target visual container (supports both direct flat shots[] and nested scenes[].customAnim.blueprintShot / blueprint)
+      const bpContainer =
+        shot.blueprint && typeof shot.blueprint === 'object' && !Array.isArray(shot.blueprint)
+          ? (shot.blueprint as Record<string, unknown>)
+          : shot.customAnim &&
+              typeof shot.customAnim === 'object' &&
+              (shot.customAnim as Record<string, unknown>).blueprintShot &&
+              typeof (shot.customAnim as Record<string, unknown>).blueprintShot === 'object'
+            ? ((shot.customAnim as Record<string, unknown>).blueprintShot as Record<string, unknown>)
+            : shot;
+
+      // Validate shot renderMode ('2d' | 'volumetric_25d')
+      const rawShotRenderMode = bpContainer.renderMode ?? shot.renderMode;
+      if (
+        rawShotRenderMode !== undefined &&
+        rawShotRenderMode !== '2d' &&
+        rawShotRenderMode !== 'volumetric_25d'
+      ) {
+        warnings.push({
+          severity: 'warning',
+          path: `${shotPath}.renderMode`,
+          code: 'INVALID_RENDER_MODE',
+          message: `Shot #${sIdx + 1}: unrecognized renderMode "${String(rawShotRenderMode)}" — defaulting to "2d".`,
+        });
+        bpContainer.renderMode = '2d';
+        if (shot !== bpContainer && shot.renderMode !== undefined) {
+          shot.renderMode = '2d';
+        }
+      }
+
+      // Validate & clamp durationSec (warn on missing duration, < 1.0s, or > 30s)
+      const rawDur =
+        typeof shot.durationSec === 'number'
+          ? shot.durationSec
+          : typeof shot.duration_sec === 'number'
+            ? shot.duration_sec
+            : typeof shot.duration === 'number'
+              ? shot.duration
+              : undefined;
+      if (rawDur !== undefined && Number.isFinite(rawDur) && rawDur > 0) {
+        const minAllowedDur = options?.hasLockedExternalAudio ? 0.25 : 0.5;
+        if (!options?.hasLockedExternalAudio && rawDur < 1.0) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.durationSec`,
+            code: 'SHOT_DURATION_SHORT',
+            message: `Shot #${sIdx + 1}: durationSec (${rawDur}s) is unusually short (< 1.0s) — narration & captions may rush or clip.`,
+          });
+        } else if (rawDur > 30) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.durationSec`,
+            code: 'SHOT_DURATION_LONG',
+            message: `Shot #${sIdx + 1}: durationSec (${rawDur}s) is unusually long (> 30s) — consider splitting into shorter beats for pacing & mobile memory.`,
+          });
+        }
+        const clampedDur = Number(
+          Math.max(minAllowedDur, Math.min(BLUEPRINT_CONTRACT_BOUNDS.durationSec.max, rawDur)).toFixed(2),
+        );
+        if (Math.abs(clampedDur - rawDur) > 0.01) {
+          shot.durationSec = clampedDur;
+          if (shot.duration_sec !== undefined) shot.duration_sec = clampedDur;
+          autoFixes.push({
+            severity: 'autofix',
+            path: `${shotPath}.durationSec`,
+            code: 'DURATION_CLAMPED',
+            message: `Shot #${sIdx + 1}: clamped durationSec ${rawDur}s → ${clampedDur}s.`,
+          });
+        }
+        stats.totalDurationSec += clampedDur;
+      } else {
+        if (root.presetKind !== 'style_animation_config' && root.schemaVersion !== 'omniflow-style-animation-v3') {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.durationSec`,
+            code: 'MISSING_SHOT_DURATION',
+            message: `Shot #${sIdx + 1}: missing required durationSec — defaulting to ${BLUEPRINT_CONTRACT_BOUNDS.durationSec.default}s.`,
+          });
+        }
+        stats.totalDurationSec += BLUEPRINT_CONTRACT_BOUNDS.durationSec.default;
+      }
+
+      // Normalize Devanagari digits across visible shot text fields
+      for (const sKey of ['title', 'badge', 'kicker', 'caption', 'captionText', 'narration', 'elevenlabs_script', 'leftLabel', 'rightLabel', 'leftText', 'rightText', 'highlightCallout', 'accent_keyword'] as const) {
+        normalizeDevanagariField(shot, sKey, `${shotPath}.${sKey}`, autoFixes);
+        if (bpContainer !== shot) {
+          normalizeDevanagariField(bpContainer, sKey, `${shotPath}.${sKey}`, autoFixes);
+        }
+      }
+      if (Array.isArray(bpContainer.items)) {
+        bpContainer.items = (bpContainer.items as unknown[]).map((it, iIdx) => {
+          if (typeof it === 'string' && /[\u0966-\u096F]/.test(it)) {
+            autoFixes.push({
+              severity: 'autofix',
+              path: `${shotPath}.items[${iIdx}]`,
+              code: 'DEVANAGARI_DIGITS_NORMALIZED',
+              message: `Shot #${sIdx + 1}: normalized Devanagari digits in items[${iIdx}].`,
+            });
+            return toAsciiDigits(it);
+          }
+          return it;
+        });
+      }
+
+      // Validate backgroundAssetRef / backgroundRef against assetLibrary.backgrounds
+      const rawBgRef = bpContainer.backgroundAssetRef ?? bpContainer.backgroundRef ?? bpContainer.$ref;
+      if (typeof rawBgRef === 'string' && rawBgRef.trim()) {
+        const slug = normalizeRefSlug(rawBgRef);
+        const match = findFuzzyRefMatch(slug, bgMap);
+        if (!bgMap || !match) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.backgroundAssetRef`,
+            code: 'BROKEN_BG_REF',
+            message: `Shot #${sIdx + 1}: background ref "${rawBgRef}" not found in assetLibrary.backgrounds.`,
+          });
+        } else if (match !== slug) {
+          bpContainer.backgroundAssetRef = match;
+          autoFixes.push({
+            severity: 'autofix',
+            path: `${shotPath}.backgroundAssetRef`,
+            code: 'BG_REF_REPAIRED',
+            message: `Shot #${sIdx + 1}: repaired background ref "${rawBgRef}" → "${match}".`,
+          });
+        }
+      }
+
+      // Validate backgroundShapes[]
+      if (Array.isArray(bpContainer.backgroundShapes)) {
+        const rawBgShapes = bpContainer.backgroundShapes as unknown[];
+        if (rawBgShapes.length > BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.backgroundShapes`,
+            code: 'BG_SHAPE_BUDGET_CAPPED',
+            message: `Shot #${sIdx + 1}: ${rawBgShapes.length} backgroundShapes capped to mobile-safe limit (${BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes}).`,
+          });
+        }
+        bpContainer.backgroundShapes = rawBgShapes
+          .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes)
+          .map((s, si) =>
+            sanitizeAndValidateShape(s, `${shotPath}.backgroundShapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+          )
+          .filter(Boolean);
+        validateClipToPreviousSequence(bpContainer.backgroundShapes as unknown[], `${shotPath}.backgroundShapes`, warnings);
+        // Non-destructively clamp (when opted in) or strip out-of-bounds negative-Y polygon/polyline shapes from stage backgrounds
+        if (options?.nonDestructiveClamp) {
+          const clampShotBgRes = clampOutOfBoundsNegativeYPolygons(bpContainer.backgroundShapes as unknown[]);
+          if (clampShotBgRes.clampedCount > 0) {
+            bpContainer.backgroundShapes = clampShotBgRes.shapes;
+            autoFixes.push({
+              severity: 'autofix',
+              path: `${shotPath}.backgroundShapes`,
+              code: 'BG_POLYGON_NEGATIVE_Y_CLAMPED',
+              message: `Shot #${sIdx + 1}: clamped ${clampShotBgRes.clampedCount} negative-Y polygon(s) to y>=0 without deleting shapes.`,
+            });
+          }
+        } else {
+          const stripShotBgRes = stripOutOfBoundsNegativeYPolygons(bpContainer.backgroundShapes as unknown[]);
+          if (stripShotBgRes.strippedCount > 0) {
+            bpContainer.backgroundShapes = stripShotBgRes.shapes;
+            autoFixes.push({
+              severity: 'autofix',
+              path: `${shotPath}.backgroundShapes`,
+              code: 'BG_POLYGON_NEGATIVE_Y_STRIPPED',
+              message: `Shot #${sIdx + 1}: stripped ${stripShotBgRes.strippedCount} out-of-bounds negative-Y polygon(s).`,
+            });
+          }
+        }
+        stats.backgroundShapeCount += (bpContainer.backgroundShapes as unknown[]).length;
+      }
+
+      // Validate cameraZoom
+      if (typeof bpContainer.cameraZoom === 'number' && Number.isFinite(bpContainer.cameraZoom)) {
+        const clampedZoom = Number(
+          Math.max(BLUEPRINT_CONTRACT_BOUNDS.cameraZoom.min, Math.min(BLUEPRINT_CONTRACT_BOUNDS.cameraZoom.max, bpContainer.cameraZoom)).toFixed(2),
+        );
+        if (Math.abs(clampedZoom - bpContainer.cameraZoom) > 0.01) {
+          bpContainer.cameraZoom = clampedZoom;
+          autoFixes.push({
+            severity: 'autofix',
+            path: `${shotPath}.cameraZoom`,
+            code: 'CAMERA_ZOOM_CLAMPED',
+            message: `Shot #${sIdx + 1}: clamped cameraZoom → ${clampedZoom}.`,
+          });
+        }
+      }
+
+      // Validate characters[]
+      if (Array.isArray(bpContainer.characters)) {
+        const rawChars = bpContainer.characters as unknown[];
+        if (rawChars.length > BLUEPRINT_CONTRACT_BOUNDS.maxCharactersPerShot) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.characters`,
+            code: 'CHARACTER_BUDGET_CAPPED',
+            message: `Shot #${sIdx + 1}: ${rawChars.length} characters capped to mobile-safe limit (${BLUEPRINT_CONTRACT_BOUNDS.maxCharactersPerShot}).`,
+          });
+        }
+        const seenShotCharIds = new Set<string>();
+        const seenShotEntityIds = new Set<string>();
+        bpContainer.characters = rawChars
+          .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxCharactersPerShot)
+          .map((rawChar, cIdx) => {
+            if (!rawChar || typeof rawChar !== 'object' || Array.isArray(rawChar)) return rawChar;
+            const ch = rawChar as Record<string, unknown>;
+            const cPath = `${shotPath}.characters[${cIdx}]`;
+            stats.characterCount += 1;
+
+            // Detect duplicate characterId / entityId collisions within the same shot
+            const charIdTok =
+              typeof ch.characterId === 'string' && ch.characterId.trim()
+                ? ch.characterId.trim().toLowerCase()
+                : typeof ch.id === 'string' && ch.id.trim()
+                  ? ch.id.trim().toLowerCase()
+                  : '';
+            const entityIdTok =
+              typeof ch.entityId === 'string' && ch.entityId.trim()
+                ? ch.entityId.trim().toLowerCase()
+                : '';
+            if (charIdTok) {
+              if (seenShotCharIds.has(charIdTok)) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${cPath}.characterId`,
+                  code: 'DUPLICATE_ENTITY_ID',
+                  message: `Shot #${sIdx + 1} Char #${cIdx + 1}: duplicate characterId "${ch.characterId ?? ch.id}" collides with an earlier character in this shot.`,
+                });
+              } else {
+                seenShotCharIds.add(charIdTok);
+              }
+            }
+            if (entityIdTok) {
+              if (seenShotEntityIds.has(entityIdTok)) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${cPath}.entityId`,
+                  code: 'DUPLICATE_ENTITY_ID',
+                  message: `Shot #${sIdx + 1} Char #${cIdx + 1}: duplicate entityId "${ch.entityId}" collides with another entity in this shot.`,
+                });
+              } else {
+                seenShotEntityIds.add(entityIdTok);
+              }
+            }
+
+            // Normalize Devanagari digits in character name & speechBubble
+            normalizeDevanagariField(ch, 'name', `${cPath}.name`, autoFixes);
+            if (typeof ch.speechBubble === 'string' && /[\u0966-\u096F]/.test(ch.speechBubble)) {
+              ch.speechBubble = toAsciiDigits(ch.speechBubble);
+              autoFixes.push({
+                severity: 'autofix',
+                path: `${cPath}.speechBubble`,
+                code: 'DEVANAGARI_DIGITS_NORMALIZED',
+                message: `Shot #${sIdx + 1} Char #${cIdx + 1}: normalized Devanagari digits in speechBubble.`,
+              });
+            } else if (ch.speechBubble && typeof ch.speechBubble === 'object' && !Array.isArray(ch.speechBubble)) {
+              const sbObj = ch.speechBubble as Record<string, unknown>;
+              normalizeDevanagariField(sbObj, 'text', `${cPath}.speechBubble.text`, autoFixes);
+              normalizeDevanagariField(sbObj, 'label', `${cPath}.speechBubble.label`, autoFixes);
+            }
+
+            // Validate character assetRef / $ref (non-blocking warning so blueprint stays playable)
+            const rawCharRef = ch.assetRef ?? ch.$ref;
+            if (typeof rawCharRef === 'string' && rawCharRef.trim()) {
+              const slug = normalizeRefSlug(rawCharRef);
+              const match = findFuzzyRefMatch(slug, charMap);
+              if (!charMap || !match) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${cPath}.assetRef`,
+                  code: 'BROKEN_CHAR_REF',
+                  message: `Shot #${sIdx + 1} Char #${cIdx + 1}: assetRef "${rawCharRef}" not found in assetLibrary.characters.`,
+                });
+              } else if (match !== slug) {
+                ch.assetRef = match;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${cPath}.assetRef`,
+                  code: 'CHAR_REF_REPAIRED',
+                  message: `Shot #${sIdx + 1}: repaired character ref "${rawCharRef}" → "${match}".`,
+                });
+              }
+            }
+
+            // Non-destructive cross-shot characterId palette continuity:
+            // Later shots inherit baseline skin/outfit/bottom/hair/accent/shoe colors when omitted,
+            // while preserving any explicit per-shot color override untouched.
+            const charContKey = normalizeRefSlug(ch.characterId ?? ch.id ?? '').toLowerCase();
+            const refContKey = normalizeRefSlug(ch.assetRef ?? ch.$ref ?? '').toLowerCase();
+            const curColors = readCharColorFields(ch);
+            const baseline =
+              (charContKey ? charPaletteRegistry.get(charContKey) : undefined) ||
+              (refContKey ? charPaletteRegistry.get(refContKey) : undefined);
+            if (baseline) {
+              const apObj =
+                ch.appearance && typeof ch.appearance === 'object' && !Array.isArray(ch.appearance)
+                  ? (ch.appearance as Record<string, unknown>)
+                  : undefined;
+              if (!curColors.skinTone && baseline.skinTone) ch.skinTone = baseline.skinTone;
+              if (!curColors.topColor && !curColors.outfitColor) {
+                if (baseline.topColor) ch.topColor = baseline.topColor;
+                else if (baseline.outfitColor) ch.outfitColor = baseline.outfitColor;
+              }
+              if (!curColors.bottomColor && baseline.bottomColor) ch.bottomColor = baseline.bottomColor;
+              if (!curColors.hairColor && baseline.hairColor) ch.hairColor = baseline.hairColor;
+              if (!curColors.accentColor && baseline.accentColor) ch.accentColor = baseline.accentColor;
+              if (!curColors.shoeColor && baseline.shoeColor) {
+                if (apObj) apObj.shoeColor = baseline.shoeColor;
+                else ch.shoeColor = baseline.shoeColor;
+              }
+            }
+            if (charContKey) mergePaletteBaseline(charContKey, curColors);
+            if (refContKey) mergePaletteBaseline(refContKey, curColors);
+
+            // Normalize legacy/alias voiceProfile strings (e.g. "female_soft" -> "female_warm")
+            if (typeof ch.voiceProfile === 'string' && ch.voiceProfile.trim()) {
+              const normVp = normalizeVoiceProfileAlias(ch.voiceProfile);
+              if (normVp && normVp !== ch.voiceProfile) {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${cPath}.voiceProfile`,
+                  code: 'VOICE_PROFILE_NORMALIZED',
+                  message: `Shot #${sIdx + 1}: normalized character voiceProfile "${ch.voiceProfile}" → "${normVp}".`,
+                });
+                ch.voiceProfile = normVp;
+              }
+            }
+
+            // Clamp scale, voicePitch, voiceRate, zIndex to unified bounds
+            if (typeof ch.scale === 'number' && Number.isFinite(ch.scale)) {
+              const nextScale = clampUnifiedCharScale(ch.scale);
+              if (Math.abs(nextScale - ch.scale) > 0.005) {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${cPath}.scale`,
+                  code: 'CHAR_SCALE_CLAMPED',
+                  message: `Shot #${sIdx + 1}: clamped character scale ${ch.scale} → ${nextScale} (${BLUEPRINT_CONTRACT_BOUNDS.charScale.min}..${BLUEPRINT_CONTRACT_BOUNDS.charScale.max}).`,
+                });
+                ch.scale = nextScale;
+              }
+            }
+            if (typeof ch.voicePitch === 'number' && Number.isFinite(ch.voicePitch)) {
+              const nextPitch = clampUnifiedVoicePitch(ch.voicePitch);
+              if (Math.abs(nextPitch - ch.voicePitch) > 0.005) {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${cPath}.voicePitch`,
+                  code: 'VOICE_PITCH_CLAMPED',
+                  message: `Shot #${sIdx + 1}: clamped voicePitch ${ch.voicePitch} → ${nextPitch} (${BLUEPRINT_CONTRACT_BOUNDS.voicePitch.min}..${BLUEPRINT_CONTRACT_BOUNDS.voicePitch.max}).`,
+                });
+                ch.voicePitch = nextPitch;
+              }
+            }
+            if (typeof ch.voiceRate === 'number' && Number.isFinite(ch.voiceRate)) {
+              const nextRate = clampUnifiedVoiceRate(ch.voiceRate);
+              if (Math.abs(nextRate - ch.voiceRate) > 0.005) {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${cPath}.voiceRate`,
+                  code: 'VOICE_RATE_CLAMPED',
+                  message: `Shot #${sIdx + 1}: clamped voiceRate ${ch.voiceRate} → ${nextRate} (${BLUEPRINT_CONTRACT_BOUNDS.voiceRate.min}..${BLUEPRINT_CONTRACT_BOUNDS.voiceRate.max}).`,
+                });
+                ch.voiceRate = nextRate;
+              }
+            }
+            if (typeof ch.zIndex === 'number' && Number.isFinite(ch.zIndex)) {
+              const nextZ = Math.round(
+                Math.max(BLUEPRINT_CONTRACT_BOUNDS.zIndex.min, Math.min(BLUEPRINT_CONTRACT_BOUNDS.zIndex.max, ch.zIndex)),
+              );
+              if (nextZ !== ch.zIndex) {
+                ch.zIndex = nextZ;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${cPath}.zIndex`,
+                  code: 'ZINDEX_CLAMPED',
+                  message: `Shot #${sIdx + 1}: clamped character zIndex → ${nextZ}.`,
+                });
+              }
+            }
+
+            // Validate character customShapes[]
+            if (Array.isArray(ch.customShapes)) {
+              const rawShapes = ch.customShapes as unknown[];
+              if (rawShapes.length > BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${cPath}.customShapes`,
+                  code: 'ENTITY_SHAPE_BUDGET_CAPPED',
+                  message: `Shot #${sIdx + 1}: character customShapes (${rawShapes.length}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes}.`,
+                });
+              }
+              ch.customShapes = capEntityShapesPreservingCoreRoles(
+                rawShapes,
+                BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+              )
+                .map((s, si) =>
+                  sanitizeAndValidateShape(s, `${cPath}.customShapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+                )
+                .filter(Boolean);
+              validateClipToPreviousSequence(ch.customShapes as unknown[], `${cPath}.customShapes`, warnings);
+              stats.customShapeCount += (ch.customShapes as unknown[]).length;
+            }
+            if (ch.views && typeof ch.views === 'object' && !Array.isArray(ch.views)) {
+              const validViews = sanitizeAndValidateMultiViews(
+                ch.views,
+                `${cPath}.views`,
+                errors,
+                warnings,
+                autoFixes,
+                stats,
+                mediaMap,
+              );
+              if (validViews) ch.views = validViews;
+            }
+            if (Array.isArray(ch.partKeyframes)) {
+              const validKfs = sanitizeAndValidatePartKeyframes(ch.partKeyframes, `${cPath}.partKeyframes`, warnings);
+              if (validKfs) ch.partKeyframes = validKfs;
+            }
+            return ch;
+          });
+      }
+
+      // Validate props[]
+      if (Array.isArray(bpContainer.props)) {
+        const rawProps = bpContainer.props as unknown[];
+        if (rawProps.length > BLUEPRINT_CONTRACT_BOUNDS.maxPropsPerShot) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.props`,
+            code: 'PROP_BUDGET_CAPPED',
+            message: `Shot #${sIdx + 1}: ${rawProps.length} props capped to mobile-safe limit (${BLUEPRINT_CONTRACT_BOUNDS.maxPropsPerShot}).`,
+          });
+        }
+        const seenShotPropIds = new Set<string>();
+        bpContainer.props = rawProps
+          .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxPropsPerShot)
+          .map((rawProp, pIdx) => {
+            if (!rawProp || typeof rawProp !== 'object' || Array.isArray(rawProp)) return rawProp;
+            const pr = rawProp as Record<string, unknown>;
+            const pPath = `${shotPath}.props[${pIdx}]`;
+            stats.propCount += 1;
+
+            const propEntityTok =
+              typeof pr.entityId === 'string' && pr.entityId.trim()
+                ? pr.entityId.trim().toLowerCase()
+                : typeof pr.propId === 'string' && pr.propId.trim()
+                  ? pr.propId.trim().toLowerCase()
+                  : typeof pr.id === 'string' && pr.id.trim()
+                    ? pr.id.trim().toLowerCase()
+                    : '';
+            if (propEntityTok) {
+              if (seenShotPropIds.has(propEntityTok)) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${pPath}.${pr.entityId ? 'entityId' : pr.propId ? 'propId' : 'id'}`,
+                  code: 'DUPLICATE_ENTITY_ID',
+                  message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: duplicate entity/prop ID "${pr.entityId ?? pr.propId ?? pr.id}" collides with another prop in this shot.`,
+                });
+              } else {
+                seenShotPropIds.add(propEntityTok);
+              }
+            }
+
+            // Normalize Devanagari digits in prop label & speechBubble
+            normalizeDevanagariField(pr, 'label', `${pPath}.label`, autoFixes);
+            if (typeof pr.speechBubble === 'string' && /[\u0966-\u096F]/.test(pr.speechBubble)) {
+              pr.speechBubble = toAsciiDigits(pr.speechBubble);
+              autoFixes.push({
+                severity: 'autofix',
+                path: `${pPath}.speechBubble`,
+                code: 'DEVANAGARI_DIGITS_NORMALIZED',
+                message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: normalized Devanagari digits in speechBubble.`,
+              });
+            } else if (pr.speechBubble && typeof pr.speechBubble === 'object' && !Array.isArray(pr.speechBubble)) {
+              const sbObj = pr.speechBubble as Record<string, unknown>;
+              normalizeDevanagariField(sbObj, 'text', `${pPath}.speechBubble.text`, autoFixes);
+              normalizeDevanagariField(sbObj, 'label', `${pPath}.speechBubble.label`, autoFixes);
+            }
+
+            const rawPropRef = pr.assetRef ?? pr.$ref;
+            if (typeof rawPropRef === 'string' && rawPropRef.trim()) {
+              const slug = normalizeRefSlug(rawPropRef);
+              const match = findFuzzyRefMatch(slug, propMap);
+              if (!propMap || !match) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${pPath}.assetRef`,
+                  code: 'BROKEN_PROP_REF',
+                  message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: assetRef "${rawPropRef}" not found in assetLibrary.props.`,
+                });
+              } else if (match !== slug) {
+                pr.assetRef = match;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.assetRef`,
+                  code: 'PROP_REF_REPAIRED',
+                  message: `Shot #${sIdx + 1}: repaired prop ref "${rawPropRef}" → "${match}".`,
+                });
+              }
+            }
+
+            if (typeof pr.layer === 'string') {
+              const normPropLayer = pr.layer.trim().toLowerCase().replace(/[\s-]+/g, '_');
+              if (normPropLayer === 'in_front' || normPropLayer === 'foreground' || normPropLayer === 'above_characters') {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.layer`,
+                  code: 'PROP_LAYER_NORMALIZED',
+                  message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: normalized layer "${pr.layer}" → "front_overlay".`,
+                });
+                pr.layer = 'front_overlay';
+              } else if (normPropLayer === 'behind' || normPropLayer === 'background' || normPropLayer === 'back') {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.layer`,
+                  code: 'PROP_LAYER_NORMALIZED',
+                  message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: normalized layer "${pr.layer}" → "behind_character".`,
+                });
+                pr.layer = 'behind_character';
+              }
+            }
+
+            if (typeof pr.y === 'number' && Number.isFinite(pr.y) && !isGroundAnchoredPropRecord(pr)) {
+              if (pr.y > 0.78 && pr.y <= 1.5) {
+                const origY = pr.y;
+                pr.y = 0.76;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.y`,
+                  code: 'PROP_SAFE_ZONE_Y_CLAMPED',
+                  message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: clamped non-ground prop y ${origY} → 0.76 (caption safe zone).`,
+                });
+              } else if (pr.y > 78 && pr.y <= 105) {
+                const origY = pr.y;
+                pr.y = 76;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.y`,
+                  code: 'PROP_SAFE_ZONE_Y_CLAMPED',
+                  message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: clamped non-ground prop y ${origY}% → 76% (caption safe zone).`,
+                });
+              }
+            }
+
+            if (typeof pr.scale === 'number' && Number.isFinite(pr.scale)) {
+              const nextScale = clampUnifiedPropScale(pr.scale);
+              if (Math.abs(nextScale - pr.scale) > 0.005) {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.scale`,
+                  code: 'PROP_SCALE_CLAMPED',
+                  message: `Shot #${sIdx + 1}: clamped prop scale ${pr.scale} → ${nextScale} (${BLUEPRINT_CONTRACT_BOUNDS.propScale.min}..${BLUEPRINT_CONTRACT_BOUNDS.propScale.max}).`,
+                });
+                pr.scale = nextScale;
+              }
+            }
+
+            if (typeof pr.extrudeDepth === 'number' && Number.isFinite(pr.extrudeDepth)) {
+              const clampedDepth = Number(Math.max(0.2, Math.min(2.5, pr.extrudeDepth)).toFixed(3));
+              if (Math.abs(clampedDepth - pr.extrudeDepth) > 0.001) {
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${pPath}.extrudeDepth`,
+                  code: 'EXTRUDE_DEPTH_CLAMPED',
+                  message: `Shot #${sIdx + 1}: clamped prop extrudeDepth ${pr.extrudeDepth} → ${clampedDepth} (0.2..2.5).`,
+                });
+                pr.extrudeDepth = clampedDepth;
+              }
+            }
+
+            if (Array.isArray(pr.customShapes)) {
+              const rawShapes = pr.customShapes as unknown[];
+              if (rawShapes.length > BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes) {
+                warnings.push({
+                  severity: 'warning',
+                  path: `${pPath}.customShapes`,
+                  code: 'ENTITY_SHAPE_BUDGET_CAPPED',
+                  message: `Shot #${sIdx + 1}: prop customShapes (${rawShapes.length}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes}.`,
+                });
+              }
+              pr.customShapes = capEntityShapesPreservingCoreRoles(
+                rawShapes,
+                BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+              )
+                .map((s, si) =>
+                  sanitizeAndValidateShape(s, `${pPath}.customShapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+                )
+                .filter(Boolean);
+              validateClipToPreviousSequence(pr.customShapes as unknown[], `${pPath}.customShapes`, warnings);
+              stats.customShapeCount += (pr.customShapes as unknown[]).length;
+            }
+            if (pr.views && typeof pr.views === 'object' && !Array.isArray(pr.views)) {
+              const validViews = sanitizeAndValidateMultiViews(
+                pr.views,
+                `${pPath}.views`,
+                errors,
+                warnings,
+                autoFixes,
+                stats,
+                mediaMap,
+              );
+              if (validViews) pr.views = validViews;
+            }
+            if (Array.isArray(pr.partKeyframes)) {
+              const validKfs = sanitizeAndValidatePartKeyframes(pr.partKeyframes, `${pPath}.partKeyframes`, warnings);
+              if (validKfs) pr.partKeyframes = validKfs;
+            }
+            return pr;
+          });
+      }
+
+      // Validate shot layers[] against Max Stress Ceiling
+      if (Array.isArray(bpContainer.layers)) {
+        const rawLayers = bpContainer.layers as unknown[];
+        if (rawLayers.length > BLUEPRINT_CONTRACT_BOUNDS.maxLayersPerShot) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.layers`,
+            code: 'LAYERS_BUDGET_CAPPED',
+            message: `Shot #${sIdx + 1}: ${rawLayers.length} layers capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxLayersPerShot}.`,
+          });
+        }
+        bpContainer.layers = rawLayers.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxLayersPerShot).map((rawLayer, lIdx) => {
+          if (!rawLayer || typeof rawLayer !== 'object' || Array.isArray(rawLayer)) return rawLayer;
+          const layer = rawLayer as Record<string, unknown>;
+          if (Array.isArray(layer.shapes)) {
+            const rawShapes = layer.shapes as unknown[];
+            if (rawShapes.length > BLUEPRINT_CONTRACT_BOUNDS.maxLayerShapes) {
+              warnings.push({
+                severity: 'warning',
+                path: `${shotPath}.layers[${lIdx}].shapes`,
+                code: 'LAYER_SHAPES_CAPPED',
+                message: `Shot #${sIdx + 1} layer #${lIdx + 1}: ${rawShapes.length} shapes capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxLayerShapes}.`,
+              });
+            }
+            layer.shapes = rawShapes
+              .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxLayerShapes)
+              .map((s, si) =>
+                sanitizeAndValidateShape(s, `${shotPath}.layers[${lIdx}].shapes[${si}]`, errors, warnings, autoFixes, mediaMap),
+              )
+              .filter(Boolean);
+            validateClipToPreviousSequence(layer.shapes as unknown[], `${shotPath}.layers[${lIdx}].shapes`, warnings);
+            if (options?.nonDestructiveClamp) {
+              const clampLayerRes = clampOutOfBoundsNegativeYPolygons(layer.shapes as unknown[]);
+              if (clampLayerRes.clampedCount > 0) {
+                layer.shapes = clampLayerRes.shapes;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${shotPath}.layers[${lIdx}].shapes`,
+                  code: 'BG_POLYGON_NEGATIVE_Y_CLAMPED',
+                  message: `Shot #${sIdx + 1} layer #${lIdx + 1}: clamped ${clampLayerRes.clampedCount} negative-Y polygon(s) to y>=0 without deleting shapes.`,
+                });
+              }
+            } else {
+              const stripLayerRes = stripOutOfBoundsNegativeYPolygons(layer.shapes as unknown[]);
+              if (stripLayerRes.strippedCount > 0) {
+                layer.shapes = stripLayerRes.shapes;
+                autoFixes.push({
+                  severity: 'autofix',
+                  path: `${shotPath}.layers[${lIdx}].shapes`,
+                  code: 'BG_POLYGON_NEGATIVE_Y_STRIPPED',
+                  message: `Shot #${sIdx + 1} layer #${lIdx + 1}: stripped ${stripLayerRes.strippedCount} out-of-bounds negative-Y polygon(s).`,
+                });
+              }
+            }
+          }
+          return layer;
+        });
+      }
+
+      // Validate cameraKeyframes[] against Max Stress Ceiling
+      if (Array.isArray(bpContainer.cameraKeyframes) && bpContainer.cameraKeyframes.length > BLUEPRINT_CONTRACT_BOUNDS.maxCameraKeyframes) {
+        warnings.push({
+          severity: 'warning',
+          path: `${shotPath}.cameraKeyframes`,
+          code: 'CAMERA_KEYFRAMES_CAPPED',
+          message: `Shot #${sIdx + 1}: ${bpContainer.cameraKeyframes.length} cameraKeyframes capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxCameraKeyframes}.`,
+        });
+        bpContainer.cameraKeyframes = (bpContainer.cameraKeyframes as unknown[]).slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxCameraKeyframes);
+      }
+
+      // Validate particleEmitters[] against Max Stress Ceiling
+      if (Array.isArray(bpContainer.particleEmitters)) {
+        const rawEmitters = bpContainer.particleEmitters as unknown[];
+        if (rawEmitters.length > BLUEPRINT_CONTRACT_BOUNDS.maxParticleEmitters) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.particleEmitters`,
+            code: 'PARTICLE_EMITTERS_CAPPED',
+            message: `Shot #${sIdx + 1}: ${rawEmitters.length} particleEmitters capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxParticleEmitters}.`,
+          });
+        }
+        bpContainer.particleEmitters = rawEmitters.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxParticleEmitters).map((rawEm, eIdx) => {
+          if (!rawEm || typeof rawEm !== 'object' || Array.isArray(rawEm)) return rawEm;
+          const em = rawEm as Record<string, unknown>;
+          for (const key of ['count', 'rate'] as const) {
+            if (typeof em[key] === 'number' && Number.isFinite(em[key]) && (em[key] as number) > BLUEPRINT_CONTRACT_BOUNDS.maxParticlesPerEmitter) {
+              warnings.push({
+                severity: 'warning',
+                path: `${shotPath}.particleEmitters[${eIdx}].${key}`,
+                code: 'PARTICLE_COUNT_CAPPED',
+                message: `Shot #${sIdx + 1} emitter #${eIdx + 1}: ${key} (${em[key]}) capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxParticlesPerEmitter}.`,
+              });
+              em[key] = BLUEPRINT_CONTRACT_BOUNDS.maxParticlesPerEmitter;
+            }
+          }
+          if (typeof em.layer === 'string') {
+            const normLayer = em.layer.trim().toLowerCase().replace(/[\s-]+/g, '_');
+            if (normLayer === 'in_front' || normLayer === 'front' || normLayer === 'above_characters') {
+              const origLayer = em.layer;
+              em.layer = 'foreground';
+              autoFixes.push({
+                severity: 'autofix',
+                path: `${shotPath}.particleEmitters[${eIdx}].layer`,
+                code: 'PARTICLE_EMITTER_LAYER_NORMALIZED',
+                message: `Shot #${sIdx + 1} emitter #${eIdx + 1}: normalized layer "${origLayer}" → "foreground".`,
+              });
+            } else if (normLayer === 'behind' || normLayer === 'background' || normLayer === 'back') {
+              const origLayer = em.layer;
+              em.layer = 'behind_characters';
+              autoFixes.push({
+                severity: 'autofix',
+                path: `${shotPath}.particleEmitters[${eIdx}].layer`,
+                code: 'PARTICLE_EMITTER_LAYER_NORMALIZED',
+                message: `Shot #${sIdx + 1} emitter #${eIdx + 1}: normalized layer "${origLayer}" → "behind_characters".`,
+              });
+            }
+          }
+          // Normalize particleEmitter 0..100% coordinate units into canonical 0..1 viewport fractions
+          let normalizedEmitterCoords = false;
+          for (const coordKey of ['x', 'y', 'width', 'height'] as const) {
+            const rawVal = em[coordKey];
+            if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 2.0) {
+              const maxFrac = coordKey === 'width' || coordKey === 'height' ? 2.0 : 1.0;
+              em[coordKey] = Number(Math.max(0, Math.min(maxFrac, rawVal / 100)).toFixed(4));
+              normalizedEmitterCoords = true;
+            }
+          }
+          if (normalizedEmitterCoords) {
+            autoFixes.push({
+              severity: 'autofix',
+              path: `${shotPath}.particleEmitters[${eIdx}]`,
+              code: 'PARTICLE_EMITTER_COORDS_NORMALIZED',
+              message: `Shot #${sIdx + 1} emitter #${eIdx + 1}: normalized 0..100 percentage coordinates into canonical 0..1 viewport units.`,
+            });
+          }
+          return em;
+        });
+      }
+
+      // Build lookup set of valid character IDs/tokens in this shot & assetLibrary.characters
+      const shotCharTokens = new Set<string>();
+      if (Array.isArray(bpContainer.characters)) {
+        for (const rawC of bpContainer.characters) {
+          if (!rawC || typeof rawC !== 'object' || Array.isArray(rawC)) continue;
+          const cRec = rawC as Record<string, unknown>;
+          for (const idField of [cRec.characterId, cRec.id, cRec.name]) {
+            if (typeof idField === 'string' && idField.trim()) {
+              shotCharTokens.add(idField.trim().toLowerCase());
+            }
+          }
+          const cRef = cRec.assetRef ?? cRec.$ref;
+          if (typeof cRef === 'string' && cRef.trim()) {
+            shotCharTokens.add(normalizeRefSlug(cRef).toLowerCase());
+          }
+        }
+      }
+      if (charMap) {
+        for (const ck of Object.keys(charMap)) {
+          shotCharTokens.add(ck.trim().toLowerCase());
+        }
+      }
+
+      // Safety check: warn when a shot has completely empty narration/dialogue/dialogueTurns/captionText
+      {
+        const hasShotNarration = typeof bpContainer.narration === 'string' && bpContainer.narration.trim().length > 0;
+        const hasShotDialogue = typeof bpContainer.dialogue === 'string' && bpContainer.dialogue.trim().length > 0;
+        const hasShotCaption =
+          (typeof bpContainer.captionText === 'string' && bpContainer.captionText.trim().length > 0) ||
+          (typeof bpContainer.caption === 'string' && bpContainer.caption.trim().length > 0);
+        const hasShotTurns =
+          Array.isArray(bpContainer.dialogueTurns) &&
+          bpContainer.dialogueTurns.some(
+            (t) =>
+              t &&
+              typeof t === 'object' &&
+              !Array.isArray(t) &&
+              typeof (t as Record<string, unknown>).text === 'string' &&
+              String((t as Record<string, unknown>).text).trim().length > 0,
+          );
+        const hasShotVisuals = Boolean(
+          (Array.isArray(bpContainer.characters) && bpContainer.characters.length > 0) ||
+            (Array.isArray(bpContainer.props) && bpContainer.props.length > 0) ||
+            (Array.isArray(bpContainer.backgroundShapes) && bpContainer.backgroundShapes.length > 0) ||
+            (Array.isArray(bpContainer.layers) && bpContainer.layers.length > 0) ||
+            (Array.isArray(bpContainer.particleEmitters) && bpContainer.particleEmitters.length > 0) ||
+            (typeof bpContainer.background === 'string' && bpContainer.background.trim().length > 0),
+        );
+        if (!hasShotNarration && !hasShotDialogue && !hasShotCaption && !hasShotTurns && !hasShotVisuals) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.narration`,
+            code: 'EMPTY_SHOT_NARRATION',
+            message: `Shot #${sIdx + 1}: narration, dialogue, dialogueTurns, captionText, and visual elements are all empty; this shot may be skipped on import.`,
+          });
+        }
+      }
+
+      // Non-blocking warnings for broken characterId speaker / prop attachment links + missing speakerCharacterId auto-fill
+      let rawSpeakerId = typeof bpContainer.speakerCharacterId === 'string' ? bpContainer.speakerCharacterId.trim() : '';
+      if (
+        !rawSpeakerId &&
+        bpContainer.isNarrator !== true &&
+        Array.isArray(bpContainer.characters) &&
+        bpContainer.characters.length > 0
+      ) {
+        let inferredSpeakerId = '';
+        if (Array.isArray(bpContainer.dialogueTurns)) {
+          for (const rawTurn of bpContainer.dialogueTurns) {
+            if (!rawTurn || typeof rawTurn !== 'object' || Array.isArray(rawTurn)) continue;
+            const tr = rawTurn as Record<string, unknown>;
+            const cand =
+              (typeof tr.speakerCharacterId === 'string' && tr.speakerCharacterId.trim()) ||
+              (typeof tr.speakerId === 'string' && tr.speakerId.trim()) ||
+              '';
+            if (cand && cand.toLowerCase() !== 'narrator') {
+              inferredSpeakerId = cand;
+              break;
+            }
+          }
+        }
+        if (!inferredSpeakerId) {
+          const charsArr = bpContainer.characters.filter(
+            (c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)),
+          );
+          const activeSpeakerChar =
+            charsArr.find((c) => c.action === 'speaking' || c.action === 'explaining') ||
+            (charsArr.length === 1 ? charsArr[0] : undefined);
+          const candId = activeSpeakerChar
+            ? (typeof activeSpeakerChar.characterId === 'string' && activeSpeakerChar.characterId.trim()) ||
+              (typeof activeSpeakerChar.id === 'string' && activeSpeakerChar.id.trim()) ||
+              (typeof activeSpeakerChar.assetRef === 'string' && normalizeRefSlug(activeSpeakerChar.assetRef)) ||
+              ''
+            : '';
+          if (candId) inferredSpeakerId = candId;
+        }
+        if (inferredSpeakerId) {
+          bpContainer.speakerCharacterId = inferredSpeakerId;
+          rawSpeakerId = inferredSpeakerId;
+          autoFixes.push({
+            severity: 'autofix',
+            path: `${shotPath}.speakerCharacterId`,
+            code: 'SPEAKER_CHARACTER_ID_INFERRED',
+            message: `Shot #${sIdx + 1}: inferred missing speakerCharacterId "${inferredSpeakerId}" from dialogueTurns/shot characters.`,
+          });
+        }
+      }
+      if (rawSpeakerId && rawSpeakerId.toLowerCase() !== 'narrator' && !shotCharTokens.has(rawSpeakerId.toLowerCase())) {
+        warnings.push({
+          severity: 'warning',
+          path: `${shotPath}.speakerCharacterId`,
+          code: 'MISSING_SPEAKER_CHARACTER_REF',
+          message: `Shot #${sIdx + 1}: speakerCharacterId "${rawSpeakerId}" does not match any character in this shot or assetLibrary.characters.`,
+        });
+      }
+      if (Array.isArray(bpContainer.props)) {
+        (bpContainer.props as unknown[]).forEach((rawP, pIdx) => {
+          if (!rawP || typeof rawP !== 'object' || Array.isArray(rawP)) return;
+          const pr = rawP as Record<string, unknown>;
+          const rawAttachTarget =
+            typeof pr.attachTo === 'string'
+              ? pr.attachTo.trim()
+              : pr.attachTo && typeof pr.attachTo === 'object' && typeof (pr.attachTo as Record<string, unknown>).characterId === 'string'
+                ? String((pr.attachTo as Record<string, unknown>).characterId).trim()
+                : '';
+          if (rawAttachTarget && !shotCharTokens.has(rawAttachTarget.toLowerCase())) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.props[${pIdx}].attachTo`,
+              code: 'MISSING_PROP_ATTACH_TARGET',
+              message: `Shot #${sIdx + 1} Prop #${pIdx + 1}: attachTo target "${rawAttachTarget}" not found among shot characters.`,
+            });
+          }
+        });
+      }
+
+      // Validate & clean multi-speaker dialogueTurns[] (strip empty/punctuation-only turns + normalize Devanagari digits)
+      if (Array.isArray(bpContainer.dialogueTurns)) {
+        const rawTurns = bpContainer.dialogueTurns as unknown[];
+        if (rawTurns.length > BLUEPRINT_CONTRACT_BOUNDS.maxDialogueTurns) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.dialogueTurns`,
+            code: 'DIALOGUE_TURNS_CAPPED',
+            message: `Shot #${sIdx + 1}: ${rawTurns.length} dialogueTurns capped to ${BLUEPRINT_CONTRACT_BOUNDS.maxDialogueTurns}.`,
+          });
+        }
+        const cleanedTurns: unknown[] = [];
+        let strippedTurnCount = 0;
+        rawTurns.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxDialogueTurns).forEach((rawTurn, tIdx) => {
+          if (!rawTurn || typeof rawTurn !== 'object' || Array.isArray(rawTurn)) return;
+          const turn = rawTurn as Record<string, unknown>;
+          const tPath = `${shotPath}.dialogueTurns[${tIdx}]`;
+          if (isPunctOrEmptyDialogueText(turn.text)) {
+            strippedTurnCount += 1;
+            return;
+          }
+          normalizeDevanagariField(turn, 'text', `${tPath}.text`, autoFixes);
+          const turnSpeaker =
+            typeof turn.speakerId === 'string' && turn.speakerId.trim()
+              ? turn.speakerId.trim()
+              : typeof turn.speakerCharacterId === 'string' && turn.speakerCharacterId.trim()
+                ? turn.speakerCharacterId.trim()
+                : '';
+          if (turnSpeaker && turnSpeaker.toLowerCase() !== 'narrator' && !shotCharTokens.has(turnSpeaker.toLowerCase())) {
+            warnings.push({
+              severity: 'warning',
+              path: `${tPath}.speakerId`,
+              code: 'MISSING_TURN_SPEAKER_REF',
+              message: `Shot #${sIdx + 1} dialogueTurns[${tIdx}]: speaker "${turnSpeaker}" does not match any character in this shot.`,
+            });
+          }
+          if (typeof turn.voiceProfile === 'string' && turn.voiceProfile.trim()) {
+            const normVp = normalizeVoiceProfileAlias(turn.voiceProfile);
+            if (normVp && normVp !== turn.voiceProfile) {
+              autoFixes.push({
+                severity: 'autofix',
+                path: `${tPath}.voiceProfile`,
+                code: 'VOICE_PROFILE_NORMALIZED',
+                message: `Shot #${sIdx + 1} dialogueTurns[${tIdx}]: normalized voiceProfile "${turn.voiceProfile}" → "${normVp}".`,
+              });
+              turn.voiceProfile = normVp;
+            }
+          }
+          if (typeof turn.voicePitch === 'number' && Number.isFinite(turn.voicePitch)) {
+            turn.voicePitch = clampUnifiedVoicePitch(turn.voicePitch);
+          }
+          if (typeof turn.voiceRate === 'number' && Number.isFinite(turn.voiceRate)) {
+            turn.voiceRate = clampUnifiedVoiceRate(turn.voiceRate);
+          }
+          cleanedTurns.push(turn);
+        });
+        if (strippedTurnCount > 0) {
+          autoFixes.push({
+            severity: 'autofix',
+            path: `${shotPath}.dialogueTurns`,
+            code: 'EMPTY_DIALOGUE_TURN_STRIPPED',
+            message: `Shot #${sIdx + 1}: stripped ${strippedTurnCount} empty or punctuation-only dialogue turn${strippedTurnCount > 1 ? 's' : ''}.`,
+          });
+        }
+        bpContainer.dialogueTurns = cleanedTurns;
+      }
+
+      // Soft non-blocking frame-budget warnings (active shapes > 2000 or shadowBlur shapes > 25)
+      {
+        let shotActiveShapes = 0;
+        let shotShadowBlurShapes = 0;
+        const addBudget = (list: unknown) => {
+          const c = countShapeListBudget(list);
+          shotActiveShapes += c.totalShapes;
+          shotShadowBlurShapes += c.shadowBlurShapes;
+        };
+        if (Array.isArray(bpContainer.backgroundShapes) && bpContainer.backgroundShapes.length > 0) {
+          addBudget(bpContainer.backgroundShapes);
+        } else if (typeof rawBgRef === 'string' && rawBgRef.trim() && bgMap) {
+          const bgMatch = findFuzzyRefMatch(normalizeRefSlug(rawBgRef), bgMap);
+          const bgEntry = bgMatch ? (bgMap[bgMatch] as Record<string, unknown> | undefined) : undefined;
+          if (bgEntry?.backgroundShapes) addBudget(bgEntry.backgroundShapes);
+        }
+        if (Array.isArray(bpContainer.layers)) {
+          for (const rawL of bpContainer.layers) {
+            if (rawL && typeof rawL === 'object') addBudget((rawL as Record<string, unknown>).shapes);
+          }
+        }
+        if (Array.isArray(bpContainer.characters)) {
+          for (const rawC of bpContainer.characters) {
+            if (!rawC || typeof rawC !== 'object') continue;
+            const cRec = rawC as Record<string, unknown>;
+            const cRef = cRec.assetRef ?? cRec.$ref;
+            const libChar =
+              typeof cRef === 'string' && cRef.trim() && charMap
+                ? (charMap[findFuzzyRefMatch(normalizeRefSlug(cRef), charMap) || ''] as Record<string, unknown> | undefined)
+                : undefined;
+            const activeShapes =
+              (Array.isArray(cRec.customShapes) && cRec.customShapes.length > 0 ? cRec.customShapes : undefined) ??
+              (cRec.views && typeof cRec.views === 'object'
+                ? ((cRec.views as Record<string, unknown>).front ??
+                  (cRec.views as Record<string, unknown>).side ??
+                  (cRec.views as Record<string, unknown>).back)
+                : undefined) ??
+              (Array.isArray(libChar?.customShapes) && libChar.customShapes.length > 0 ? libChar.customShapes : undefined) ??
+              (libChar?.views && typeof libChar.views === 'object'
+                ? ((libChar.views as Record<string, unknown>).front ??
+                  (libChar.views as Record<string, unknown>).side ??
+                  (libChar.views as Record<string, unknown>).back)
+                : undefined);
+            addBudget(activeShapes);
+          }
+        }
+        if (Array.isArray(bpContainer.props)) {
+          for (const rawP of bpContainer.props) {
+            if (!rawP || typeof rawP !== 'object') continue;
+            const pRec = rawP as Record<string, unknown>;
+            const pRef = pRec.assetRef ?? pRec.$ref;
+            const libProp =
+              typeof pRef === 'string' && pRef.trim() && propMap
+                ? (propMap[findFuzzyRefMatch(normalizeRefSlug(pRef), propMap) || ''] as Record<string, unknown> | undefined)
+                : undefined;
+            const activeShapes =
+              (Array.isArray(pRec.customShapes) && pRec.customShapes.length > 0 ? pRec.customShapes : undefined) ??
+              (pRec.views && typeof pRec.views === 'object'
+                ? ((pRec.views as Record<string, unknown>).front ??
+                  (pRec.views as Record<string, unknown>).side ??
+                  (pRec.views as Record<string, unknown>).back)
+                : undefined) ??
+              (Array.isArray(libProp?.customShapes) && libProp.customShapes.length > 0 ? libProp.customShapes : undefined) ??
+              (libProp?.views && typeof libProp.views === 'object'
+                ? ((libProp.views as Record<string, unknown>).front ??
+                  (libProp.views as Record<string, unknown>).side ??
+                  (libProp.views as Record<string, unknown>).back)
+                : undefined);
+            addBudget(activeShapes);
+          }
+        }
+        stats.maxShotActiveShapes = Math.max(stats.maxShotActiveShapes, shotActiveShapes);
+        stats.maxShotShadowBlurShapes = Math.max(stats.maxShotShadowBlurShapes, shotShadowBlurShapes);
+        if (shotActiveShapes > BLUEPRINT_CONTRACT_BOUNDS.softWarnActiveFrameShapes) {
+          warnings.push({
+            severity: 'warning',
+            path: shotPath,
+            code: 'FRAME_SHAPE_BUDGET_HIGH',
+            message: `Shot #${sIdx + 1}: ${shotActiveShapes} active frame shapes (soft target ≤ ${BLUEPRINT_CONTRACT_BOUNDS.softWarnActiveFrameShapes} for smooth 30fps export; blueprint will still render).`,
+          });
+        }
+        if (shotShadowBlurShapes > BLUEPRINT_CONTRACT_BOUNDS.softWarnShadowBlurShapes) {
+          warnings.push({
+            severity: 'warning',
+            path: shotPath,
+            code: 'SHADOW_BLUR_BUDGET_HIGH',
+            message: `Shot #${sIdx + 1}: ${shotShadowBlurShapes} shapes use shadowBlur (soft target ≤ ${BLUEPRINT_CONTRACT_BOUNDS.softWarnShadowBlurShapes} for fast Canvas2D rasterization; blueprint will still render).`,
+          });
+        }
+      }
+
+      // Post-merge backgroundShapes overflow warning (shot-level shapes take priority; excess library shapes are trimmed)
+      {
+        const bgRefRaw = String(bpContainer.backgroundAssetRef || bpContainer.backgroundRef || '').trim();
+        const libBgRec =
+          bgRefRaw &&
+          root.assetLibrary &&
+          typeof root.assetLibrary === 'object' &&
+          !Array.isArray(root.assetLibrary)
+            ? ((root.assetLibrary as Record<string, unknown>).backgrounds as Record<string, unknown> | undefined)?.[bgRefRaw]
+            : undefined;
+        const libBgCount =
+          libBgRec && typeof libBgRec === 'object' && Array.isArray((libBgRec as Record<string, unknown>).backgroundShapes)
+            ? ((libBgRec as Record<string, unknown>).backgroundShapes as unknown[]).length
+            : 0;
+        const shotBgCount = Array.isArray(bpContainer.backgroundShapes) ? bpContainer.backgroundShapes.length : 0;
+        if (libBgCount > 0 && libBgCount + shotBgCount > BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.backgroundShapes`,
+            code: 'BG_SHAPES_MERGED_CAPPED',
+            message: `Shot #${sIdx + 1}: merged backgroundShapes (${libBgCount} from "${bgRefRaw}" + ${shotBgCount} on shot = ${libBgCount + shotBgCount}) exceeds ${BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes}; shot shapes take priority and overflow asset shapes are trimmed.`,
+          });
+        }
+        // Check stage-space `path` shapes whose absolute Y coordinates extend above the top canvas edge (`baseY + localY < -1`)
+        if (Array.isArray(bpContainer.backgroundShapes)) {
+          for (let shIdx = 0; shIdx < bpContainer.backgroundShapes.length; shIdx++) {
+            const rawSh = bpContainer.backgroundShapes[shIdx];
+            if (!rawSh || typeof rawSh !== 'object' || Array.isArray(rawSh)) continue;
+            const sh = rawSh as Record<string, unknown>;
+            const k = String(sh.kind || sh.type || (sh.d ? 'path' : '')).toLowerCase();
+            if (k !== 'path' || typeof sh.d !== 'string' || !sh.d.trim()) continue;
+            const baseY = typeof sh.y === 'number' && Number.isFinite(sh.y) ? sh.y : 0;
+            const cmdMatches = sh.d.match(/[MLQTCS]\s*[^MLQTCSZ]+/gi) || [];
+            let hasAbsNegY = baseY < -1;
+            if (!hasAbsNegY) {
+              for (const seg of cmdMatches) {
+                const nums = seg.slice(1).match(/-?\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) || [];
+                for (let ni = 1; ni < nums.length; ni += 2) {
+                  if (baseY + nums[ni] < -1) {
+                    hasAbsNegY = true;
+                    break;
+                  }
+                }
+                if (hasAbsNegY) break;
+              }
+            }
+            if (hasAbsNegY) {
+              warnings.push({
+                severity: 'warning',
+                path: `${shotPath}.backgroundShapes[${shIdx}].d`,
+                code: 'BG_PATH_NEGATIVE_Y',
+                message: `Shot #${sIdx + 1} background path #${shIdx + 1}: path Y extends above the canvas (y < 0). Keep stage-space path Y coordinates >= 0.`,
+              });
+            }
+          }
+        }
+      }
+
+      // Character semantic conflict guards (non-blocking warnings so authored overrides remain testable)
+      if (Array.isArray(bpContainer.characters)) {
+        const assetCharsMap =
+          root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+            ? ((root.assetLibrary as Record<string, unknown>).characters as Record<string, unknown> | undefined)
+            : undefined;
+        for (let cIdx = 0; cIdx < bpContainer.characters.length; cIdx++) {
+          const rawC = bpContainer.characters[cIdx];
+          if (!rawC || typeof rawC !== 'object' || Array.isArray(rawC)) continue;
+          const cRec = rawC as Record<string, unknown>;
+          const refKey = String(cRec.assetRef || cRec.characterId || '').trim();
+          const libChar =
+            refKey && assetCharsMap && typeof assetCharsMap[refKey] === 'object'
+              ? (assetCharsMap[refKey] as Record<string, unknown>)
+              : undefined;
+          const cLabel = String(cRec.name || libChar?.name || cRec.characterId || cRec.id || `#${cIdx + 1}`).trim();
+          const expr = String(cRec.expression || '').trim().toLowerCase();
+          const facialExpr = String(cRec.facialExpression || '').trim().toLowerCase();
+          if (expr && facialExpr && expr !== facialExpr) {
+            const calmGroup = new Set(['calm', 'neutral', 'serious', 'thinking', 'focused', 'confident']);
+            const joyGroup = new Set(['happy', 'laughing']);
+            const negGroup = new Set(['angry', 'sad']);
+            const shockGroup = new Set(['shocked', 'surprised']);
+            const isContradictory =
+              (negGroup.has(expr) && (joyGroup.has(facialExpr) || calmGroup.has(facialExpr) || shockGroup.has(facialExpr))) ||
+              (negGroup.has(facialExpr) && (joyGroup.has(expr) || calmGroup.has(expr) || shockGroup.has(expr))) ||
+              (expr === 'calm' && (joyGroup.has(facialExpr) && facialExpr === 'laughing' || shockGroup.has(facialExpr))) ||
+              (expr === 'serious' && joyGroup.has(facialExpr)) ||
+              (expr === 'thinking' && (facialExpr === 'laughing' || facialExpr === 'shocked')) ||
+              (expr === 'happy' && (facialExpr === 'neutral' || shockGroup.has(facialExpr))) ||
+              (expr === 'confident' && (facialExpr === 'laughing' || shockGroup.has(facialExpr)));
+            if (isContradictory) {
+              warnings.push({
+                severity: 'warning',
+                path: `${shotPath}.characters[${cIdx}]`,
+                code: 'CHAR_EXPRESSION_CONFLICT',
+                message: `Shot #${sIdx + 1} "${cLabel}": expression="${expr}" conflicts with facialExpression="${facialExpr}" (facialExpression takes precedence).`,
+              });
+            }
+          }
+          const pose = String(cRec.pose || '').trim().toLowerCase();
+          const action = String(cRec.action || '').trim().toLowerCase();
+          if (
+            (pose === 'seated' && ['flying', 'walking', 'running', 'swimming', 'jumping'].includes(action)) ||
+            (pose === 'meditating' && ['flying', 'walking', 'running', 'swimming', 'driving', 'jumping'].includes(action))
+          ) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.characters[${cIdx}]`,
+              code: 'CHAR_POSE_ACTION_CONFLICT',
+              message: `Shot #${sIdx + 1} "${cLabel}": pose="${pose}" conflicts with action="${action}" — verify intended staging.`,
+            });
+          }
+          const facing = String(cRec.facing || '').trim().toLowerCase();
+          if (pose === 'back_view' && facing && facing !== 'back') {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.characters[${cIdx}]`,
+              code: 'CHAR_BACK_VIEW_FACING_CONFLICT',
+              message: `Shot #${sIdx + 1} "${cLabel}": pose="back_view" conflicts with facing="${facing}".`,
+            });
+          }
+        }
+      }
+
+      // Prop attachTo / trajectory sanity guards
+      if (Array.isArray(bpContainer.props)) {
+        const largeVehicleOrStructureRe = /\b(bike|motorcycle|scooter|car|suv|truck|bus|van|train|boat|ship|yacht|rath|chariot|carriage|wagon|house|building|temple|mandir|tree|mountain|cliff)\b/i;
+        const immovableWorldPropRe = /\b(tree|house|building|temple|mandir|mountain|cliff|river|lake|pond|ocean)\b/i;
+        for (let pIdx = 0; pIdx < bpContainer.props.length; pIdx++) {
+          const rawP = bpContainer.props[pIdx];
+          if (!rawP || typeof rawP !== 'object' || Array.isArray(rawP)) continue;
+          const pRec = rawP as Record<string, unknown>;
+          const pMeta = `${String(pRec.type || '')} ${String(pRec.id || '')} ${String(pRec.propId || '')} ${String(pRec.label || '')}`
+            .toLowerCase()
+            .replace(/[_-]+/g, ' ');
+          const attach = pRec.attachTo;
+          if (attach && typeof attach === 'object' && !Array.isArray(attach)) {
+            const sock = String((attach as Record<string, unknown>).socket || 'rightHandSocket');
+            if ((sock === 'leftHandSocket' || sock === 'rightHandSocket') && largeVehicleOrStructureRe.test(pMeta)) {
+              warnings.push({
+                severity: 'warning',
+                path: `${shotPath}.props[${pIdx}].attachTo`,
+                code: 'PROP_HAND_SOCKET_LARGE_OBJECT',
+                message: `Shot #${sIdx + 1} prop "${pRec.type || pRec.id || pIdx + 1}": large object attached to "${sock}" will shrink to hand size.`,
+              });
+            }
+          }
+          if (pRec.trajectory && typeof pRec.trajectory === 'object' && immovableWorldPropRe.test(pMeta)) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.props[${pIdx}].trajectory`,
+              code: 'PROP_TRAJECTORY_IMMOVABLE',
+              message: `Shot #${sIdx + 1} prop "${pRec.type || pRec.id || pIdx + 1}": projectile trajectory on a static world object may look unnatural.`,
+            });
+          }
+        }
+      }
+
+      // Extreme camera zoom-swing strobe check
+      if (Array.isArray(bpContainer.cameraKeyframes) && bpContainer.cameraKeyframes.length >= 2) {
+        const sortedKfs = (bpContainer.cameraKeyframes as Array<Record<string, unknown>>)
+          .filter((k) => k && typeof k === 'object' && typeof k.t === 'number' && typeof k.zoom === 'number')
+          .sort((a, b) => (a.t as number) - (b.t as number));
+        for (let k = 1; k < sortedKfs.length; k++) {
+          const dt = (sortedKfs[k].t as number) - (sortedKfs[k - 1].t as number);
+          const dz = Math.abs((sortedKfs[k].zoom as number) - (sortedKfs[k - 1].zoom as number));
+          if (dt <= 0.15 && dz >= 2.0) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.cameraKeyframes`,
+              code: 'CAMERA_KEYFRAMES_EXTREME_SWING',
+              message: `Shot #${sIdx + 1}: cameraKeyframes swing zoom by ${dz.toFixed(1)}x within dt=${dt.toFixed(2)} — may cause strobe/motion sickness.`,
+            });
+            break;
+          }
+        }
+      }
+
+      // High total particle density advisory
+      if (Array.isArray(bpContainer.particleEmitters) && bpContainer.particleEmitters.length > 0) {
+        const totalShotParticles = (bpContainer.particleEmitters as Array<Record<string, unknown>>).reduce(
+          (sum, em) => sum + (em && typeof em === 'object' ? Math.max(0, Number(em.count ?? em.rate ?? 18) || 0) : 0),
+          0,
+        );
+        if (totalShotParticles > 800) {
+          warnings.push({
+            severity: 'warning',
+            path: `${shotPath}.particleEmitters`,
+            code: 'PARTICLE_DENSITY_HIGH',
+            message: `Shot #${sIdx + 1}: ${totalShotParticles} total particles across emitters (renderer adaptively strides above 900/layer for smooth playback).`,
+          });
+        }
+      }
+
+      // High dialogueTurns count advisory
+      if (Array.isArray(bpContainer.dialogueTurns) && bpContainer.dialogueTurns.length >= 25) {
+        warnings.push({
+          severity: 'warning',
+          path: `${shotPath}.dialogueTurns`,
+          code: 'SHOT_DIALOGUE_TURNS_HIGH',
+          message: `Shot #${sIdx + 1}: ${bpContainer.dialogueTurns.length} dialogueTurns in one shot — consider splitting into shorter shots for smoother TTS generation & pacing.`,
+        });
+      }
+
+      return shot;
+    });
+  }
+
+  // 5b. Audio Configuration Conflict, Missing-Upload & Voice-Gender Mismatch Guards
+  if (root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)) {
+    const audioRec = root.audio as Record<string, unknown>;
+    const rawBgmMode = String(audioRec.bgmMode || '').trim().toLowerCase();
+    if (audioRec.bgmEnabled === true && rawBgmMode === 'none') {
+      audioRec.bgmEnabled = false;
+      autoFixes.push({
+        severity: 'autofix',
+        path: '$.audio.bgmEnabled',
+        code: 'AUDIO_BGM_MODE_NONE_CONFLICT',
+        message: 'audio.bgmEnabled was true while audio.bgmMode is "none" — set bgmEnabled to false.',
+      });
+    }
+    if (rawBgmMode === 'upload_bgm' && audioRec.bgmEnabled !== false) {
+      warnings.push({
+        severity: 'warning',
+        path: '$.audio.bgmMode',
+        code: 'AUDIO_UPLOAD_BGM_REMINDER',
+        message: 'audio.bgmMode is "upload_bgm" — upload a custom MP3/WAV track in Studio before exporting, otherwise video exports without BGM.',
+      });
+    }
+    const rawVoiceMode = String(audioRec.voiceMode || '').trim().toLowerCase();
+    const femaleDefaultToMaleHint: Record<string, string> = {
+      mr_marathi: 'mr_manohar_male',
+      gu_gujarati: 'gu_niranjan_male',
+      bn_bengali: 'bn_bashkar_male',
+      en_neerja_india: 'en_prabhat_male',
+      hi_swara_natural: 'hi_madhur_male',
+    };
+    const suggestedMaleVoice = femaleDefaultToMaleHint[rawVoiceMode];
+    if (suggestedMaleVoice && Array.isArray(root.shots) && root.shots.length > 0) {
+      const libChars =
+        root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+          ? ((root.assetLibrary as Record<string, unknown>).characters as Record<string, unknown> | undefined)
+          : undefined;
+      const speakerIds = new Set<string>();
+      for (const sh of root.shots) {
+        if (!sh || typeof sh !== 'object') continue;
+        const sr = sh as Record<string, unknown>;
+        if (typeof sr.speakerCharacterId === 'string' && sr.speakerCharacterId.trim()) {
+          speakerIds.add(sr.speakerCharacterId.trim());
+        }
+        if (Array.isArray(sr.dialogueTurns)) {
+          for (const dt of sr.dialogueTurns) {
+            if (dt && typeof dt === 'object' && typeof (dt as Record<string, unknown>).speakerCharacterId === 'string') {
+              const sid = String((dt as Record<string, unknown>).speakerCharacterId).trim();
+              if (sid) speakerIds.add(sid);
+            }
+          }
+        }
+      }
+      if (speakerIds.size === 1 && libChars) {
+        const onlyId = Array.from(speakerIds)[0];
+        const ch = libChars[onlyId];
+        if (ch && typeof ch === 'object') {
+          const vp = String((ch as Record<string, unknown>).voiceProfile || '').toLowerCase();
+          const g = String((ch as Record<string, unknown>).gender || '').toLowerCase();
+          if (g === 'male' || vp.startsWith('male_')) {
+            warnings.push({
+              severity: 'warning',
+              path: '$.audio.voiceMode',
+              code: 'AUDIO_VOICE_CHARACTER_GENDER_MISMATCH',
+              message: `voiceMode "${rawVoiceMode}" is female, while the only speaking character "${onlyId}" is male — consider "${suggestedMaleVoice}".`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 6. Stale Template Preset & BGM Mismatch Guard (non-blocking warning with one-click switch suggestion)
+  let staleTemplateMismatch: StaleTemplateMismatchInfo | undefined;
+  {
+    const rawVisualPreset = String(root.visualPreset || root.preset || '').trim().toLowerCase();
+    const rawAudioObj =
+      root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)
+        ? (root.audio as Record<string, unknown>)
+        : undefined;
+    const rawBgmMode = String(rawAudioObj?.bgmMode || '').trim().toLowerCase();
+    const rawStyleObj =
+      root.style && typeof root.style === 'object' && !Array.isArray(root.style)
+        ? (root.style as Record<string, unknown>)
+        : undefined;
+    const styleSignal = `${String(rawStyleObj?.id || '')} ${String(rawStyleObj?.name || '')}`.trim();
+    const topicSignal = `${String(root.topic || '')} ${String(root.title || '')} ${String(root.presetName || '')}`.trim();
+    const rawShotSample = Array.isArray(root.shots)
+      ? root.shots.slice(0, 3)
+      : Array.isArray(root.scenes)
+        ? root.scenes.slice(0, 3)
+        : [];
+    const shotTextSample = rawShotSample
+      .map((sh) => {
+        if (!sh || typeof sh !== 'object') return '';
+        const r = sh as Record<string, unknown>;
+        return `${String(r.narration || '')} ${String(r.caption || r.captionText || '')} ${String(r.title || '')}`;
+      })
+      .join(' ');
+    const combinedSignal = `${styleSignal} ${topicSignal} ${shotTextSample}`.toLowerCase();
+
+    const hasVedicPresetOrBgm =
+      rawVisualPreset === 'vedic_astrology' || rawBgmMode === 'vedic_tanpura';
+    const hasGenuineVedicContent =
+      /(vedic|jyotish|kundal|astrolog|horoscope|shani|rahu|ketu|mangal|guru\b|nakshatra|panchang|mantra|shiva|krishna|ramayan|mahabharat|hanuman|ganesh|temple|mandir|aarti|puja|dharma|gita|puran|rishi|acharya|brahma|vishnu|devi|durga|lakshmi|saraswati|devotional|spiritual|ज्योतिष|कुंडली|शनि|राहु|केतु|मंदिर|मंत्र|ध्यान|शिव|कृष्ण|राम|हनुमान|पूजा|वेद|पुराण)/i.test(
+        combinedSignal,
+      );
+
+    if (hasVedicPresetOrBgm && !hasGenuineVedicContent && combinedSignal.trim().length >= 4) {
+      let detectedGenre = '';
+      let suggestedVisualPreset: StaleTemplateMismatchInfo['suggestedVisualPreset'] = 'storytelling';
+      let suggestedBgmMode: StaleTemplateMismatchInfo['suggestedBgmMode'] = 'cinematic_rise';
+
+      if (
+        /(tactical|fps|shooter|combat|battle|warfare|soldier|rifle|gun|ammo|sniper|squad|commando|military|stealth|mission|tank|helicopter|muzzle|zombie|hp\s*bar|warzone|pubg|bgmi|valorant|cod\b)/i.test(
+          combinedSignal,
+        )
+      ) {
+        detectedGenre = 'Tactical / Action / Gaming';
+        suggestedVisualPreset = 'storytelling';
+        suggestedBgmMode = 'mystery_suspense';
+      } else if (
+        /(cyberpunk|sci[- ]?fi|gaming|esports|mech|neon|hacker|coding|developer|software|algorithm|ai\s+tool|robot|futuristic|spacecraft|tech)/i.test(
+          combinedSignal,
+        )
+      ) {
+        detectedGenre = 'Tech / Sci-Fi / Gaming';
+        suggestedVisualPreset = 'educational';
+        suggestedBgmMode = 'tech_cyber';
+      } else if (
+        /(finance|stock|crypto|invest|trading|money|business|startup|saas|marketing|economy|corporate|revenue|wealth\s+strategy)/i.test(
+          combinedSignal,
+        )
+      ) {
+        detectedGenre = 'Finance / Business';
+        suggestedVisualPreset = 'finance_facts';
+        suggestedBgmMode = 'corporate_news';
+      } else if (
+        /(motivation|discipline|fitness|workout|gym|mindset|success|hustle|grind|athlete|sports)/i.test(
+          combinedSignal,
+        )
+      ) {
+        detectedGenre = 'Motivation / Sports';
+        suggestedVisualPreset = 'motivation';
+        suggestedBgmMode = 'cinematic_rise';
+      } else if (
+        /(cartoon|anime|comedy|kids|science|physics|biology|history|documentary|explainer|tutorial|mystery|thriller|noir|horror|detective)/i.test(
+          combinedSignal,
+        ) ||
+        (styleSignal.length > 0 && !/(vedic|astro|spiritual|temple|cosmic)/i.test(styleSignal))
+      ) {
+        detectedGenre = /(mystery|thriller|noir|horror|detective)/i.test(combinedSignal)
+          ? 'Mystery / Thriller'
+          : 'Non-Vedic Story / Explainer';
+        suggestedVisualPreset = /(science|physics|biology|explainer|tutorial)/i.test(combinedSignal)
+          ? 'educational'
+          : 'storytelling';
+        suggestedBgmMode = /(mystery|thriller|noir|horror|detective)/i.test(combinedSignal)
+          ? 'mystery_suspense'
+          : 'cinematic_rise';
+      }
+
+      if (detectedGenre) {
+        const staleParts: string[] = [];
+        if (rawVisualPreset === 'vedic_astrology') staleParts.push('visualPreset: "vedic_astrology"');
+        if (rawBgmMode === 'vedic_tanpura') staleParts.push('bgmMode: "vedic_tanpura"');
+        const message = `Stale Vedic template leak detected (${staleParts.join(' & ')}) inside a "${detectedGenre}" blueprint — switch theme to "${suggestedVisualPreset}" & BGM to "${suggestedBgmMode}" before exporting.`;
+        staleTemplateMismatch = {
+          detectedGenre,
+          ...(rawVisualPreset === 'vedic_astrology' ? { staleVisualPreset: rawVisualPreset } : {}),
+          ...(rawBgmMode === 'vedic_tanpura' ? { staleBgmMode: rawBgmMode } : {}),
+          suggestedVisualPreset,
+          suggestedBgmMode,
+          message,
+        };
+        warnings.push({
+          severity: 'warning',
+          path: rawBgmMode === 'vedic_tanpura' ? '$.audio.bgmMode' : '$.visualPreset',
+          code: 'STALE_TEMPLATE_PRESET_MISMATCH',
+          message,
+        });
+      }
+    }
+  }
+
+  // 6b. Narration / dialogue script language vs. selected TTS voice mismatch guard
+  {
+    const rawAudioObj =
+      root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)
+        ? (root.audio as Record<string, unknown>)
+        : undefined;
+    const effectiveVoiceMode = String(
+      options?.linterContext?.voiceMode ??
+        rawAudioObj?.voiceMode ??
+        root.voiceMode ??
+        '',
+    ).trim();
+    const effectiveBrandLang = String(
+      options?.linterContext?.brandLanguage ??
+        root.language ??
+        '',
+    ).trim();
+    const allShotsArr = Array.isArray(root.shots)
+      ? root.shots
+      : Array.isArray(root.scenes)
+        ? root.scenes
+        : [];
+    const spokenChunks: string[] = [];
+    if (typeof root.narration === 'string' && root.narration.trim()) {
+      spokenChunks.push(root.narration.trim());
+    }
+    for (const rawS of allShotsArr) {
+      if (!rawS || typeof rawS !== 'object' || Array.isArray(rawS)) continue;
+      const sr = rawS as Record<string, unknown>;
+      for (const fk of ['narration', 'elevenlabs_script', 'dialogue'] as const) {
+        if (typeof sr[fk] === 'string' && (sr[fk] as string).trim()) {
+          spokenChunks.push((sr[fk] as string).trim());
+        }
+      }
+      if (Array.isArray(sr.dialogueTurns)) {
+        for (const t of sr.dialogueTurns) {
+          if (t && typeof t === 'object' && typeof (t as Record<string, unknown>).text === 'string') {
+            spokenChunks.push(String((t as Record<string, unknown>).text).trim());
+          }
+        }
+      }
+    }
+    const combinedSpoken = spokenChunks.join(' ').trim();
+    if (combinedSpoken.length >= 12) {
+      const devanagariCount = (combinedSpoken.match(/[\u0900-\u097F]/g) || []).length;
+      const latinCount = (combinedSpoken.match(/[A-Za-z]/g) || []).length;
+      const totalLetters = devanagariCount + latinCount;
+      const isEnglishVoice =
+        /^en(?:[-_]|$)/i.test(effectiveVoiceMode) ||
+        /\b(en-US|en-GB|en_us|en_gb|english_)\b/i.test(effectiveVoiceMode) ||
+        (!effectiveVoiceMode && /^en(?:[-_]|$)|english/i.test(effectiveBrandLang));
+      const isHindiVoice =
+        /^hi(?:[-_]|$)/i.test(effectiveVoiceMode) ||
+        /\b(hi-IN|hi_in|hi_madhur|hi_swara|hi_kavya|hi_vikram|hi_acharya|hi_dialogue)\b/i.test(effectiveVoiceMode);
+      const hasEnglishStopwords =
+        /\b(the|and|with|your|this|that|from|will|have|into|about|which|their|when|where|here|today|how|why|what|for|are)\b/i.test(
+          combinedSpoken,
+        );
+      if (
+        isEnglishVoice &&
+        devanagariCount >= 8 &&
+        totalLetters > 0 &&
+        devanagariCount / totalLetters >= 0.65
+      ) {
+        warnings.push({
+          severity: 'warning',
+          path: '$.audio.voiceMode',
+          code: 'VOICE_LANGUAGE_MISMATCH',
+          message: `Hindi Devanagari narration/dialogue detected while an English TTS voice/language ("${effectiveVoiceMode || effectiveBrandLang}") is selected — switch to a Hindi voice (e.g. hi_madhur_male / hi_swara_natural) for natural pronunciation.`,
+        });
+      } else if (
+        isHindiVoice &&
+        devanagariCount === 0 &&
+        latinCount >= 18 &&
+        hasEnglishStopwords
+      ) {
+        warnings.push({
+          severity: 'warning',
+          path: '$.audio.voiceMode',
+          code: 'VOICE_LANGUAGE_MISMATCH',
+          message: `English narration/dialogue detected while a Hindi TTS voice ("${effectiveVoiceMode}") is selected — switch to an English voice or Hindi script before exporting.`,
+        });
+      }
+    }
+  }
+
+  const fixedJsonText = JSON.stringify(root, null, 2);
+  stats.estimatedJsonKB = Number((fixedJsonText.length / 1024).toFixed(1));
+  stats.totalDurationSec = Number(stats.totalDurationSec.toFixed(1));
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    autoFixes,
+    stats,
+    ...(staleTemplateMismatch ? { staleTemplateMismatch } : {}),
+    fixedObject: root,
+    fixedJsonText,
+  };
+}
+
+export interface FrameBudgetOptimizationResult {
+  changed: boolean;
+  fixedJsonText: string;
+  clearedShadowBlurs: number;
+  prunedZeroOpacityShapes: number;
+  summary: string;
+}
+
+/**
+ * One-click non-destructive optimizer for high frame-shape / shadowBlur warnings:
+ * - Prunes invisible (`opacity <= 0`) shapes across backgroundShapes / layers / entity shapes.
+ * - Caps active `shadowBlur` shapes per shot/library container to a mobile-fast budget (<= 20)
+ *   without removing characters, props, narrations, or durations.
+ */
+export function optimizeBlueprintFrameBudget(rawJsonText: string): FrameBudgetOptimizationResult {
+  const parsedRes = tryParseJsonLenient(rawJsonText);
+  if (!parsedRes.parsed) {
+    return {
+      changed: false,
+      fixedJsonText: rawJsonText,
+      clearedShadowBlurs: 0,
+      prunedZeroOpacityShapes: 0,
+      summary: 'Cannot optimize frame budget: invalid JSON syntax.',
+    };
+  }
+
+  const root = parsedRes.parsed;
+  const maxShadowBlurAllowed = Math.max(12, BLUEPRINT_CONTRACT_BOUNDS.softWarnShadowBlurShapes - 5);
+  let clearedShadowBlurs = 0;
+  let prunedZeroOpacityShapes = 0;
+
+  const optimizeShapeArray = (arr: unknown[], shadowCounter: { used: number }): unknown[] => {
+    const out: unknown[] = [];
+    for (const item of arr) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        out.push(item);
+        continue;
+      }
+      const shape = item as Record<string, unknown>;
+      if (typeof shape.opacity === 'number' && Number.isFinite(shape.opacity) && shape.opacity <= 0) {
+        prunedZeroOpacityShapes += 1;
+        continue;
+      }
+      if (typeof shape.shadowBlur === 'number' && Number.isFinite(shape.shadowBlur) && shape.shadowBlur > 0) {
+        if (shadowCounter.used < maxShadowBlurAllowed) {
+          shadowCounter.used += 1;
+        } else {
+          delete shape.shadowBlur;
+          delete shape.shadowColor;
+          clearedShadowBlurs += 1;
+        }
+      }
+      out.push(shape);
+    }
+    return out;
+  };
+
+  const assetLib =
+    root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+      ? (root.assetLibrary as Record<string, unknown>)
+      : undefined;
+  if (assetLib) {
+    const bgs = assetLib.backgrounds as Record<string, unknown> | undefined;
+    if (bgs && typeof bgs === 'object' && !Array.isArray(bgs)) {
+      for (const bgVal of Object.values(bgs)) {
+        if (bgVal && typeof bgVal === 'object' && Array.isArray((bgVal as Record<string, unknown>).backgroundShapes)) {
+          const rec = bgVal as Record<string, unknown>;
+          rec.backgroundShapes = optimizeShapeArray(rec.backgroundShapes as unknown[], { used: 0 });
+        }
+      }
+    }
+    for (const bucketKey of ['characters', 'props'] as const) {
+      const bucket = assetLib[bucketKey] as Record<string, unknown> | undefined;
+      if (bucket && typeof bucket === 'object' && !Array.isArray(bucket)) {
+        for (const entVal of Object.values(bucket)) {
+          if (!entVal || typeof entVal !== 'object' || Array.isArray(entVal)) continue;
+          const rec = entVal as Record<string, unknown>;
+          const entCounter = { used: 0 };
+          if (Array.isArray(rec.customShapes)) {
+            rec.customShapes = optimizeShapeArray(rec.customShapes as unknown[], entCounter);
+          }
+          if (rec.views && typeof rec.views === 'object' && !Array.isArray(rec.views)) {
+            const viewsObj = rec.views as Record<string, unknown>;
+            for (const vk of Object.keys(viewsObj)) {
+              if (Array.isArray(viewsObj[vk])) {
+                viewsObj[vk] = optimizeShapeArray(viewsObj[vk] as unknown[], { used: 0 });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const shotsKey = Array.isArray(root.shots) ? 'shots' : Array.isArray(root.scenes) ? 'scenes' : null;
+  if (shotsKey) {
+    const shots = root[shotsKey] as unknown[];
+    for (const rawShot of shots) {
+      if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) continue;
+      const shot = rawShot as Record<string, unknown>;
+      const bp =
+        shot.blueprint && typeof shot.blueprint === 'object' && !Array.isArray(shot.blueprint)
+          ? (shot.blueprint as Record<string, unknown>)
+          : shot.customAnim &&
+              typeof shot.customAnim === 'object' &&
+              (shot.customAnim as Record<string, unknown>).blueprintShot &&
+              typeof (shot.customAnim as Record<string, unknown>).blueprintShot === 'object'
+            ? ((shot.customAnim as Record<string, unknown>).blueprintShot as Record<string, unknown>)
+            : shot;
+
+      const shotShadowCounter = { used: 0 };
+      if (Array.isArray(bp.backgroundShapes)) {
+        bp.backgroundShapes = optimizeShapeArray(bp.backgroundShapes as unknown[], shotShadowCounter);
+      }
+      if (Array.isArray(bp.layers)) {
+        for (const rawL of bp.layers as unknown[]) {
+          if (rawL && typeof rawL === 'object' && Array.isArray((rawL as Record<string, unknown>).shapes)) {
+            const lRec = rawL as Record<string, unknown>;
+            lRec.shapes = optimizeShapeArray(lRec.shapes as unknown[], shotShadowCounter);
+          }
+        }
+      }
+      for (const entListKey of ['characters', 'props'] as const) {
+        if (Array.isArray(bp[entListKey])) {
+          for (const rawEnt of bp[entListKey] as unknown[]) {
+            if (!rawEnt || typeof rawEnt !== 'object' || Array.isArray(rawEnt)) continue;
+            const eRec = rawEnt as Record<string, unknown>;
+            if (Array.isArray(eRec.customShapes)) {
+              eRec.customShapes = optimizeShapeArray(eRec.customShapes as unknown[], shotShadowCounter);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const changed = clearedShadowBlurs > 0 || prunedZeroOpacityShapes > 0;
+  const parts: string[] = [];
+  if (clearedShadowBlurs > 0) parts.push(`trimmed ${clearedShadowBlurs} excess shadowBlur(s)`);
+  if (prunedZeroOpacityShapes > 0) parts.push(`removed ${prunedZeroOpacityShapes} hidden zero-opacity shape(s)`);
+  return {
+    changed,
+    fixedJsonText: changed ? JSON.stringify(root, null, 2) : rawJsonText,
+    clearedShadowBlurs,
+    prunedZeroOpacityShapes,
+    summary: changed
+      ? `Optimized render budget: ${parts.join(' and ')}.`
+      : 'Frame budget already has no trimmable shadowBlur or zero-opacity shapes.',
+  };
+}
+
+/**
+ * Generates an ultra-compact (~1.8 KB) authoritative prompt summary directly from
+ * `createCompactAiBuilderContract()` and `BLUEPRINT_CONTRACT_BOUNDS` so OmniFlow's
+ * internal AI Builder, Batch Queue, Asset Forge, and Surgical Editor stay 100% aligned
+ * with zero contradictory ranges or bloated 39 KB legacy prompt text.
+ */
+export function buildCompactContractPromptBlock(): string {
+  const c = createCompactAiBuilderContract();
+  return [
+    `UNIFIED _aiBuilderContract (${c.version} · ${c.schemaVersion}):`,
+    `- COORDS: backgroundShapes=${c.coords.backgroundShapes} | entityCustomShapes=${c.coords.entityCustomShapes} | stagePos=${c.coords.stagePosition}`,
+    `- SHAPES (exact fields): rect=${c.shapes.rect} | rounded_rect=${c.shapes.rounded_rect} | circle=${c.shapes.circle} | ellipse=${c.shapes.ellipse} | ring=${c.shapes.ring} | star=${c.shapes.star} | polygon=${c.shapes.polygon} | path=${c.shapes.path} | arc=${c.shapes.arc} | line=${c.shapes.line} | text=${c.shapes.text} | badge=${c.shapes.badge} | image=${c.shapes.image} | fillGradient=${c.shapes.fillGradient} | compositing=${c.shapes.compositing}`,
+    `- RANGES: charScale ${c.ranges.charScale[0]}..${c.ranges.charScale[1]}, propScale ${c.ranges.propScale[0]}..${c.ranges.propScale[1]}, voicePitch ${c.ranges.voicePitch[0]}..${c.ranges.voicePitch[1]}, voiceRate ${c.ranges.voiceRate[0]}..${c.ranges.voiceRate[1]}, durationSec ${c.ranges.durationSec[0]}..${c.ranges.durationSec[1]}, cameraZoom ${c.ranges.cameraZoom[0]}..${c.ranges.cameraZoom[1]}, zIndex ${c.ranges.zIndex[0]}..${c.ranges.zIndex[1]}, caps=${c.ranges.maxCharactersPerShot} chars/${c.ranges.maxPropsPerShot} props/${c.ranges.maxEntityShapes} entityShapes/${c.ranges.maxBackgroundShapes} bgShapes/shot, maxInlineMedia=${c.ranges.maxInlineMediaKB}KB`,
+    `- ENUMS: aspectRatios=${c.enums.aspectRatios.join('|')} | sceneTypes=${c.enums.sceneTypes.join('|')} | cameraMoves=${c.enums.cameraMoves.join('|')} | visualPresets=${c.enums.visualPresets.join('|')} | bgmModes=${c.enums.bgmModes.join('|')} | voiceModes=${c.enums.voiceModes.join('|')} | characterPresets=${c.enums.characterPresets.join('|')} | commonProps=${c.enums.propTypes.slice(0, 14).join('|')} | positions=${c.enums.positions.join('|')} | expressions=${c.enums.expressions.join('|')} | facialExpressions=${c.enums.facialExpressions.join('|')} | transitions=${c.enums.transitions.join('|')} | sfx=${c.enums.sfx.join('|')}`,
+    `- SCENE FIELDS: facialExpression=${c.sceneFields.facialExpression} | travel=${c.sceneFields.travelMotion} | cards/diagrams=${c.sceneFields.cardAndDiagramFields} | fx=${c.sceneFields.fxAndTransitions}`,
+    `- EXTREME FEATURES: dialogueTurns[]=${c.extremeFeatures.dialogueTurns} | cameraKeyframes[]=${c.extremeFeatures.cameraKeyframes} | cameraFx=${c.extremeFeatures.cameraAndLightingFx} | multiViewRig=${c.extremeFeatures.multiViewAndRigging} | splitScreen=${c.extremeFeatures.splitScreen} | propSocket=${c.extremeFeatures.socketAttachment} | propTrajectory=${c.extremeFeatures.propTrajectory} | particleEmitters=${c.extremeFeatures.particleEmitters} | waterline=${c.extremeFeatures.waterlineGrounding}`,
+    `- PART ROLES: ${c.shapes.partRoles.join('|')} | SURFACE DEFORM: ${c.shapes.surfaceDeform.join('|')} | SOCKETS: ${c.enums.sockets.join('|')}`,
+    `- CLEAN BEATS & AUDIO: Keep title:"" and badge:"" empty on clean visual/story beats unless a beat specifically needs a script-derived headline or badge (NEVER emit generic/filler labels like "बड़ा सवाल"/"भ्रम बनाम सत्य"/"प्रगति के 4 चरण"/"KEY INSIGHT"/"SCENE FOCUS"/"Shot 1"). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + voiceProfile instead of duplicating top-level shot.speaker. Place custom pill+text pairs in open space for 9:16|16:9|1:1|4:5 (clear of top headers, dialogue bubbles y>=headerBottom+14px, above captions y<=78 & bottom HUD y<88); keep narration concise (~2.4-2.8 wps).`,
+    `- RULES: Define reusable characters once in assetLibrary.characters and keep per-shot characters minimal via assetRef | Prefer offline-safe media (#/assetLibrary/media/... or compact data:image/...) over external URLs | characters:[] valid for faceless videos | ALWAYS regenerate presetName, description, language, format.aspectRatio, visualPreset, style, seo & audio.bgmMode fresh for the user's topic (ZERO copied sample wording/hashtags) | ZERO tone/region restrictions (default unspecified human skin to bright fair/warm-peach #F5C7A5/#FFF0E2/#D49A74) | STRICTLY preserve user-specified silhouettes, outfits, proportions & exact color shades.`,
+  ].join('\n');
+}
+
