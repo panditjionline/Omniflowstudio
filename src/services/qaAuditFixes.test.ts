@@ -2578,3 +2578,183 @@ test('Thin segmented top progress bars stay locked in screen-space HUD outside c
   assert.ok(worldDraw.sx > 1.1, `Expected world circle to zoom (>1.1), got ${worldDraw.sx}`);
 });
 
+test('Lower-stage polygon hills, temple roofs, and diya bowls are not sliced above captions and back_mid uses stageScale instead of bgScale overscan', () => {
+  const noop = () => {};
+  const clipStack: Array<{ x: number; y: number; w: number; h: number } | null> = [null];
+  const scaleStack: number[] = [1];
+  const polyFills: Array<{ fill: string; sx: number; clippedBelow90: boolean }> = [];
+  let pendingRect: { x: number; y: number; w: number; h: number } | null = null;
+  let fillStyle: unknown = '#000000';
+  const ctx = {
+    canvas: { width: 1080, height: 1920 },
+    save: () => {
+      scaleStack.push(scaleStack[scaleStack.length - 1]);
+      clipStack.push(clipStack[clipStack.length - 1]);
+    },
+    restore: () => {
+      if (scaleStack.length > 1) scaleStack.pop();
+      if (clipStack.length > 1) clipStack.pop();
+    },
+    translate: noop,
+    rotate: noop,
+    scale: (sx: number) => {
+      scaleStack[scaleStack.length - 1] *= sx;
+    },
+    transform: noop,
+    setTransform: noop,
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    clip: () => {
+      if (pendingRect) {
+        clipStack[clipStack.length - 1] = pendingRect;
+        pendingRect = null;
+      }
+    },
+    beginPath: () => {
+      pendingRect = null;
+    },
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    ellipse: noop,
+    rect: (x: number, y: number, w: number, h: number) => {
+      pendingRect = { x, y, w, h };
+    },
+    roundRect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+    measureText: (txt: string) => ({ width: Math.max(12, txt.length * 12) }),
+    set fillStyle(v: unknown) {
+      fillStyle = v;
+    },
+    get fillStyle() {
+      return fillStyle;
+    },
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    font: '24px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof fillStyle === 'string') {
+        const activeClip = clipStack[clipStack.length - 1];
+        polyFills.push({
+          fill: fillStyle.toLowerCase(),
+          sx: Number(scaleStack[scaleStack.length - 1].toFixed(3)),
+          clippedBelow90: Boolean(activeClip && activeClip.y + activeClip.h < 1920 * 0.9 && activeClip.h > 40),
+        });
+      }
+    },
+    stroke: noop,
+    fillText: noop,
+    strokeText: noop,
+    drawImage: noop,
+    setLineDash: noop,
+    arcTo: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1080,
+    height: 1920,
+    shot: {
+      narration: 'पहला, सूर्य ग्रह और राहु या केतु के अंशों की दूरी।',
+      durationSec: 4.18,
+      hideCaption: false,
+      hideHud: false,
+      background: 'blank_canvas',
+      cameraKeyframes: [
+        { t: 0, x: 50, y: 50, zoom: 1 },
+        { t: 1, x: 50, y: 49, zoom: 1.1 },
+      ],
+      backgroundShapes: [
+        {
+          kind: 'polygon',
+          points: [[0, 100], [0, 75], [50, 79], [100, 77], [100, 100]],
+          fill: '#7c2d12',
+        },
+        {
+          kind: 'polygon',
+          points: [[0, 100], [0, 84], [50, 83], [100, 84], [100, 100]],
+          fill: '#0a0718',
+        },
+        {
+          kind: 'rounded_rect',
+          x: 87,
+          y: 83,
+          w: 12,
+          h: 5,
+          fill: '#090616',
+        },
+        {
+          kind: 'polygon',
+          points: [[80, 80.6], [87, 71], [94, 80.6]],
+          fill: '#090617',
+        },
+        {
+          kind: 'polygon',
+          points: [[6.2, 93], [11.8, 93], [10.82, 94.19], [7.18, 94.19]],
+          fill: '#b45309',
+        },
+      ],
+      characters: [],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: {
+      intensity: 0.2,
+      beatPulse: 0,
+      energy: 0.2,
+      energyPulse: 0,
+      mouthOpenness: 0,
+      headTiltRad: 0,
+      gestureBoost: 0,
+      cameraZoomPulse: 0,
+    } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 2.0,
+    localSec: 0,
+    sceneProgress: 0,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#f59e0b',
+    metallicAccent: '#fde68a',
+    brandName: 'OmniFlow Studio',
+  });
+
+  // Hills, temple base/roof, and bottom diya bowl must all render unclipped by caption guard
+  const hillBack = polyFills.find((p) => p.fill === '#7c2d12');
+  const hillFront = polyFills.find((p) => p.fill === '#0a0718');
+  const templeBase = polyFills.find((p) => p.fill === '#090616');
+  const templeRoof = polyFills.find((p) => p.fill === '#090617');
+  const diyaBowl = polyFills.find((p) => p.fill === '#b45309');
+  assert.ok(hillBack && hillFront && templeBase && templeRoof && diyaBowl, 'All lower-stage hills, temple parts, and diya bowl must render');
+  for (const [label, item] of [
+    ['back hill', hillBack],
+    ['front hill', hillFront],
+    ['temple base', templeBase],
+    ['temple roof', templeRoof],
+    ['diya bowl', diyaBowl],
+  ] as const) {
+    assert.equal(item.clippedBelow90, false, `Expected ${label} NOT clipped at ~77% caption height`);
+  }
+  assert.equal(
+    templeBase.sx,
+    1,
+    `Expected back_mid temple base scale=1.0 at zoom=1.0 (not bgScale overscan), got ${templeBase.sx}`,
+  );
+  assert.equal(
+    templeRoof.sx,
+    1,
+    `Expected back_mid temple roof scale=1.0 at zoom=1.0 (not bgScale overscan), got ${templeRoof.sx}`,
+  );
+});
+
+

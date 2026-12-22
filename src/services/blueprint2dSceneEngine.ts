@@ -28395,10 +28395,75 @@ function drawBackgroundCustomShapes(
     ) {
       return false;
     }
-    const rawW = typeof sh.w === 'number' && Number.isFinite(sh.w) ? sh.w : 0;
-    const normW = rawW > 1.5 ? rawW / 100 : rawW;
-    if (normW >= 0.8) return false;
-    // Clamp non-full-bleed procedural paths/polylines strictly inside [headerBottom + 14, captionTop - 12]
+    const bbox = (() => {
+      const hasNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+      const sx = hasNum(sh.x) ? sh.x : hasNum(sh.cx) ? sh.cx : 0;
+      const sy = hasNum(sh.y) ? sh.y : hasNum(sh.cy) ? sh.cy : 0;
+      const rawW = hasNum(sh.w) ? sh.w : 0;
+      const rawH = hasNum(sh.h) ? sh.h : 0;
+      const toPct = (v: number) => (Math.abs(v) <= 1.5 && v !== 0 ? v * 100 : v);
+      if (Array.isArray(sh.points) && sh.points.length >= 2) {
+        let minPx = Infinity;
+        let maxPx = -Infinity;
+        let minPy = Infinity;
+        let maxPy = -Infinity;
+        for (const pt of sh.points) {
+          const { x: px, y: py } = getShapePointXY(pt);
+          if (Number.isFinite(px)) {
+            if (px < minPx) minPx = px;
+            if (px > maxPx) maxPx = px;
+          }
+          if (Number.isFinite(py)) {
+            if (py < minPy) minPy = py;
+            if (py > maxPy) maxPy = py;
+          }
+        }
+        if (Number.isFinite(minPx) && Number.isFinite(maxPx) && Number.isFinite(minPy) && Number.isFinite(maxPy)) {
+          return {
+            minX: toPct(minPx),
+            maxX: toPct(maxPx),
+            minY: toPct(minPy),
+            maxY: toPct(maxPy),
+            normW: (toPct(maxPx) - toPct(minPx)) / 100,
+          };
+        }
+      }
+      if (typeof sh.d === 'string' && sh.d.trim()) {
+        const pb = parseSvgPathLocalBounds(sh.d);
+        if (pb && Number.isFinite(pb.w) && pb.w >= 0) {
+          const minX = toPct(sx + pb.minX);
+          const maxX = toPct(sx + pb.maxX);
+          const minY = toPct(sy + pb.minY);
+          const maxY = toPct(sy + pb.maxY);
+          return {
+            minX,
+            maxX,
+            minY,
+            maxY,
+            normW: Math.max(0, (maxX - minX) / 100),
+          };
+        }
+      }
+      const normW = rawW > 0 ? (rawW > 1.5 ? rawW / 100 : rawW) : 0;
+      const pctW = normW * 100;
+      const pctH = rawH > 0 ? (rawH > 1.5 ? rawH : rawH * 100) : 0;
+      return {
+        minX: toPct(sx) - pctW * 0.5,
+        maxX: toPct(sx) + pctW * 0.5,
+        minY: toPct(sy) - pctH * 0.5,
+        maxY: toPct(sy) + pctH * 0.5,
+        normW,
+      };
+    })();
+    if (bbox.normW >= 0.78) return false;
+    const isExplicitDecor = /\b(decor|ribbon|leaf|leaves|vine|flourish|ornament|garland|confetti|zigzag)\b/i.test(
+      `${roleTag} ${sh.id || ''}`,
+    );
+    // Elements wholly below the caption pill (e.g. bottom diya bowls at y >= 88%) never overlap captions
+    if (!isExplicitDecor && bbox.minY >= 88) return false;
+    // Outer left/right margin architecture (e.g. temple roofs at x <= 19% or x >= 79%) sits beside captions, never under them
+    if (!isExplicitDecor && (bbox.maxX <= 19 || bbox.minX >= 79)) return false;
+    // Clamp non-full-bleed central decorative paths/polylines strictly inside [headerBottom + 14, captionTop - 12]
     return true;
   };
   const drawDecorAwareRuns = (
@@ -37639,10 +37704,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         groundScaleY: camFrame.groundScaleY,
       },
     );
+    bgCtx.restore();
     if (shot.backgroundShapes && shot.backgroundShapes.length > 0 && !hasExplicitBgParallax) {
       const hasTopBadge = Boolean(
         shot.badge && shot.badge.trim() && !/^(?:shot|scene)\s*\d+$/i.test(shot.badge.trim()),
       );
+      bgCtx.save();
+      applyCinematicCameraTransform(bgCtx, camFrame, camFrame.stageScale);
       drawBackgroundCustomShapes(
         bgCtx,
         width,
@@ -37677,8 +37745,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         },
         bgVolumetricOpts,
       );
+      bgCtx.restore();
     }
-    bgCtx.restore();
   };
   if (camFrame.dofBlurBgPx > 0.45) {
     renderWithMobileSafeBlur(ctx, width, height, camFrame.dofBlurBgPx, renderBgStage);
