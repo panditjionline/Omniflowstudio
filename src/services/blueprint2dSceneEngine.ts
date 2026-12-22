@@ -721,6 +721,8 @@ export interface Blueprint2dRenderParams {
   volumetricLayers?: number;
   characterOpacity?: number;
   foregroundOpacity?: number;
+  /** Optional independent opacity for screen-space HUD/badge/card overlays (used during cross-dissolve transitions to prevent text ghosting). */
+  hudOverlayOpacity?: number;
   prevShot?: BlueprintShotSpec | null;
   shotSpeaker?: 'male' | 'female';
   brandLogoImage?: HTMLImageElement | null;
@@ -7369,6 +7371,7 @@ function resolveActiveSpeakerIndex(
     }
   }
 
+  // Omitted speakerCharacterId with a single active character always defaults to that character for lip-sync
   if (characters.length === 1) return 0;
 
   const explicitSpeakers = characters
@@ -9036,7 +9039,14 @@ export function resolveCharacterRigSocketWorld(params: {
     (isExplicitThreeQuarterPose || spec.facing === 'left' || spec.facing === 'right');
   const isSpeaking = isActiveSpeaker && !isMeditating && spec.mouthMode !== 'closed';
   const pulse = driverState.energyPulse;
-  const mouth = isSpeaking ? Math.max(driverState.mouthOpenness, pulse * 0.5) : 0;
+  const isProcDriverResting = driverState.viseme === 'rest' || driverState.viseme === 'mbp';
+  const mouth = !isSpeaking
+    ? 0
+    : driverState.viseme !== undefined
+      ? isProcDriverResting && driverState.mouthOpenness <= 0.08
+        ? 0
+        : Math.max(0, Math.min(1, driverState.mouthOpenness))
+      : Math.max(driverState.mouthOpenness, pulse * 0.45);
 
   const breathPhase = Math.sin(globalSec * 2.3 + charIndex * 0.9);
   const breathLiftY = breathPhase * 1.4;
@@ -10089,17 +10099,19 @@ function drawBlueprintCharacter2D(
         Math.sin(globalSec * 15.2 + 0.9) * 0.34 +
         0.16,
     ) * phraseGate;
+  // When live audio/viseme timing is present, drive mouth openness strictly from driverState.mouthOpenness
+  // (closed strictly to 0 on 'rest'/'mbp'/pauses — no robotic sine-wave flap!).
   const mouth = !isSpeaking
     ? 0
-    : isDriverResting && driverState.mouthOpenness <= 0.08
-      ? 0
-      : hasActiveAudioViseme
-        ? Math.min(1, Math.max(driverState.mouthOpenness * 1.18, driverState.mouthOpenness * (0.78 + 0.22 * syllableWave)))
-        : rawAudioMouth > 0.04
-          ? Math.min(1, Math.max(rawAudioMouth * 1.12, syllableWave * (0.58 + pulse * 0.42)))
-          : hasDriverViseme
-            ? 0
-            : Math.min(1, syllableWave * (0.58 + pulse * 0.42));
+    : hasDriverViseme
+      ? isDriverResting && driverState.mouthOpenness <= 0.08
+        ? 0
+        : hasActiveAudioViseme
+          ? Math.min(1, Math.max(0, driverState.mouthOpenness))
+          : 0
+      : rawAudioMouth > 0.04
+        ? Math.min(1, rawAudioMouth)
+        : Math.min(1, syllableWave * (0.58 + pulse * 0.42));
   const activeViseme = isSpeaking ? driverState.viseme : undefined;
 
   // Natural ~3.0s asymmetric phase-offset eye blink (~0.16s duration) so dual characters never blink in robotic unison
@@ -15545,19 +15557,78 @@ function measureCustomArmShapeBox(
     const r = Math.max(1, s.outerRadius ?? s.r ?? 8);
     return { minX: sx - r, maxX: sx + r, minY: sy - r, maxY: sy + r };
   }
+  const rotateBoxBounds = (
+    cx: number,
+    cy: number,
+    hw: number,
+    hh: number,
+    rotDegRaw?: number,
+  ): { minX: number; maxX: number; minY: number; maxY: number } => {
+    const rotDeg = typeof rotDegRaw === 'number' && Number.isFinite(rotDegRaw) ? rotDegRaw : 0;
+    if (Math.abs(rotDeg) <= 0.1) {
+      return { minX: cx - hw, maxX: cx + hw, minY: cy - hh, maxY: cy + hh };
+    }
+    const rad = (rotDeg * Math.PI) / 180;
+    const armRoleNorm = String(s.partRole || '').trim().toLowerCase();
+    const hasExplicitPiv =
+      (typeof s.pivotX === 'number' && Number.isFinite(s.pivotX)) ||
+      (typeof s.pivotY === 'number' && Number.isFinite(s.pivotY));
+    // Match drawClampedCustomShapes top-inner pivot math for omitted-pivot arm shapes so rotated AABB matches visual anchor
+    if (
+      !hasExplicitPiv &&
+      (armRoleNorm === 'left_arm' ||
+        armRoleNorm === 'left_upper_arm' ||
+        armRoleNorm === 'right_arm' ||
+        armRoleNorm === 'right_upper_arm')
+    ) {
+      const pInsetX = Math.min(hw * 2 * 0.2, 5);
+      const pInsetY = Math.min(hh * 2 * 0.14, 5);
+      const px = armRoleNorm.startsWith('left') ? cx + hw - pInsetX : cx - hw + pInsetX;
+      const py = cy - hh + pInsetY;
+      const cosR = Math.cos(rad);
+      const sinR = Math.sin(rad);
+      const corners: Array<[number, number]> = [
+        [cx - hw, cy - hh],
+        [cx + hw, cy - hh],
+        [cx + hw, cy + hh],
+        [cx - hw, cy + hh],
+      ];
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [qx, qy] of corners) {
+        const rx = px + (qx - px) * cosR - (qy - py) * sinR;
+        const ry = py + (qx - px) * sinR + (qy - py) * cosR;
+        if (rx < minX) minX = rx;
+        if (rx > maxX) maxX = rx;
+        if (ry < minY) minY = ry;
+        if (ry > maxY) maxY = ry;
+      }
+      return { minX, maxX, minY, maxY };
+    }
+    const absC = Math.abs(Math.cos(rad));
+    const absS = Math.abs(Math.sin(rad));
+    const rhw = hw * absC + hh * absS;
+    const rhh = hw * absS + hh * absC;
+    return { minX: cx - rhw, maxX: cx + rhw, minY: cy - rhh, maxY: cy + rhh };
+  };
+  const shapeRotDeg =
+    typeof s.rotation === 'number' && Number.isFinite(s.rotation)
+      ? s.rotation
+      : typeof s.rotationDeg === 'number' && Number.isFinite(s.rotationDeg)
+        ? s.rotationDeg
+        : 0;
   if (k === 'ellipse') {
     const rx = Math.max(1, typeof s.rx === 'number' && Number.isFinite(s.rx) ? s.rx : (s.w ?? (s.r ? s.r * 2 : 14)) * 0.5);
     const ry = Math.max(1, typeof s.ry === 'number' && Number.isFinite(s.ry) ? s.ry : (s.h ?? (s.r ? s.r * 2 : 14)) * 0.5);
-    return { minX: sx - rx, maxX: sx + rx, minY: sy - ry, maxY: sy + ry };
+    return rotateBoxBounds(sx, sy, rx, ry, shapeRotDeg);
   }
   if (k === 'rect') {
     const hw = Math.max(0.5, Math.abs(s.w ?? (s.r ? s.r * 2 : 14)) * 0.5);
     const hh = Math.max(0.5, Math.abs(s.h ?? (s.r ? s.r * 2 : 14)) * 0.5);
-    return { minX: sx - hw, maxX: sx + hw, minY: sy - hh, maxY: sy + hh };
+    return rotateBoxBounds(sx, sy, hw, hh, shapeRotDeg);
   }
   const hw = Math.max(1, (s.w ?? (s.r ? s.r * 2 : 14)) * 0.5);
   const hh = Math.max(1, (s.h ?? (s.r ? s.r * 2 : 14)) * 0.5);
-  return { minX: sx - hw, maxX: sx + hw, minY: sy - hh, maxY: sy + hh };
+  return rotateBoxBounds(sx, sy, hw, hh, shapeRotDeg);
 }
 
 /**
@@ -15590,10 +15661,20 @@ function resolveCustomArmShoulderPivot(
     const w = Math.max(1, maxX - minX);
     const h = Math.max(1, maxY - minY);
     const insetX = Math.min(w * 0.2, 5);
-    const insetY = Math.min(h * 0.16, 5);
+    const insetY = Math.min(h * 0.14, 5);
+    // Anchor omitted-pivot fallback cleanly to the top-inner shoulder edge so arms stay attached
+    // to the torso and never swing from their geometric center during waving/arm rotations.
+    const innerEdgeX = side < 0 ? maxX - insetX : minX + insetX;
     const targetShoulderX = side * Math.max(4, torsoHalfW - 5.2);
-    autoX = Math.max(minX + insetX, Math.min(maxX - insetX, targetShoulderX));
-    autoY = Math.max(minY + insetY, Math.min(maxY - insetY, shoulderY));
+    const clampedToTorso = Math.max(minX + insetX, Math.min(maxX - insetX, targetShoulderX));
+    // Prefer inner shoulder edge whenever torso anchor would drift near or past the arm's center
+    autoX = Math.abs(clampedToTorso - innerEdgeX) <= w * 0.32 ? clampedToTorso : innerEdgeX;
+    const topEdgeY = minY + insetY;
+    // Keep Y locked near the top edge unless the arm itself extends far above the anatomical shoulder
+    autoY =
+      shoulderY >= minY && shoulderY <= minY + Math.min(h * 0.32, 10)
+        ? shoulderY
+        : topEdgeY;
   }
   for (const s of list) {
     if (typeof s.pivotX === 'number' || typeof s.pivotY === 'number') {
@@ -17959,7 +18040,23 @@ function drawClampedCustomShapes(
     // shifts a path's s.x/s.y origin to non-zero!). Note: SVG `s.d` coords are shape-local (relative to sx, sy),
     // while `s.points` coords are parent-space (subtract sx, sy).
     if (!hasShapePivot && (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001)) {
-      if ((shapeKind === 'path' || shapeKind === 'bezier') && typeof s.d === 'string' && s.d.trim()) {
+      const normalizedArmRole = String(s.partRole || '').trim().toLowerCase();
+      const isLeftArmRole = normalizedArmRole === 'left_arm' || normalizedArmRole === 'left_upper_arm';
+      const isRightArmRole = normalizedArmRole === 'right_arm' || normalizedArmRole === 'right_upper_arm';
+      if (isLeftArmRole || isRightArmRole) {
+        const armBox = measureCustomArmShapeBox(s);
+        if (armBox) {
+          const aw = Math.max(1, armBox.maxX - armBox.minX);
+          const ah = Math.max(1, armBox.maxY - armBox.minY);
+          const pInsetX = Math.min(aw * 0.2, 5);
+          const pInsetY = Math.min(ah * 0.14, 5);
+          const armPivX = isLeftArmRole ? armBox.maxX - pInsetX : armBox.minX + pInsetX;
+          const armPivY = armBox.minY + pInsetY;
+          hasShapePivot = true;
+          pivLocalX = (armPivX - sx) * scaleX;
+          pivLocalY = (armPivY - sy) * scaleY;
+        }
+      } else if ((shapeKind === 'path' || shapeKind === 'bezier') && typeof s.d === 'string' && s.d.trim()) {
         const firstMoveMatch = /^\s*M\s*([-+]?(?:\d*\.\d+|\d+))[\s,]+([-+]?(?:\d*\.\d+|\d+))/i.exec(s.d);
         const motionKind = typeof s.motion === 'string' ? s.motion : s.motion?.type;
         const startsAtLocalOriginPivot =
@@ -18322,14 +18419,33 @@ function drawClampedCustomShapes(
           });
         }
       }
+      const isNeonEyePath =
+        String(s.partRole || '').trim().toLowerCase() === 'eyes' &&
+        (s.shadowBlur ?? 0) >= 2 &&
+        Boolean(strokeCol && lw > 0);
       if (pathFillStyle) {
         if (!Number.isFinite(ctx.globalAlpha) || ctx.globalAlpha <= 0.01) {
           ctx.globalAlpha = 1;
         }
         ctx.fillStyle = pathFillStyle;
-        if (p2d) ctx.fill(p2d);
-        else ctx.fill();
-        clearShapeShadow();
+        if (isNeonEyePath) {
+          // Keep neon glow exclusively crisp on the stroke pass for dark-filled neon eyes
+          const prevShCol = ctx.shadowColor;
+          const prevShBlur = ctx.shadowBlur;
+          const prevShOffX = ctx.shadowOffsetX;
+          const prevShOffY = ctx.shadowOffsetY;
+          clearShapeShadow();
+          if (p2d) ctx.fill(p2d);
+          else ctx.fill();
+          ctx.shadowColor = prevShCol;
+          ctx.shadowBlur = prevShBlur;
+          ctx.shadowOffsetX = prevShOffX;
+          ctx.shadowOffsetY = prevShOffY;
+        } else {
+          if (p2d) ctx.fill(p2d);
+          else ctx.fill();
+          clearShapeShadow();
+        }
         if (effVolOpts?.enabled && pathVolBounds && Math.max(pathVolBounds.w, pathVolBounds.h) >= 8) {
           drawCrispDirectionalRimEdge(ctx, {
             cx: pathVolBounds.cx,
@@ -18352,6 +18468,7 @@ function drawClampedCustomShapes(
         ctx.lineWidth = Math.max(0.6, lw) / Math.max(0.25, dimScale);
         if (p2d) ctx.stroke(p2d);
         else ctx.stroke();
+        if (isNeonEyePath) clearShapeShadow();
       }
       ctx.restore();
     } else if (shapeKind === 'connector') {
@@ -18635,9 +18752,20 @@ function drawClampedCustomShapes(
       } else {
         ctx.arc(0, 0, radPx, 0, Math.PI * 2);
       }
+      const isNeonEyeCircle =
+        String(s.partRole || '').trim().toLowerCase() === 'eyes' &&
+        (s.shadowBlur ?? 0) >= 2 &&
+        Boolean(strokeCol && lw > 0);
       if (fillStyle) {
-        ctx.fill();
-        clearShapeShadow();
+        if (isNeonEyeCircle) {
+          const pSC = ctx.shadowColor; const pSB = ctx.shadowBlur; const pSX = ctx.shadowOffsetX; const pSY = ctx.shadowOffsetY;
+          clearShapeShadow();
+          ctx.fill();
+          ctx.shadowColor = pSC; ctx.shadowBlur = pSB; ctx.shadowOffsetX = pSX; ctx.shadowOffsetY = pSY;
+        } else {
+          ctx.fill();
+          clearShapeShadow();
+        }
         if (!isSoftAmbientGlowOrb && effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && radPx >= 6) {
           drawCrispDirectionalRimEdge(ctx, {
             cx: 0,
@@ -18651,7 +18779,10 @@ function drawClampedCustomShapes(
           });
         }
       }
-      if (strokeCol) ctx.stroke();
+      if (strokeCol) {
+        ctx.stroke();
+        if (isNeonEyeCircle) clearShapeShadow();
+      }
     } else if (shapeKind === 'ring') {
       const rawRingOuter =
         typeof s.outerRadius === 'number' && Number.isFinite(s.outerRadius) && s.outerRadius > 0
@@ -18664,11 +18795,25 @@ function drawClampedCustomShapes(
       // Start clean inner subpath with explicit moveTo so stroking rings never draws a stray connecting chord!
       ctx.moveTo(innerR, 0);
       ctx.arc(0, 0, innerR, 0, Math.PI * 2, true);
+      const isNeonEyeRing =
+        String(s.partRole || '').trim().toLowerCase() === 'eyes' &&
+        (s.shadowBlur ?? 0) >= 2 &&
+        Boolean(strokeCol && lw > 0);
       if (fillStyle) {
-        ctx.fill('evenodd');
-        clearShapeShadow();
+        if (isNeonEyeRing) {
+          const pSC = ctx.shadowColor; const pSB = ctx.shadowBlur; const pSX = ctx.shadowOffsetX; const pSY = ctx.shadowOffsetY;
+          clearShapeShadow();
+          ctx.fill('evenodd');
+          ctx.shadowColor = pSC; ctx.shadowBlur = pSB; ctx.shadowOffsetX = pSX; ctx.shadowOffsetY = pSY;
+        } else {
+          ctx.fill('evenodd');
+          clearShapeShadow();
+        }
       }
-      if (strokeCol) ctx.stroke();
+      if (strokeCol) {
+        ctx.stroke();
+        if (isNeonEyeRing) clearShapeShadow();
+      }
     } else if (shapeKind === 'ellipse') {
       const rxPx = Math.max(1, (typeof s.rx === 'number' && Number.isFinite(s.rx) ? s.rx : (s.w ?? 14) / 2) * scaleX);
       const ryPx = Math.max(1, (typeof s.ry === 'number' && Number.isFinite(s.ry) ? s.ry : (s.h ?? 10) / 2) * scaleY);
@@ -18754,9 +18899,20 @@ function drawClampedCustomShapes(
         } else {
           ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
         }
+        const isNeonEyeEllipse =
+          String(s.partRole || '').trim().toLowerCase() === 'eyes' &&
+          (s.shadowBlur ?? 0) >= 2 &&
+          Boolean(strokeCol && lw > 0);
         if (fillStyle) {
-          ctx.fill();
-          clearShapeShadow();
+          if (isNeonEyeEllipse) {
+            const pSC = ctx.shadowColor; const pSB = ctx.shadowBlur; const pSX = ctx.shadowOffsetX; const pSY = ctx.shadowOffsetY;
+            clearShapeShadow();
+            ctx.fill();
+            ctx.shadowColor = pSC; ctx.shadowBlur = pSB; ctx.shadowOffsetX = pSX; ctx.shadowOffsetY = pSY;
+          } else {
+            ctx.fill();
+            clearShapeShadow();
+          }
           if (effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && Math.max(rxPx, ryPx) >= 7) {
             drawCrispDirectionalRimEdge(ctx, {
               cx: 0,
@@ -18770,7 +18926,10 @@ function drawClampedCustomShapes(
             });
           }
         }
-        if (strokeCol) ctx.stroke();
+        if (strokeCol) {
+          ctx.stroke();
+          if (isNeonEyeEllipse) clearShapeShadow();
+        }
       }
     } else if (shapeKind === 'image' && s.src) {
       const img = getCachedBlueprintShapeImage(s.src);
@@ -21309,15 +21468,29 @@ function drawArticulatedCustomCharacter2D(
     return isWarmPinkishHex || isLowAlpha;
   };
 
+  // Near-black silhouette heads (e.g. `#000000`, `#0A0A0A`, `#0A0A1A`) should never get forced cartoon auto-faces
+  // when no explicit `eyes`/`mouth` partRoles are authored (explicit neon eyes still render via `buckets.eyes`).
+  const isNearBlackSilhouetteHead = (() => {
+    if (!detectedHead || detectedHead.isTransparentFill || !detectedHead.fill) return false;
+    const clean = cssColorToHex6(detectedHead.fill)?.replace('#', '');
+    if (!clean || clean.length !== 6) return false;
+    const r = parseInt(clean.slice(0, 2), 16) / 255;
+    const g = parseInt(clean.slice(2, 4), 16) / 255;
+    const b = parseInt(clean.slice(4, 6), 16) / 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum < 0.06;
+  })();
+
   let hasManualEyesInsideHead = false;
   let hasManualMouthInsideHead = false;
   if (detectedHead) {
     let eyeZoneTinyCount = 0;
     let mouthZoneTinyCount = 0;
+    const headNestedEyeCap = Math.min(18, Math.max(14, detectedHead.rx * 0.82));
     for (const s of normalized) {
       if (
         s === detectedHead.contourShape ||
-        s.partRole === 'head' ||
+        s === detectedFaceShape ||
         s.partRole === 'eyes' ||
         s.partRole === 'mouth' ||
         s.partRole === 'eyebrows' ||
@@ -21330,17 +21503,76 @@ function drawArticulatedCustomCharacter2D(
       if (isLikelyBlushOrCheekShape(s, detectedHead)) {
         continue;
       }
-      const sx = s.x ?? 0;
-      const sy = s.y ?? 0;
-      const k = s.kind ?? s.type ?? 'circle';
-      if (k === 'line' || k === 'arrow') continue;
-      const maxDim = k === 'circle' ? (s.r ?? 0) * 2 : Math.max(s.w ?? 0, s.h ?? 0, s.r ?? 0);
-      const normDist = Math.hypot((sx - detectedHead.cx) / Math.max(10, detectedHead.rx), (sy - detectedHead.cy) / Math.max(10, detectedHead.ry));
-      if (maxDim > 0 && maxDim <= 14 && normDist <= 0.92) {
+      const k = s.kind ?? s.type ?? (s.d ? 'path' : 'circle');
+      if (k === 'arrow') continue;
+      const isHeadTaggedChild = s.partRole === 'head';
+      if (k === 'line') {
+        if (!isHeadTaggedChild) continue;
+        const lx1 = typeof s.x1 === 'number' ? s.x1 : typeof s.x === 'number' ? s.x : 0;
+        const ly1 = typeof s.y1 === 'number' ? s.y1 : typeof s.y === 'number' ? s.y : 0;
+        const lx2 = typeof s.x2 === 'number' ? s.x2 : lx1;
+        const ly2 = typeof s.y2 === 'number' ? s.y2 : ly1;
+        const lineLen = Math.hypot(lx2 - lx1, ly2 - ly1);
+        const midX = (lx1 + lx2) * 0.5;
+        const midY = (ly1 + ly2) * 0.5;
+        const lineNormDist = Math.hypot(
+          (midX - detectedHead.cx) / Math.max(10, detectedHead.rx),
+          (midY - detectedHead.cy) / Math.max(10, detectedHead.ry),
+        );
+        if (
+          lineLen >= 3 &&
+          lineLen <= 16 &&
+          Math.abs(ly2 - ly1) <= 6 &&
+          lineNormDist <= 0.88 &&
+          midY > detectedHead.cy + detectedHead.ry * 0.14
+        ) {
+          mouthZoneTinyCount++;
+        }
+        continue;
+      }
+      const measured =
+        k === 'path' || k === 'bezier' || String(k) === 'polyline' || k === 'polygon' || (s.x === undefined && s.y === undefined)
+          ? measureShapeBox(s)
+          : null;
+      const sx = measured ? measured.cx : s.x ?? 0;
+      const sy = measured ? measured.cy : s.y ?? 0;
+      const maxDim = measured
+        ? Math.max(measured.rx * 2, measured.ry * 2)
+        : k === 'circle' || k === 'ring'
+          ? (s.outerRadius ?? s.r ?? 0) * 2
+          : Math.max(s.w ?? 0, s.h ?? 0, s.r ?? 0);
+      const normDist = Math.hypot(
+        (sx - detectedHead.cx) / Math.max(10, detectedHead.rx),
+        (sy - detectedHead.cy) / Math.max(10, detectedHead.ry),
+      );
+      const maxAllowedDim = isHeadTaggedChild ? headNestedEyeCap : 14;
+      const maxAllowedNormDist = isHeadTaggedChild ? 0.88 : 0.92;
+      if (maxDim > 0 && maxDim <= maxAllowedDim && normDist <= maxAllowedNormDist) {
         if (sy <= detectedHead.cy + detectedHead.ry * 0.14) {
-          eyeZoneTinyCount++;
+          // Exclude small hair tufts / crown ornaments sitting high above the brow line
+          if (!isHeadTaggedChild || sy >= detectedHead.cy - detectedHead.ry * 0.52) {
+            eyeZoneTinyCount++;
+          }
         } else {
           mouthZoneTinyCount++;
+        }
+      } else if (isHeadTaggedChild && k !== 'circle') {
+        // Wide single-bar visor / glasses strip across the eye band (e.g. w >= 18px) without separate eye dots
+        const boxW = measured ? measured.rx * 2 : Math.abs(s.w ?? 0);
+        const boxH = measured ? measured.ry * 2 : Math.abs(s.h ?? 0);
+        const inEyeBand =
+          sy >= detectedHead.cy - detectedHead.ry * 0.38 &&
+          sy <= detectedHead.cy + detectedHead.ry * 0.16 &&
+          Math.abs(sx - detectedHead.cx) <= detectedHead.rx * 0.35;
+        const isWideVisorOrGlassesBar =
+          inEyeBand &&
+          boxW >= detectedHead.rx * 0.65 &&
+          boxW <= detectedHead.rx * 2.15 &&
+          boxH > 0 &&
+          boxH <= detectedHead.ry * 0.62 &&
+          boxW >= boxH * 1.65;
+        if (isWideVisorOrGlassesBar) {
+          eyeZoneTinyCount += 2;
         }
       }
     }
@@ -21355,6 +21587,7 @@ function drawArticulatedCustomCharacter2D(
     !isBackView &&
     !isCreatureCustomRig &&
     !hasModularImageHead &&
+    !isNearBlackSilhouetteHead &&
     useAutoLimbs &&
     detectedHead !== null &&
     !hasCustomEyeLayer &&
@@ -21364,6 +21597,8 @@ function drawArticulatedCustomCharacter2D(
     !isBackView &&
     !isCreatureCustomRig &&
     !hasModularImageHead &&
+    !isNearBlackSilhouetteHead &&
+    !hasManualEyesInsideHead &&
     detectedHead !== null &&
     !needAutoFullFace &&
     !hasCustomMouthLayer &&
@@ -25880,6 +26115,27 @@ function drawArticulatedCustomCharacter2D(
       const maxEyeCx = eyeClusters.reduce((m, c) => Math.max(m, c.cx), -Infinity);
       const minEyeCx = eyeClusters.reduce((m, c) => Math.min(m, c.cx), Infinity);
       const absCustomYawSin = Math.abs(yawSin ?? 0);
+      const getEyeColorLum = (raw?: string): number | null => {
+        if (typeof raw !== 'string') return null;
+        const v = raw.trim().toLowerCase();
+        if (!v || v === 'none' || v === 'transparent') return null;
+        const hexMatch = /^#([0-9a-f]{3,8})$/i.exec(v);
+        if (hexMatch) {
+          const hx = hexMatch[1];
+          const r = hx.length <= 4 ? parseInt(hx[0] + hx[0], 16) : parseInt(hx.slice(0, 2), 16);
+          const g = hx.length <= 4 ? parseInt(hx[1] + hx[1], 16) : parseInt(hx.slice(2, 4), 16);
+          const b = hx.length <= 4 ? parseInt(hx[2] + hx[2], 16) : parseInt(hx.slice(4, 6), 16);
+          return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        }
+        const rgbMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(v);
+        if (rgbMatch) {
+          const r = Number(rgbMatch[1]);
+          const g = Number(rgbMatch[2]);
+          const b = Number(rgbMatch[3]);
+          return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        }
+        return null;
+      };
       for (const ecl of eyeClusters) {
         // On strict side profile / turn >= 56° without authored `views.side`, hide the rear/far-side eye so the face reads cleanly in profile
         if (hideFarEye && eyeClusters.length >= 2 && ecl.cx < maxEyeCx - 3) {
@@ -25891,11 +26147,68 @@ function drawArticulatedCustomCharacter2D(
           absCustomYawSin > 0.08 &&
           ((yawSin ?? 0) >= 0 ? ecl.cx <= minEyeCx + 3 : ecl.cx >= maxEyeCx - 3);
         const customEyePerspX = isFarCustomEye ? Math.max(0.80, 1 - absCustomYawSin * 0.28) : 1;
+        // Detect dark-filled neon-outlined eye shapes that lack a bright inner iris/catchlight
+        let hasBrightEyeInner = false;
+        let darkNeonBase: { shape: BlueprintCustomShape; glowColor: string; rx: number; ry: number } | null = null;
+        for (const es of ecl.shapes) {
+          const fillLum = getEyeColorLum(typeof es.fill === 'string' ? es.fill : undefined);
+          if (fillLum !== null && fillLum >= 0.45) {
+            hasBrightEyeInner = true;
+            break;
+          }
+          if (fillLum !== null && fillLum < 0.14 && !darkNeonBase) {
+            const strokeStr = typeof es.stroke === 'string' ? es.stroke : undefined;
+            const shColStr = typeof es.shadowColor === 'string' ? es.shadowColor : undefined;
+            const strokeLum = getEyeColorLum(strokeStr);
+            const shLum = getEyeColorLum(shColStr);
+            const hasNeonStroke = strokeLum !== null && strokeLum > 0.45;
+            const hasNeonShadow = shLum !== null && shLum > 0.45 && (es.shadowBlur ?? 0) >= 3;
+            if (hasNeonStroke || hasNeonShadow) {
+              const eBox = measureLocalShapeAABB(es);
+              const rx = eBox ? Math.max(1.8, eBox.w * 0.5) : 3.4;
+              const ry = eBox ? Math.max(1.8, eBox.h * 0.5) : 3.4;
+              darkNeonBase = {
+                shape: es,
+                glowColor: (hasNeonStroke ? strokeStr : shColStr) || '#38BDF8',
+                rx,
+                ry,
+              };
+            }
+          }
+        }
+        const activeNeonEyeGlow = !hasBrightEyeInner && darkNeonBase ? darkNeonBase : null;
         ctx.save();
         ctx.translate(ecl.cx + gazeDx + profileFaceShiftPx, ecl.cy + gazeDy);
         ctx.scale(eyeExprMulX * customEyePerspX, eyeScaleY);
         ctx.translate(-ecl.cx, -ecl.cy);
         drawBucket(ecl.shapes);
+        if (activeNeonEyeGlow) {
+          const irisR = Math.max(1.4, Math.min(activeNeonEyeGlow.rx, activeNeonEyeGlow.ry) * 0.62);
+          ctx.save();
+          const irisGrad = ctx.createRadialGradient(
+            ecl.cx,
+            ecl.cy,
+            irisR * 0.08,
+            ecl.cx,
+            ecl.cy,
+            irisR * 1.15,
+          );
+          irisGrad.addColorStop(0, '#FFFFFF');
+          irisGrad.addColorStop(0.38, activeNeonEyeGlow.glowColor);
+          irisGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = irisGrad;
+          ctx.shadowColor = activeNeonEyeGlow.glowColor;
+          ctx.shadowBlur = Math.max(4, irisR * 2.2);
+          ctx.beginPath();
+          ctx.arc(ecl.cx, ecl.cy, irisR * 1.15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+          ctx.beginPath();
+          ctx.arc(ecl.cx - irisR * 0.28, ecl.cy - irisR * 0.30, Math.max(0.65, irisR * 0.30), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
         ctx.restore();
         // Overlay crisp happy/laughing crescent lid arcs or angry slanted upper lids on customShapes eyes
         if (!isCreatureCustomRig && !hasModularImageHead && effCustomExpr !== 'neutral') {
@@ -25903,7 +26216,7 @@ function drawArticulatedCustomCharacter2D(
           const ey = ecl.cy + gazeDy;
           const eyeSide = ecl.cx < headCenterRefX ? -1 : 1;
           ctx.save();
-          ctx.strokeStyle = outlineHex;
+          ctx.strokeStyle = activeNeonEyeGlow ? activeNeonEyeGlow.glowColor : outlineHex;
           ctx.lineCap = 'round';
           if (effCustomExpr === 'laughing') {
             ctx.lineWidth = 1.8;
@@ -25978,7 +26291,7 @@ function drawArticulatedCustomCharacter2D(
       if (overrideCustomMouth) {
         const mx = mpx + profileFaceShiftPx * 0.92;
         const my = mpy;
-        const lipOpen = isSpeaking ? Math.max(0.25, mouth) : 0;
+        const lipOpen = isSpeaking ? Math.max(0, Math.min(1, mouth)) : 0;
         const mScaleX = hideFarEye ? 0.80 : 1.0;
         ctx.save();
         ctx.translate(mx, my);
@@ -26058,11 +26371,11 @@ function drawArticulatedCustomCharacter2D(
       } else {
         const mMode = spec.mouthMode ?? 'auto_lipsync';
         const baseMouthScaleY =
-          mMode === 'closed' || !isSpeaking
-            ? 0.48
+          mMode === 'closed' || !isSpeaking || mouth <= 0.01
+            ? 0.22
             : mMode === 'open' || mMode === 'laugh' || mMode === 'surprised'
               ? 1.52
-              : 0.58 + mouth * 1.24;
+              : 0.26 + mouth * 1.38;
         const softenedMouthShapes = buckets.mouth.map((ms) => {
           const mk = ms.kind ?? ms.type;
           if (mk === 'rect') {
@@ -26827,10 +27140,17 @@ function drawBackgroundCustomShapes(
     return kind === 'circle' || kind === 'ellipse' || kind === 'ring' || kind === 'star' || kind === 'arc' || kind === 'wedge';
   };
 
+  const isBackgroundStagePropShape = (sh: BlueprintCustomShape): boolean => {
+    if (sh.layer === 'background') return true;
+    const idStr = String((sh as BlueprintCustomShape & { id?: string; name?: string }).id || (sh as BlueprintCustomShape & { name?: string }).name || '');
+    return /(?:^|[_-])(blackboard|whiteboard|chalkboard|board|wall|desk|table|shelf|bookshelf|window|door|poster|chart|frame|screen|monitor|signboard|lectern|podium|stage_prop|bg_prop)(?:$|[_-])/i.test(idStr);
+  };
+
   const isSingleShapeHudOverlay = (sh: BlueprintCustomShape): boolean => {
     if (sh.layer === 'hud_overlay') return true;
-    // Negative zIndex shapes (e.g. -100) must ALWAYS stay behind characters/props unless explicitly tagged layer: 'hud_overlay'.
+    // Negative zIndex shapes (e.g. -100) and explicit background / stage-prop shapes must ALWAYS stay behind characters/props.
     if (typeof sh.zIndex === 'number' && Number.isFinite(sh.zIndex) && sh.zIndex < 0) return false;
+    if (isBackgroundStagePropShape(sh)) return false;
     const kind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
     if (kind === 'connector') return false;
     const idStr = String((sh as BlueprintCustomShape & { id?: string; name?: string }).id || (sh as BlueprintCustomShape & { name?: string }).name || '');
@@ -26871,20 +27191,32 @@ function drawBackgroundCustomShapes(
     return false;
   };
 
-  // Atomic HUD classification: if a text shape is in HUD overlay, its paired pill backdrop moves WITH it!
+  // Atomic HUD classification: if a text shape is in HUD overlay, its paired pill backdrop moves WITH it —
+  // EXCEPT when that backdrop is an explicit background stage prop (e.g., blackboard/whiteboard/wall card),
+  // in which case BOTH the board AND its chalk/label text stay strictly behind characters in `'back_mid'`.
   const hudIndexSet = new Set<number>();
   for (let i = 0; i < drawSpaceShapes.length; i++) {
-    if (isSingleShapeHudOverlay(drawSpaceShapes[i])) {
-      hudIndexSet.add(i);
-      const pairedBackdrop = textToPillBackdrop.get(i);
-      if (pairedBackdrop !== undefined) {
-        hudIndexSet.add(pairedBackdrop);
-        const siblings = pillBackdropToTexts.get(pairedBackdrop);
-        if (siblings) siblings.forEach((si) => hudIndexSet.add(si));
+    const sh = drawSpaceShapes[i];
+    if (!isSingleShapeHudOverlay(sh)) continue;
+    const pairedBackdrop = textToPillBackdrop.get(i);
+    if (pairedBackdrop !== undefined) {
+      const backdropSh = drawSpaceShapes[pairedBackdrop];
+      const backdropLockedBehindChars =
+        sh.layer !== 'hud_overlay' &&
+        (isBackgroundStagePropShape(backdropSh) ||
+          (typeof backdropSh.zIndex === 'number' && Number.isFinite(backdropSh.zIndex) && backdropSh.zIndex < 0));
+      if (backdropLockedBehindChars) {
+        continue;
       }
-      const pairedTexts = pillBackdropToTexts.get(i);
-      if (pairedTexts) pairedTexts.forEach((ti) => hudIndexSet.add(ti));
+      hudIndexSet.add(i);
+      hudIndexSet.add(pairedBackdrop);
+      const siblings = pillBackdropToTexts.get(pairedBackdrop);
+      if (siblings) siblings.forEach((si) => hudIndexSet.add(si));
+      continue;
     }
+    hudIndexSet.add(i);
+    const pairedTexts = pillBackdropToTexts.get(i);
+    if (pairedTexts) pairedTexts.forEach((ti) => hudIndexSet.add(ti));
   }
   // Keep radial UI card icons/bullets (`circle`/`ellipse`/`ring`) in the EXACT same layer (HUD overlay)
   // as their containing recap/UI card (`rounded_rect`/`rect` + `text`) so they NEVER split across camera parallax!
@@ -27001,9 +27333,6 @@ function drawBackgroundCustomShapes(
     // Do NOT auto-promote backgroundShapes to foreground on top of characters purely from parallaxSpeed >= 0.8!
     if (!hasHighFgZ && !isExplicitForegroundLayer) {
       return false;
-    }
-    if (hasHighFgZ || isExplicitForegroundLayer) {
-      return true;
     }
     if (sh.surfaceDeform === 'liquid') return false;
     const bounds = getShapeNormBounds(sh);
@@ -36452,6 +36781,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     volumetricLayers,
     characterOpacity = 1,
     foregroundOpacity = 1,
+    hudOverlayOpacity,
     prevShot = null,
     shotSpeaker,
     brandLogoImage = null,
@@ -36470,6 +36800,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     hasVisibleFooterHandle,
     reservedBottomFooterTopY,
   } = params;
+  const hudAlpha = Math.max(0, Math.min(1, hudOverlayOpacity ?? foregroundOpacity));
   let shot = initialShot;
   const activeRenderMode: BlueprintRenderMode = explicitRenderMode ?? shot.renderMode ?? '2d';
 
@@ -36697,11 +37028,10 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     }
     // Render full-canvas centered & `kind: "badge"` top HUD shapes ONCE across `(width, height)` after
     // split panels and dividers so badges stay dead-center across the split instead of squishing inside a half-panel!
-    if (Array.isArray(shot.backgroundShapes) && shot.backgroundShapes.length > 0 && foregroundOpacity > 0.015) {
+    if (Array.isArray(shot.backgroundShapes) && shot.backgroundShapes.length > 0 && hudAlpha > 0.015) {
       const fullCanvasSplitHudShapes = shot.backgroundShapes.filter((sh) => isSplitFullCanvasHudShape(sh));
       if (fullCanvasSplitHudShapes.length > 0) {
         const splitIsPortrait = height >= width;
-        const splitFgAlpha = Math.max(0, Math.min(1, foregroundOpacity));
         const splitTopHeaderY = computeTopHeaderBottomY({
           width,
           height,
@@ -36726,7 +37056,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           width * 0.5,
           height * 0.5,
           0,
-          splitFgAlpha,
+          hudAlpha,
           undefined,
           'hud_overlay',
           {
@@ -37142,9 +37472,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   // 2. Scene Type structured overlay strictly in UNTRANSFORMED screen space
   //    Obeys split-phase `foregroundOpacity` so outgoing & incoming cards/callouts NEVER ghost during transitions!
   let activeSceneCardBox: { x: number; y: number; w: number; h: number } | null = null;
-  if (fgAlpha > 0.015) {
+  if (hudAlpha > 0.015) {
     ctx.save();
-    ctx.globalAlpha *= fgAlpha;
+    ctx.globalAlpha *= hudAlpha;
     activeSceneCardBox = drawBlueprintSceneTypeOverlay(ctx, {
       width,
       height,
@@ -38936,6 +39266,38 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     )
     .filter((i) => i >= 0);
 
+  // Detect authored multi-row grounded layouts (e.g. 2 rows of 4 characters at y=0.55 and y=0.80)
+  // so `lockFeetToGround: true` preserves row depth instead of collapsing everyone onto one bottom line.
+  const authoredGroundedRowClusters: Array<{ meanY: number; indices: number[] }> = [];
+  {
+    const explicitGroundedPairs: Array<{ idx: number; yPx: number }> = [];
+    for (const gi of groundedCharIndices) {
+      const yPx = resolveJsonCoord(characters[gi]?.y, height);
+      if (yPx !== undefined && Number.isFinite(yPx)) {
+        explicitGroundedPairs.push({ idx: gi, yPx });
+      }
+    }
+    explicitGroundedPairs.sort((a, b) => a.yPx - b.yPx);
+    const rowClusterTolPx = height * 0.06;
+    for (const pair of explicitGroundedPairs) {
+      const last = authoredGroundedRowClusters[authoredGroundedRowClusters.length - 1];
+      if (!last || Math.abs(pair.yPx - last.meanY) > rowClusterTolPx) {
+        authoredGroundedRowClusters.push({ meanY: pair.yPx, indices: [pair.idx] });
+      } else {
+        const n = last.indices.length;
+        last.meanY = (last.meanY * n + pair.yPx) / (n + 1);
+        last.indices.push(pair.idx);
+      }
+    }
+  }
+  const hasAuthoredMultiRowGround =
+    groundedCharIndices.length >= 3 &&
+    authoredGroundedRowClusters.length >= 2 &&
+    authoredGroundedRowClusters.some((row) => row.indices.length >= 2) &&
+    authoredGroundedRowClusters[authoredGroundedRowClusters.length - 1].meanY -
+      authoredGroundedRowClusters[0].meanY >=
+      height * 0.12;
+
   // Generic Mount / Vehicle Promotion:
   // If a `pose: "seated"` or `action: "driving"` rider shares matching horizontal travel (`fromX -> toX`) OR sits
   // directly above a non-ground, non-furniture custom mount prop (even if custom-named without "horse"/"chariot"),
@@ -39768,9 +40130,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     ) {
       // Strictly plant grounded characters (including giant scale > 1.8 characters) cleanly above the
       // bottom caption bar (`y <= 78%`) so lower legs and feet remain fully visible!
+      // Preserve authored multi-row Y tiers (e.g. upper row at y=0.55 and lower row at y=0.80).
+      const preserveAuthoredRowY = hasAuthoredMultiRowGround && jsonCharY !== undefined;
       const minGroundFootY = isFrontBackGroundDepthWalk
         ? safeStageTopY + height * 0.45
-        : Math.max(safeStageTopY + height * 0.2, footY - height * 0.022);
+        : preserveAuthoredRowY
+          ? safeStageTopY + height * 0.18
+          : Math.max(safeStageTopY + height * 0.2, footY - height * 0.022);
       const bottomSafeFootY = clampCharacterBottomSafeFootY({
         rawFootY: Math.max(minGroundFootY, charFootY),
         height,
@@ -39785,7 +40151,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         camHasKeyframes: camFrame.hasCameraKeyframes,
       });
       charFootY = bottomSafeFootY;
-      if (groundedCharIndices.length >= 8 && crowdLayoutMod.rowFootYOffsetPx !== 0) {
+      if (!hasAuthoredMultiRowGround && groundedCharIndices.length >= 8 && crowdLayoutMod.rowFootYOffsetPx !== 0) {
         charFootY = clampCharacterBottomSafeFootY({
           rawFootY: charFootY + crowdLayoutMod.rowFootYOffsetPx,
           height,
@@ -40139,7 +40505,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       !isSeatedOnVehicle &&
       !isExplicitHorizontalTravel
     ) {
-      const edgePad = groundedCharIndices.length >= 8 ? estHalfW * 0.45 : estHalfW * 0.78;
+      const edgePad =
+        groundedCharIndices.length >= 8 && !hasAuthoredMultiRowGround ? estHalfW * 0.45 : estHalfW * 0.78;
       const minCx = Math.max(charSafeLeftX, safeStageLeftX + edgePad);
       const maxCx = Math.max(minCx, Math.min(charSafeRightX, safeStageRightX - edgePad));
       cx = Math.max(minCx, Math.min(maxCx, cx));
@@ -40361,88 +40728,125 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       : Math.min(width * edgeMaxFrac, screenToStageX(width * edgeMaxFrac));
     const useSafeCrowdEdges = crowdMaxEdgeX - crowdMinEdgeX >= width * 0.36;
     const boundLeft = (c: SolvedStageCharacter) =>
-      isLargeCrowd
+      isLargeCrowd && !hasAuthoredMultiRowGround
         ? Math.max(width * 0.06, useSafeCrowdEdges ? crowdMinEdgeX : width * 0.06)
         : Math.max(useSafeCrowdEdges ? crowdMinEdgeX : width * 0.08, safeStageLeftX + c.estHalfW * 0.78);
     const boundRight = (c: SolvedStageCharacter) =>
-      isLargeCrowd
+      isLargeCrowd && !hasAuthoredMultiRowGround
         ? Math.min(width * 0.94, useSafeCrowdEdges ? crowdMaxEdgeX : width * 0.94)
         : Math.min(useSafeCrowdEdges ? crowdMaxEdgeX : width * 0.92, safeStageRightX - c.estHalfW * 0.78);
 
-    // Confine non-traveling walkers (walking in place without explicit fromX->toX) against companions
-    for (const mover of groundedSolved) {
-      if (!mover.isWalkingChar) continue;
-      for (const other of groundedSolved) {
-        if (other === mover) continue;
-        const heroGap = Math.max(mover.heroGapBoostPx, other.heroGapBoostPx);
-        const minSep = (mover.estHalfW + other.estHalfW) * sepWidthFactor + laneGapPx + heroGap;
-        if (Math.abs(mover.cx - other.cx) < minSep) {
-          const staysLeft = mover.anchorCx <= other.anchorCx;
-          mover.cx = staysLeft
-            ? Math.max(boundLeft(mover), other.cx - minSep)
-            : Math.min(boundRight(mover), other.cx + minSep);
+    // Group grounded characters into horizontal rows when authored multi-row Y tiers exist
+    // so upper and lower rows stay aligned in crisp columns and never flatten or push each other apart.
+    const relaxationRows: SolvedStageCharacter[][] = (() => {
+      if (!hasAuthoredMultiRowGround) return [groundedSolved];
+      const sortedByY = [...groundedSolved].sort((a, b) => a.charFootY - b.charFootY);
+      const rows: Array<{ meanY: number; members: SolvedStageCharacter[] }> = [];
+      for (const ch of sortedByY) {
+        const last = rows[rows.length - 1];
+        if (!last || Math.abs(ch.charFootY - last.meanY) > height * 0.08) {
+          rows.push({ meanY: ch.charFootY, members: [ch] });
+        } else {
+          const n = last.members.length;
+          last.meanY = (last.meanY * n + ch.charFootY) / (n + 1);
+          last.members.push(ch);
         }
       }
-    }
-    // For dense 10–24 crowds, pre-distribute stationary crowd anchors cleanly across 0.06..0.94 so figures stay distinct
-    // while leaving any explicitly traveling hero (`hasCharTravelX`) completely free to traverse `fromX -> toX`!
-    if (isLargeCrowd) {
-      const slotMinX = Math.max(width * 0.06, useSafeCrowdEdges ? crowdMinEdgeX : width * 0.06);
-      const slotMaxX = Math.min(width * 0.94, useSafeCrowdEdges ? crowdMaxEdgeX : width * 0.94);
-      const distributedXs = distributeDenseCrowdHorizontalSlots({
-        anchors: groundedSolved.map((g) => ({ cx: g.cx, isHero: g.isCrowdHero })),
-        minX: slotMinX,
-        maxX: slotMaxX,
-      });
-      groundedSolved.forEach((g, gIdx) => {
-        if (Number.isFinite(distributedXs[gIdx])) {
-          g.cx = distributedXs[gIdx];
-        }
-      });
-    }
+      return rows.map((r) => r.members);
+    })();
 
-    // Pairwise relaxation across sorted stationary grounded characters (3 passes), strictly clamped inside safe edges
-    const orderedGrounded = [...groundedSolved].sort((a, b) => a.cx - b.cx);
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < orderedGrounded.length - 1; i++) {
-        const leftC = orderedGrounded[i];
-        const rightC = orderedGrounded[i + 1];
-        const heroGap = isLargeCrowd && groundedSolved.length < 10 ? Math.max(leftC.heroGapBoostPx, rightC.heroGapBoostPx) : 0;
-        let minSep = (leftC.estHalfW + rightC.estHalfW) * sepWidthFactor + laneGapPx + heroGap;
-        // Preserve evenly authored explicit `x` spacing for 3rd/4th cast characters while maintaining torso clearance
-        if (!isLargeCrowd && leftC.charSpec.x !== undefined && rightC.charSpec.x !== undefined) {
-          minSep = Math.min(minSep, (leftC.estHalfW + rightC.estHalfW) * 0.80 + laneGapPx * 0.35);
+    for (const rowMembers of relaxationRows) {
+      if (rowMembers.length < 2) {
+        for (const c of rowMembers) {
+          const bL = boundLeft(c);
+          const bR = Math.max(bL, boundRight(c));
+          c.cx = Math.max(bL, Math.min(bR, c.cx));
         }
-        const curSep = rightC.cx - leftC.cx;
-        if (curSep < minSep) {
-          const shift = (minSep - curSep) * 0.52;
-          const leftWeight = isLargeCrowd
-            ? 0.5
-            : leftC.isCrowdHero && !rightC.isCrowdHero
-              ? 0.25
-              : rightC.isCrowdHero && !leftC.isCrowdHero
-                ? 0.75
-                : 0.5;
-          const rightWeight = 1 - leftWeight;
-          leftC.cx = Math.max(boundLeft(leftC), leftC.cx - shift * 2 * leftWeight);
-          rightC.cx = Math.min(boundRight(rightC), rightC.cx + shift * 2 * rightWeight);
-          const afterSep = rightC.cx - leftC.cx;
-          if (afterSep < minSep) {
-            const rem = minSep - afterSep;
-            if (rightC.cx + rem <= boundRight(rightC)) {
-              rightC.cx += rem;
-            } else if (leftC.cx - rem >= boundLeft(leftC)) {
-              leftC.cx -= rem;
+        continue;
+      }
+
+      // Confine non-traveling walkers (walking in place without explicit fromX->toX) against row companions
+      for (const mover of rowMembers) {
+        if (!mover.isWalkingChar) continue;
+        for (const other of rowMembers) {
+          if (other === mover) continue;
+          const heroGap = Math.max(mover.heroGapBoostPx, other.heroGapBoostPx);
+          const minSep = (mover.estHalfW + other.estHalfW) * sepWidthFactor + laneGapPx + heroGap;
+          if (Math.abs(mover.cx - other.cx) < minSep) {
+            const staysLeft = mover.anchorCx <= other.anchorCx;
+            mover.cx = staysLeft
+              ? Math.max(boundLeft(mover), other.cx - minSep)
+              : Math.min(boundRight(mover), other.cx + minSep);
+          }
+        }
+      }
+
+      // For dense 8–24 single-row crowds (or dense individual rows / rows missing explicit x), distribute across 0.06..0.94
+      const allRowCharsHaveExplicitX = rowMembers.every((m) => m.charSpec.x !== undefined);
+      const shouldDistributeRow =
+        isLargeCrowd && (!hasAuthoredMultiRowGround || rowMembers.length >= 8 || !allRowCharsHaveExplicitX);
+      if (shouldDistributeRow) {
+        const slotMinX = Math.max(width * 0.06, useSafeCrowdEdges ? crowdMinEdgeX : width * 0.06);
+        const slotMaxX = Math.min(width * 0.94, useSafeCrowdEdges ? crowdMaxEdgeX : width * 0.94);
+        const distributedXs = distributeDenseCrowdHorizontalSlots({
+          anchors: rowMembers.map((g) => ({ cx: g.cx, isHero: g.isCrowdHero })),
+          minX: slotMinX,
+          maxX: slotMaxX,
+        });
+        rowMembers.forEach((g, gIdx) => {
+          if (Number.isFinite(distributedXs[gIdx])) {
+            g.cx = distributedXs[gIdx];
+          }
+        });
+      }
+
+      // Pairwise relaxation across sorted stationary grounded characters (3 passes), strictly clamped inside safe edges
+      const orderedRow = [...rowMembers].sort((a, b) => a.cx - b.cx);
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 0; i < orderedRow.length - 1; i++) {
+          const leftC = orderedRow[i];
+          const rightC = orderedRow[i + 1];
+          const heroGap =
+            isLargeCrowd && !hasAuthoredMultiRowGround && rowMembers.length < 10
+              ? Math.max(leftC.heroGapBoostPx, rightC.heroGapBoostPx)
+              : 0;
+          let minSep = (leftC.estHalfW + rightC.estHalfW) * sepWidthFactor + laneGapPx + heroGap;
+          // Preserve evenly authored explicit `x` spacing for smaller cast rows while maintaining torso clearance
+          if ((!isLargeCrowd || hasAuthoredMultiRowGround) && leftC.charSpec.x !== undefined && rightC.charSpec.x !== undefined) {
+            minSep = Math.min(minSep, (leftC.estHalfW + rightC.estHalfW) * 0.80 + laneGapPx * 0.35);
+          }
+          const curSep = rightC.cx - leftC.cx;
+          if (curSep < minSep) {
+            const shift = (minSep - curSep) * 0.52;
+            const leftWeight =
+              isLargeCrowd && !hasAuthoredMultiRowGround
+                ? 0.5
+                : leftC.isCrowdHero && !rightC.isCrowdHero
+                  ? 0.25
+                  : rightC.isCrowdHero && !leftC.isCrowdHero
+                    ? 0.75
+                    : 0.5;
+            const rightWeight = 1 - leftWeight;
+            leftC.cx = Math.max(boundLeft(leftC), leftC.cx - shift * 2 * leftWeight);
+            rightC.cx = Math.min(boundRight(rightC), rightC.cx + shift * 2 * rightWeight);
+            const afterSep = rightC.cx - leftC.cx;
+            if (afterSep < minSep) {
+              const rem = minSep - afterSep;
+              if (rightC.cx + rem <= boundRight(rightC)) {
+                rightC.cx += rem;
+              } else if (leftC.cx - rem >= boundLeft(leftC)) {
+                leftC.cx -= rem;
+              }
             }
           }
         }
       }
-    }
-    // Final safety pass ensuring no leftmost/rightmost stationary character drifts outside safe viewport bounds
-    for (const c of orderedGrounded) {
-      const bL = boundLeft(c);
-      const bR = Math.max(bL, boundRight(c));
-      c.cx = Math.max(bL, Math.min(bR, c.cx));
+      // Final safety pass ensuring no leftmost/rightmost stationary character drifts outside safe viewport bounds
+      for (const c of orderedRow) {
+        const bL = boundLeft(c);
+        const bR = Math.max(bL, boundRight(c));
+        c.cx = Math.max(bL, Math.min(bR, c.cx));
+      }
     }
   }
 
@@ -43439,7 +43843,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       width * 0.5,
       height * 0.5,
       0,
-      fgAlpha,
+      hudAlpha,
       undefined,
       'hud_overlay',
       {

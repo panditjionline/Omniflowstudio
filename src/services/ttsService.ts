@@ -3855,7 +3855,7 @@ export async function synthesizeDirectMaleFallbackWithPitchAndWarmthEq(params: {
     throw new Error('Direct male fallback returned empty or silent audio.');
   }
   const directProviderHdr = resp.headers?.get('X-TTS-Provider') || '';
-  if (directProviderHdr !== 'edge-neural-hindi') {
+  if (directProviderHdr !== 'microsoft-edge-neural' && directProviderHdr !== 'edge-neural-hindi') {
     warnMaleFallbackOnce(
       `[OmniFlow TTS] Male→Female fallback: using natural Hindi TTS fallback (${directProviderHdr || 'Google hi-IN'}) for male dialogue.`,
     );

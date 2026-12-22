@@ -5634,6 +5634,7 @@ function drawSingleSceneLayer(opts: {
   rich2dSceneEngineEnabled?: boolean;
   characterOpacity?: number;
   foregroundOpacity?: number;
+  hudOverlayOpacity?: number;
   captionOpacity?: number;
   skipCaptions?: boolean;
   prevBlueprintShot?: import('./mp4DirectorService').BlueprintShotSpec | null;
@@ -5674,6 +5675,7 @@ function drawSingleSceneLayer(opts: {
     rich2dSceneEngineEnabled = true,
     characterOpacity = 1,
     foregroundOpacity = 1,
+    hudOverlayOpacity,
     captionOpacity = 1,
     skipCaptions = false,
     prevBlueprintShot = null,
@@ -6070,6 +6072,7 @@ function drawSingleSceneLayer(opts: {
           : undefined),
       characterOpacity,
       foregroundOpacity,
+      hudOverlayOpacity,
       prevShot: prevBlueprintShot,
       shotSpeaker: blueprintShot.speaker || scene.scene.speaker,
       brandLogoImage,
@@ -7235,6 +7238,14 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
   if (prevScene && localSec < effectiveTransitionSec && !isHardCut) {
     const t = clamp01(localSec / effectiveTransitionSec);
     const easedMotion = easeInOutCubic(t);
+    const isCrossDissolveFamily =
+      explicitBpTransition === 'zoom_through' ||
+      explicitBpTransition === 'smooth_fade' ||
+      explicitBpTransition === 'blur_dissolve';
+    // Prevent double-text ghosting during cross-dissolve / zoom_through:
+    // fade outgoing HUD text/badges/cards cleanly to 0 by t = 0.28, then bring incoming HUD in cleanly from t = 0.28 -> 0.60.
+    const prevHudAlpha = isCrossDissolveFamily ? Math.max(0, 1 - t / 0.28) : 1;
+    const nextHudAlpha = isCrossDissolveFamily ? clamp01((t - 0.28) / 0.32) : 1;
     const drawPrev = (targetCtx: CanvasRenderingContext2D = ctx) =>
       drawSingleSceneLayer({
         ctx: targetCtx,
@@ -7259,6 +7270,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
           '',
         characterOpacity: 1,
         foregroundOpacity: 1,
+        hudOverlayOpacity: prevHudAlpha,
         skipCaptions: true,
         prevBlueprintShot: prevPrevBlueprintShot,
       });
@@ -7280,6 +7292,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         ...customProps,
         characterOpacity: 1,
         foregroundOpacity: 1,
+        hudOverlayOpacity: nextHudAlpha,
         skipCaptions: true,
         prevBlueprintShot,
       });
@@ -7681,13 +7694,19 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         !(willRenderTopBrandPill && effectiveTopBrandName && textsOverlapOrMatch(shot1CoverTitle, effectiveTopBrandName))
       ? shot1CoverTitle
       : '';
+  const activeTransDurationSec =
+    prevScene && !isHardCut && (explicitBpTransition === 'zoom_through' || explicitBpTransition === 'smooth_fade' || explicitBpTransition === 'blur_dissolve')
+      ? effectiveTransitionSec
+      : 0;
   const titleEnterT = isShot1WithBlueprintTitle
     ? 1
     : isHookBannerActive
       ? clampedTime < 0.06
         ? 1
         : clamp01(clampedTime / 0.28)
-      : clamp01(localSec / 0.26);
+      : activeTransDurationSec > 0
+        ? clamp01((localSec / activeTransDurationSec - 0.28) / 0.32)
+        : clamp01(localSec / 0.26);
   const titleExitAlpha = useConsistentBpTitle
     ? 1
     : isHookBannerActive
