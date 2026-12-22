@@ -7,6 +7,7 @@ import { compileTimedStoryboard } from './browserNativeMp4Engine';
 import { drawBlueprint2dScene } from './blueprint2dSceneEngine';
 import { DEFAULT_BRAND_PROFILE } from '../data/creatorPresets';
 import { trackEvent } from './analytics';
+import { readFileSync } from 'node:fs';
 
 test('resolveBlueprintAssetLibraryShots keeps shot-level backgroundShapes (including tail polygon) over overflow asset shapes', () => {
   const libShapes = Array.from({ length: 5 }, (_, i) => ({
@@ -2043,6 +2044,282 @@ test('GA4 trackEvent is offline-safe and forwards events when window.gtag exists
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('Front-facing custom rig without views.side stays upright during horizontal travel, while facing:"right" still leans forward', () => {
+  const measureTorsoAngleDeg = (facing: 'front' | 'right') => {
+    const noop = () => {};
+    const makeGrad = () => ({ addColorStop: noop });
+    let curMat: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+    const stack: Array<[number, number, number, number, number, number]> = [];
+    const mul = (m: [number, number, number, number, number, number]) => {
+      curMat = [
+        curMat[0] * m[0] + curMat[2] * m[1],
+        curMat[1] * m[0] + curMat[3] * m[1],
+        curMat[0] * m[2] + curMat[2] * m[3],
+        curMat[1] * m[2] + curMat[3] * m[3],
+        curMat[0] * m[4] + curMat[2] * m[5] + curMat[4],
+        curMat[1] * m[4] + curMat[3] * m[5] + curMat[5],
+      ];
+    };
+    let fillStyle: unknown = '#000';
+    let torsoAngleDeg: number | null = null;
+    const ctx: Record<string, unknown> = {
+      canvas: { width: 1080, height: 1920 },
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      get fillStyle() { return fillStyle; },
+      set fillStyle(v: unknown) { fillStyle = v; },
+      strokeStyle: '#000',
+      save: () => { stack.push([...curMat] as [number, number, number, number, number, number]); },
+      restore: () => { const p = stack.pop(); if (p) curMat = p; },
+      translate: (x: number, y: number) => { mul([1, 0, 0, 1, Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0]); },
+      rotate: (rad: number) => {
+        const r = Number.isFinite(rad) ? rad : 0;
+        const c = Math.cos(r);
+        const s = Math.sin(r);
+        mul([c, s, -s, c, 0, 0]);
+      },
+      scale: (sx: number, sy: number) => { mul([Number.isFinite(sx) ? sx : 1, 0, 0, Number.isFinite(sy) ? sy : 1, 0, 0]); },
+      transform: (a: number, b: number, c: number, d: number, e: number, f: number) => {
+        mul([
+          Number.isFinite(a) ? a : 1,
+          Number.isFinite(b) ? b : 0,
+          Number.isFinite(c) ? c : 0,
+          Number.isFinite(d) ? d : 1,
+          Number.isFinite(e) ? e : 0,
+          Number.isFinite(f) ? f : 0,
+        ]);
+      },
+      clearRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: noop,
+      rect: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      roundRect: noop,
+      clip: noop,
+      setLineDash: noop,
+      createLinearGradient: makeGrad,
+      createRadialGradient: makeGrad,
+      measureText: (txt: string) => ({ width: txt.length * 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+      fillRect: noop,
+      strokeRect: noop,
+      fill: () => {
+        if (fillStyle === '#dc2626') {
+          torsoAngleDeg = (Math.atan2(curMat[1], curMat[0]) * 180) / Math.PI;
+        }
+      },
+      stroke: noop,
+      fillText: noop,
+      strokeText: noop,
+      drawImage: noop,
+    };
+
+    drawBlueprint2dScene({
+      ctx: ctx as unknown as CanvasRenderingContext2D,
+      width: 1080,
+      height: 1920,
+      shot: {
+        narration: 'Travel test',
+        durationSec: 4,
+        background: 'blank_canvas',
+        characters: [
+          {
+            characterId: 'rakshak_upright_test',
+            style: 'custom',
+            action: 'idle',
+            facing,
+            fromX: 0.2,
+            toX: 0.55,
+            y: 0.8,
+            customShapes: [
+              { partRole: 'left_leg', kind: 'rounded_rect', x: -8, y: 58, w: 10, h: 24, fill: '#1e3a8a' },
+              { partRole: 'right_leg', kind: 'rounded_rect', x: 8, y: 58, w: 10, h: 24, fill: '#1e3a8a' },
+              { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 12, w: 28, h: 44, fill: '#dc2626' },
+              { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#f1c27d' },
+            ],
+          },
+        ],
+      } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+      driverState: {
+        intensity: 0.3,
+        beatPulse: 0,
+        energy: 0.3,
+        energyPulse: 0,
+        mouthOpenness: 0,
+        headTiltRad: 0,
+        gestureBoost: 0,
+        cameraZoomPulse: 0,
+      } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+      globalSec: 1.0,
+      localSec: 1.0,
+      sceneProgress: 0.5,
+      primaryBg: '#0f172a',
+      secondaryBg: '#1e293b',
+      accentColor: '#38bdf8',
+      metallicAccent: '#fde68a',
+    });
+    assert.ok(torsoAngleDeg !== null, `Expected torso to render for facing=${facing}`);
+    return torsoAngleDeg as number;
+  };
+
+  const frontAngle = measureTorsoAngleDeg('front');
+  const sideAngle = measureTorsoAngleDeg('right');
+  assert.ok(
+    Math.abs(frontAngle) < 2.0,
+    `Expected front-facing custom rig without views.side to stay upright (<2° lean), got ${frontAngle.toFixed(2)}°`,
+  );
+  assert.ok(
+    Math.abs(sideAngle) > 2.5,
+    `Expected facing:"right" custom rig to keep forward travel lean (>2.5°), got ${sideAngle.toFixed(2)}°`,
+  );
+});
+
+test('validateAndAutoFixBlueprint emits smart non-blocking warnings on gaon-ka-rakshak-2.5d JSON with zero errors', () => {
+  const raw = readFileSync('public/assets/aistudio/gaon-ka-rakshak-2.5d_70f9a1d4.json', 'utf8');
+  const report = validateAndAutoFixBlueprint(raw);
+  assert.equal(report.ok, true, `Expected zero blocking errors, got: ${JSON.stringify(report.errors)}`);
+  const codes = new Set(report.warnings.map((w) => w.code));
+  assert.ok(codes.has('FACE_PARTS_IN_DECOR'), `Missing FACE_PARTS_IN_DECOR warning; got ${[...codes].join(',')}`);
+  assert.ok(codes.has('CAMERA_KEYFRAMES_CONFLICT'), `Missing CAMERA_KEYFRAMES_CONFLICT warning; got ${[...codes].join(',')}`);
+  assert.ok(codes.has('DUPLICATE_CAMERA_KEYFRAMES'), `Missing DUPLICATE_CAMERA_KEYFRAMES warning; got ${[...codes].join(',')}`);
+  assert.ok(codes.has('FRONT_ONLY_HORIZONTAL_TRAVEL'), `Missing FRONT_ONLY_HORIZONTAL_TRAVEL warning; got ${[...codes].join(',')}`);
+  assert.ok(codes.has('LETTERBOX_CLIPS_FOREGROUND'), `Missing LETTERBOX_CLIPS_FOREGROUND warning; got ${[...codes].join(',')}`);
+});
+
+test('Unnamed wide mid-stage classroom board and its chalk texts stay strictly behind standing character while top header pill stays in hud_overlay', () => {
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  const drawEvents: string[] = [];
+  let fillStyle: unknown = '#000';
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1080, height: 1920 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '24px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return fillStyle; },
+    set fillStyle(v: unknown) { fillStyle = v; },
+    strokeStyle: '#000',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    transform: noop,
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    roundRect: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 10, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof fillStyle === 'string') drawEvents.push(`fill:${fillStyle.toLowerCase()}`);
+    },
+    stroke: noop,
+    fillText: (txt: string) => { drawEvents.push(`text:${txt}`); },
+    strokeText: noop,
+    drawImage: noop,
+  };
+
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1080,
+    height: 1920,
+    shot: {
+      narration: 'पढ़ाई की वीडियो के लिए लड़की और क्लासरूम।',
+      durationSec: 6,
+      background: 'blank_canvas',
+      backgroundShapes: [
+        // Top header badge pill (stays in hud_overlay above character)
+        { kind: 'rounded_rect', x: 50, y: 18, w: 38, h: 5, borderRadius: 12, fill: '#f472b6', anchor: 'center' },
+        { kind: 'text', x: 50, y: 18, text: 'क्लासरूम', fontSize: 18, fill: '#1e1b4b' },
+        // Unnamed wide mid-stage classroom blackboard (NO id, NO layer:"background")
+        { kind: 'rounded_rect', x: 50, y: 56, w: 86, h: 25, borderRadius: 4, fill: '#14532d', stroke: '#78350f', strokeWidth: 4, anchor: 'center' },
+        { kind: 'text', x: 50, y: 52, text: 'अ आ इ | A B C', fontSize: 22, fill: '#f8fafc' },
+        { kind: 'text', x: 50, y: 61, text: '2 + 3 = 5', fontSize: 20, fill: '#fde68a' },
+      ],
+      characters: [
+        {
+          characterId: 'girl',
+          name: 'Girl',
+          style: 'custom',
+          x: 0.5,
+          y: 0.80,
+          customShapes: [
+            { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 10, w: 30, h: 46, fill: '#7c3aed' },
+            { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#f5c7a5' },
+          ],
+        },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: {
+      intensity: 0.2,
+      beatPulse: 0,
+      energy: 0.2,
+      energyPulse: 0,
+      mouthOpenness: 0,
+      headTiltRad: 0,
+      gestureBoost: 0,
+      cameraZoomPulse: 0,
+    } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.5,
+    primaryBg: '#fef3c7',
+    secondaryBg: '#fde68a',
+    accentColor: '#f59e0b',
+    metallicAccent: '#fde68a',
+  });
+
+  const boardIdx = drawEvents.indexOf('fill:#14532d');
+  const chalk1Idx = drawEvents.indexOf('text:अ आ इ | A B C');
+  const chalk2Idx = drawEvents.indexOf('text:2 + 3 = 5');
+  const girlIdx = drawEvents.indexOf('fill:#7c3aed');
+  const topPillIdx = drawEvents.indexOf('fill:#f472b6');
+
+  assert.ok(boardIdx >= 0 && girlIdx >= 0, 'Both green board and Girl torso must render');
+  assert.ok(boardIdx < girlIdx, `Green board (${boardIdx}) must render strictly BEFORE Girl torso (${girlIdx})`);
+  assert.ok(chalk1Idx >= 0 && chalk1Idx < girlIdx, `Chalk text 1 (${chalk1Idx}) must render behind Girl (${girlIdx})`);
+  assert.ok(chalk2Idx >= 0 && chalk2Idx < girlIdx, `Chalk text 2 (${chalk2Idx}) must render behind Girl (${girlIdx})`);
+  assert.ok(topPillIdx > girlIdx, `Top header pill (${topPillIdx}) should remain in hud_overlay above Girl (${girlIdx})`);
 });
 
 

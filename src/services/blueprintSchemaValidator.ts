@@ -346,7 +346,7 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       'GROUNDING, SEATED RIDERS, 3/4 FACING & FACE Z: Ground chars/props lock to footY via lockFeetToGround:true (floating:true|action:"flying" airborne). Keep left_leg x/cx negative and right_leg x/cx positive. Seated/driving riders (pose:"seated"|action:"driving") and meditating chars (pose:"meditating") should use clean left_leg/right_leg (or granular *_thigh/*_shin/*_foot) partRoles so knee-bend & lotus-tuck rigging activate automatically; seated riders preserve elevated y (0.45..0.88), NEVER include hardcoded ground shadows inside their customShapes, lock seat travel cleanly to moving vehicles/chariots without locking limb/pose/partKeyframes animation, and anchor name pills above head (headTopY-12px). 3/4 facing ("left"|"right") keeps both eyes, mouth & hair visible unless pose:"side_profile" is set. Draw head before blush/decor, eyes/mouth last.',
       'AUDIO, BRAND & VOICE LOCK: Always include top-level narration on every shot even when using dialogueTurns[] (clean spoken text, no JSON keys, ~2.4-2.8 wps). Always update audio.voiceMode to match language (en->en_neerja_india, mr->mr_marathi, gu->gu_gujarati, bn->bn_bengali, hi->hi_*). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + canonical voiceProfile (male_deep|male_youth|male_elder|female_warm|female_bright|child_voice) in assetLibrary.characters instead of duplicating top-level shot.speaker or per-turn voiceProfile (legacy shot.speaker and aliases like female_soft->female_warm are auto-normalized). Set explicit brandName and footerHandle (or "" to hide them cleanly).',
       'PARTICLES, CLEAN BEAT TITLES & SAFE ZONES: Author particleEmitters x,y,width,height in 0..1 viewport fractions with layer:"behind_characters"|"foreground". Keep title:"" and badge:"" empty on clean visual/story/narration beats unless a script-derived headline is needed — NEVER emit generic filler labels. Keep all backgroundShapes y and polygon points >= 0 (no negative-Y off-canvas rays), non-ground props at y<=0.76 (above bottom captions), arrange >2 badges in a spacious 2x2 grid (not a cramped 4-badge row), and keep custom pill+text pairs clear of top headers (bubbles y>=headerBottom+14px), bottom captions (y<=78), and active subjects.',
-      'ORIGINALITY: 100% copyright-free visuals. Preserve shots[], x, y, scale, customShapes, partRole & durationSec on edits.',
+      'EDIT PRESERVATION: Preserve shots[], x, y, scale, customShapes, partRole & durationSec on edits.',
     ],
     workflow: {
       turn1: 'No topic yet? Do NOT echo JSON. Ask: (1) Language, (2) Brand/Handle or keep, (3) Topic, length & aspect (9:16/16:9/1:1/4:5), (4) Custom visuals (default) or saved style.',
@@ -4482,6 +4482,287 @@ export function validateAndAutoFixBlueprint(
           path: '$.audio.voiceMode',
           code: 'VOICE_LANGUAGE_MISMATCH',
           message: `English narration/dialogue detected while a Hindi TTS voice ("${effectiveVoiceMode}") is selected — switch to an English voice or Hindi script before exporting.`,
+        });
+      }
+    }
+  }
+
+  // Smart non-blocking quality audits (helps users spot common AI-generated blueprint pitfalls early)
+  {
+    const assetLibCharsRaw =
+      root.assetLibrary &&
+      typeof root.assetLibrary === 'object' &&
+      !Array.isArray(root.assetLibrary) &&
+      (root.assetLibrary as Record<string, unknown>).characters &&
+      typeof (root.assetLibrary as Record<string, unknown>).characters === 'object' &&
+      !Array.isArray((root.assetLibrary as Record<string, unknown>).characters)
+        ? ((root.assetLibrary as Record<string, unknown>).characters as Record<string, unknown>)
+        : {};
+    const auditShotsArr = Array.isArray(root.shots)
+      ? root.shots
+      : Array.isArray(root.scenes)
+        ? root.scenes
+        : [];
+
+    // 1. Custom character facial partRole check (eyes buried in decor / mouth buried in head)
+    const checkedCharIds = new Set<string>();
+    const inspectCharFaceRoles = (
+      charId: string,
+      charObj: Record<string, unknown>,
+      path: string,
+    ) => {
+      if (checkedCharIds.has(charId)) return;
+      if (String(charObj.style || '').toLowerCase() !== 'custom') return;
+      const shapes = Array.isArray(charObj.customShapes) ? charObj.customShapes : [];
+      if (shapes.length === 0) return;
+      checkedCharIds.add(charId);
+
+      const hasEyesRole = shapes.some(
+        (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).partRole || '') === 'eyes',
+      );
+      const hasMouthRole = shapes.some(
+        (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).partRole || '') === 'mouth',
+      );
+
+      if (!hasEyesRole) {
+        const decorEyeCandidates = shapes.filter((raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+          const s = raw as Record<string, unknown>;
+          if (String(s.partRole || '') !== 'decor') return false;
+          const kind = String(s.kind || '');
+          if (kind !== 'circle' && kind !== 'ellipse') return false;
+          const r =
+            kind === 'circle'
+              ? Number(s.r ?? 0)
+              : Math.max(Number(s.rx ?? 0), Number(s.ry ?? 0));
+          const cx = Number(s.cx ?? s.x ?? NaN);
+          return Number.isFinite(cx) && Math.abs(cx) >= 3 && Math.abs(cx) <= 26 && r > 0 && r <= 12;
+        });
+        let foundMirroredEyePair = false;
+        for (let i = 0; i < decorEyeCandidates.length; i++) {
+          const a = decorEyeCandidates[i] as Record<string, unknown>;
+          const ax = Number(a.cx ?? a.x ?? 0);
+          const ay = Number(a.cy ?? a.y ?? 0);
+          for (let j = i + 1; j < decorEyeCandidates.length; j++) {
+            const b = decorEyeCandidates[j] as Record<string, unknown>;
+            const bx = Number(b.cx ?? b.x ?? 0);
+            const by = Number(b.cy ?? b.y ?? 0);
+            if (ax * bx < 0 && Math.abs(Math.abs(ax) - Math.abs(bx)) <= 3 && Math.abs(ay - by) <= 4) {
+              foundMirroredEyePair = true;
+              break;
+            }
+          }
+          if (foundMirroredEyePair) break;
+        }
+        if (foundMirroredEyePair) {
+          warnings.push({
+            severity: 'warning',
+            path: `${path}.customShapes`,
+            code: 'FACE_PARTS_IN_DECOR',
+            message: `Character "${charId}" appears to place eye shapes under partRole "decor" instead of "eyes" — blinking and eye expressions will not animate until tagged partRole:"eyes".`,
+          });
+        }
+      }
+
+      if (!hasMouthRole) {
+        const hasMouthInHead = shapes.some((raw) => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+          const s = raw as Record<string, unknown>;
+          if (String(s.partRole || '') !== 'head') return false;
+          const kind = String(s.kind || '');
+          if (kind === 'line') {
+            const x1 = Number(s.x1 ?? NaN);
+            const y1 = Number(s.y1 ?? NaN);
+            const x2 = Number(s.x2 ?? NaN);
+            const y2 = Number(s.y2 ?? NaN);
+            if (![x1, y1, x2, y2].every(Number.isFinite)) return false;
+            const spanX = Math.abs(x2 - x1);
+            const spanY = Math.abs(y2 - y1);
+            const midX = (x1 + x2) * 0.5;
+            const midY = (y1 + y2) * 0.5;
+            return Math.abs(midX) <= 6 && spanX >= 5 && spanX <= 26 && spanY <= 6 && midY >= -28 && midY <= 12;
+          }
+          return false;
+        });
+        if (hasMouthInHead) {
+          warnings.push({
+            severity: 'warning',
+            path: `${path}.customShapes`,
+            code: 'FACE_PARTS_IN_DECOR',
+            message: `Character "${charId}" has a mouth-like line inside partRole "head" without a dedicated partRole:"mouth" — lip-sync will not animate that line until it is tagged partRole:"mouth".`,
+          });
+        }
+      }
+    };
+
+    for (const [charKey, charVal] of Object.entries(assetLibCharsRaw)) {
+      if (charVal && typeof charVal === 'object' && !Array.isArray(charVal)) {
+        inspectCharFaceRoles(charKey, charVal as Record<string, unknown>, `$.assetLibrary.characters.${charKey}`);
+      }
+    }
+
+    // Helpers for letterbox detection
+    const isNearBlackFill = (val: unknown): boolean => {
+      if (typeof val !== 'string') return false;
+      const hex = val.trim().toLowerCase();
+      if (hex === '#000' || hex === '#000000' || hex === 'black') return true;
+      const m = hex.match(/^#([0-9a-f]{6})$/);
+      if (!m) return false;
+      const r = parseInt(m[1].slice(0, 2), 16);
+      const g = parseInt(m[1].slice(2, 4), 16);
+      const b = parseInt(m[1].slice(4, 6), 16);
+      return r <= 24 && g <= 24 && b <= 24;
+    };
+
+    const kfSignatureCounts = new Map<string, string[]>();
+
+    for (let si = 0; si < auditShotsArr.length; si++) {
+      const rawS = auditShotsArr[si];
+      if (!rawS || typeof rawS !== 'object' || Array.isArray(rawS)) continue;
+      const shot = rawS as Record<string, unknown>;
+      const shotLabel = String(shot.shotId || `shot_${si + 1}`);
+      const shotPath = `$.shots[${si}]`;
+
+      // 2. Camera keyframe direction conflict + copy-paste detection
+      const kfs = Array.isArray(shot.cameraKeyframes) ? shot.cameraKeyframes : [];
+      if (kfs.length >= 2) {
+        const first = kfs[0] as Record<string, unknown> | undefined;
+        const last = kfs[kfs.length - 1] as Record<string, unknown> | undefined;
+        const firstZoom = Number(first?.zoom);
+        const lastZoom = Number(last?.zoom);
+        const camMove = String(shot.cameraMove || '').trim().toLowerCase();
+        if (Number.isFinite(firstZoom) && Number.isFinite(lastZoom) && camMove) {
+          if (/zoom_out/.test(camMove) && lastZoom > firstZoom + 0.03) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.cameraKeyframes`,
+              code: 'CAMERA_KEYFRAMES_CONFLICT',
+              message: `${shotLabel}: cameraMove "${camMove}" conflicts with cameraKeyframes zooming IN (${firstZoom.toFixed(2)} → ${lastZoom.toFixed(2)}).`,
+            });
+          } else if (/^zoom_in(?:_|$)/.test(camMove) && lastZoom < firstZoom - 0.03) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.cameraKeyframes`,
+              code: 'CAMERA_KEYFRAMES_CONFLICT',
+              message: `${shotLabel}: cameraMove "${camMove}" conflicts with cameraKeyframes zooming OUT (${firstZoom.toFixed(2)} → ${lastZoom.toFixed(2)}).`,
+            });
+          }
+        }
+        try {
+          const sig = JSON.stringify(kfs);
+          const list = kfSignatureCounts.get(sig) || [];
+          list.push(shotLabel);
+          kfSignatureCounts.set(sig, list);
+        } catch {
+          // ignore non-serializable values
+        }
+      }
+
+      // 3. Inline character face checks + front-only horizontal travel warning
+      const shotChars = Array.isArray(shot.characters) ? shot.characters : [];
+      for (let ci = 0; ci < shotChars.length; ci++) {
+        const rawC = shotChars[ci];
+        if (!rawC || typeof rawC !== 'object' || Array.isArray(rawC)) continue;
+        const ch = rawC as Record<string, unknown>;
+        const charId = String(ch.characterId || ch.assetRef || `char_${ci + 1}`);
+        if (!ch.assetRef) {
+          inspectCharFaceRoles(charId, ch, `${shotPath}.characters[${ci}]`);
+        }
+
+        const motionPath =
+          ch.motionPath && typeof ch.motionPath === 'object' && !Array.isArray(ch.motionPath)
+            ? (ch.motionPath as Record<string, unknown>)
+            : null;
+        const fromX = Number(ch.fromX ?? motionPath?.fromX ?? NaN);
+        const toX = Number(ch.toX ?? motionPath?.toX ?? NaN);
+        if (Number.isFinite(fromX) && Number.isFinite(toX) && Math.abs(toX - fromX) >= 0.25) {
+          const facing = String(ch.facing || 'front').toLowerCase();
+          const libEntry = assetLibCharsRaw[String(ch.assetRef || ch.characterId || '')] as
+            | Record<string, unknown>
+            | undefined;
+          const inlineViews =
+            ch.views && typeof ch.views === 'object' ? (ch.views as Record<string, unknown>) : null;
+          const libViews =
+            libEntry?.views && typeof libEntry.views === 'object'
+              ? (libEntry.views as Record<string, unknown>)
+              : null;
+          const hasSideView =
+            (Array.isArray(inlineViews?.side) && inlineViews!.side.length > 0) ||
+            (Array.isArray(libViews?.side) && libViews!.side.length > 0);
+          if ((facing === 'front' || facing === 'back') && !hasSideView) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.characters[${ci}]`,
+              code: 'FRONT_ONLY_HORIZONTAL_TRAVEL',
+              message: `${shotLabel}: "${charId}" travels horizontally (${fromX.toFixed(2)} → ${toX.toFixed(2)}) with facing "${facing}" and no views.side — add views.side or set facing "right"/"left" for natural sideways movement.`,
+            });
+          }
+        }
+      }
+
+      // 4. Letterbox bars overlapping foreground backgroundShapes (e.g., grass clipped under bottom bar)
+      const bgShapes = Array.isArray(shot.backgroundShapes) ? shot.backgroundShapes : [];
+      if (bgShapes.length > 0) {
+        let topBarBottom = -1;
+        let bottomBarTop = 101;
+        const barIndices = new Set<number>();
+        for (let bi = 0; bi < bgShapes.length; bi++) {
+          const rawB = bgShapes[bi];
+          if (!rawB || typeof rawB !== 'object' || Array.isArray(rawB)) continue;
+          const b = rawB as Record<string, unknown>;
+          const kind = String(b.kind || '');
+          if (kind !== 'rect' && kind !== 'rounded_rect') continue;
+          const w = Number(b.w ?? 0);
+          const h = Number(b.h ?? 0);
+          const y = Number(b.y ?? NaN);
+          if (w < 90 || h <= 0 || h > 10 || !Number.isFinite(y) || !isNearBlackFill(b.fill)) continue;
+          const anchor = String(b.anchor || 'center').toLowerCase();
+          const barTop = anchor === 'top_left' ? y : y - h * 0.5;
+          const barBottom = anchor === 'top_left' ? y + h : y + h * 0.5;
+          if (barTop <= 1 && barBottom <= 10) {
+            topBarBottom = Math.max(topBarBottom, barBottom);
+            barIndices.add(bi);
+          } else if (barBottom >= 99 && barTop >= 90) {
+            bottomBarTop = Math.min(bottomBarTop, barTop);
+            barIndices.add(bi);
+          }
+        }
+        if (topBarBottom > 0 || bottomBarTop < 100) {
+          let clippedCount = 0;
+          for (let bi = 0; bi < bgShapes.length; bi++) {
+            if (barIndices.has(bi)) continue;
+            const rawB = bgShapes[bi];
+            if (!rawB || typeof rawB !== 'object' || Array.isArray(rawB)) continue;
+            const b = rawB as Record<string, unknown>;
+            const kind = String(b.kind || '');
+            const bw = Number(b.w ?? 0);
+            const bh = Number(b.h ?? 0);
+            if ((kind === 'rect' || kind === 'rounded_rect') && bw >= 90 && bh >= 50) continue;
+            const sy = Number(b.y ?? b.cy ?? NaN);
+            if (!Number.isFinite(sy)) continue;
+            if ((topBarBottom > 0 && sy <= topBarBottom) || (bottomBarTop < 100 && sy >= bottomBarTop)) {
+              clippedCount++;
+            }
+          }
+          if (clippedCount > 0) {
+            warnings.push({
+              severity: 'warning',
+              path: `${shotPath}.backgroundShapes`,
+              code: 'LETTERBOX_CLIPS_FOREGROUND',
+              message: `${shotLabel}: black top/bottom letterbox bar(s) cover ${clippedCount} foreground shape(s) — remove letterbox bars on 9:16/full-bleed shots or move shapes inside y:${topBarBottom > 0 ? Math.ceil(topBarBottom) : 0}..${bottomBarTop < 100 ? Math.floor(bottomBarTop) : 100}.`,
+            });
+          }
+        }
+      }
+    }
+
+    for (const [, shotLabels] of kfSignatureCounts.entries()) {
+      if (shotLabels.length >= 4) {
+        warnings.push({
+          severity: 'warning',
+          path: '$.shots',
+          code: 'DUPLICATE_CAMERA_KEYFRAMES',
+          message: `${shotLabels.length} shots (${shotLabels.slice(0, 6).join(', ')}${shotLabels.length > 6 ? ', ...' : ''}) share identical copy-pasted cameraKeyframes — vary pan/zoom direction per shot for more cinematic pacing.`,
         });
       }
     }

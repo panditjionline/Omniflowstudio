@@ -4811,6 +4811,7 @@ export function CreatorRenderStudio({
           resolution: activeRes,
           shots: exportStoryboard.scenes?.length ?? 0,
         });
+        let exportVoiceFallbackMsg: string | null = null;
         const result = await exportBrowserNativeMp4({
           storyboard: exportStoryboard,
           brand: activeBrand,
@@ -4833,9 +4834,14 @@ export function CreatorRenderStudio({
           allowOfflineVocalFallback: true,
           onVoiceStatus: (voiceStatus) => {
             if (!isMountedRef.current) return;
-            if (voiceStatus.state === 'failed') {
-              setAudioActionError(voiceStatus.badge);
-            } else if (voiceStatus.state === 'ready' || voiceStatus.state === 'fallback') {
+            if (voiceStatus.state === 'failed' || voiceStatus.state === 'fallback') {
+              exportVoiceFallbackMsg = voiceStatus.badge;
+              setAudioActionError(
+                voiceStatus.state === 'fallback'
+                  ? `⚠️ Free Voice Fallback: ${voiceStatus.badge}`
+                  : voiceStatus.badge,
+              );
+            } else if (voiceStatus.state === 'ready') {
               setAudioActionNotice(voiceStatus.badge);
             }
           },
@@ -4890,16 +4896,24 @@ export function CreatorRenderStudio({
           duration_sec: Math.round(result.durationSec),
         });
         setExportResult(result);
-        if (result.audioDiagnostic) {
-          console.warn('[CreatorRenderStudio] Export audio diagnostic:', result.audioDiagnostic);
-          setAudioActionError(result.audioDiagnostic);
+        const audioWarning = [result.audioDiagnostic, exportVoiceFallbackMsg]
+          .filter((part): part is string => Boolean(part && part.trim()))
+          .filter((part, idx, arr) => arr.indexOf(part) === idx)
+          .join(' — ');
+        if (audioWarning) {
+          console.warn('[CreatorRenderStudio] Export audio warning:', audioWarning);
+          setAudioActionError(
+            result.audioDiagnostic
+              ? audioWarning
+              : `⚠️ Free Voice Fallback: ${audioWarning}`,
+          );
         }
         setExportProgress({
           state: 'done',
           percent: 100,
           frameIndex: Math.round(result.durationSec * result.fps),
           totalFrames: Math.round(result.durationSec * result.fps),
-          message: `Exported ${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB ${result.extension.toUpperCase()} (${result.width}×${result.height} @ ${result.fps}fps) directly in browser!${result.audioDiagnostic ? ` (${result.audioDiagnostic})` : ''}`,
+          message: `Exported ${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB ${result.extension.toUpperCase()} (${result.width}×${result.height} @ ${result.fps}fps) directly in browser!${audioWarning ? ` — ⚠️ ${audioWarning}` : ''}`,
         });
         void saveActiveSessionRenderedMp4(activeSessionId, result.blob);
         void persistCurrentProjectToHistory({

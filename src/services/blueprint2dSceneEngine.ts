@@ -20184,6 +20184,20 @@ function drawArticulatedCustomCharacter2D(
     isNonBiped: isNonBipedCustomActor,
   });
   const isLocomoting = isWalking || combatPose.isRunning;
+  const hasSideViewForLean = Boolean(spec.views?.side && spec.views.side.length > 0);
+  const isFrontOrBackOnlyCustomWalk =
+    !isSideProfile &&
+    !isThreeQuarterFacing &&
+    !hasSideViewForLean &&
+    (spec.facing === 'front' || spec.facing === 'back' || isBackView || !spec.facing);
+  const effectiveCombatTorsoLeanRad =
+    isFrontOrBackOnlyCustomWalk &&
+    (combatPose.isRunning || isWalking) &&
+    !combatPose.isCombatAction &&
+    !combatPose.isThrowing &&
+    !isKnockedDown
+      ? 0
+      : combatPose.torsoLeanRad;
 
   // Detect wide/creature silhouettes upfront so wings, snouts, quadrupeds, serpents & tails keep generous horizontal proportions
   // instead of being squashed into a stubby ±52 round silhouette!
@@ -22374,7 +22388,7 @@ function drawArticulatedCustomCharacter2D(
     ctx.rotate(
       (effectiveRigType === 'quadruped' ? torsoSwayRad * 0.45 + capeQuadTorsoPitchRad : torsoSwayRad) +
         jumpState.torsoLeanRad +
-        combatPose.torsoLeanRad,
+        effectiveCombatTorsoLeanRad,
     );
     ctx.scale(breathScaleX, breathScaleY);
     ctx.translate(0, -hipY - breathLiftY * 0.5);
@@ -22452,7 +22466,7 @@ function drawArticulatedCustomCharacter2D(
           : backHairShapes.map((shape) => ({ shape, shiftX: 0, shiftY: 0 }));
       ctx.save();
       ctx.translate(combatPose.recoilX, hipY + nonPelvisTorsoBobY + groundedPelvisShiftY);
-      ctx.rotate(torsoSwayRad + jumpState.torsoLeanRad + combatPose.torsoLeanRad);
+      ctx.rotate(torsoSwayRad + jumpState.torsoLeanRad + effectiveCombatTorsoLeanRad);
       ctx.scale(breathScaleX, breathScaleY);
       ctx.translate(0, -hipY - breathLiftY * 0.5);
       // Lock backHair to the exact head pivot + nod + tilt so hair never separates from head/crown
@@ -24051,7 +24065,7 @@ function drawArticulatedCustomCharacter2D(
   ctx.rotate(
     (effectiveRigType === 'quadruped' ? torsoSwayRad * 0.45 + quadTorsoPitchRad : torsoSwayRad) +
       jumpState.torsoLeanRad +
-      combatPose.torsoLeanRad,
+      effectiveCombatTorsoLeanRad,
   );
   ctx.scale(breathScaleX, breathScaleY);
   ctx.translate(0, -hipY - breathLiftY * 0.5);
@@ -25398,7 +25412,7 @@ function drawArticulatedCustomCharacter2D(
     ctx.rotate(
       (effectiveRigType === 'quadruped' ? torsoSwayRad * 0.45 + quadTorsoPitchRad : torsoSwayRad) +
         jumpState.torsoLeanRad +
-        combatPose.torsoLeanRad,
+        effectiveCombatTorsoLeanRad,
     );
     ctx.scale(breathScaleX, breathScaleY);
     ctx.translate(0, -hipY - breathLiftY * 0.5);
@@ -27395,10 +27409,35 @@ function drawBackgroundCustomShapes(
     return kind === 'circle' || kind === 'ellipse' || kind === 'ring' || kind === 'star' || kind === 'arc' || kind === 'wedge';
   };
 
+  const hasHudShapeName = (sh: BlueprintCustomShape): boolean => {
+    const idStr = String((sh as BlueprintCustomShape & { id?: string; name?: string }).id || (sh as BlueprintCustomShape & { name?: string }).name || '');
+    return /(?:^|[_-])(hud|compass|health|hp|kill|feed|timer|minimap|radar|score|badge|pill|callout|label|ammo|weapon_slot|zone_ui)(?:$|[_-])/i.test(idStr);
+  };
+
   const isBackgroundStagePropShape = (sh: BlueprintCustomShape): boolean => {
     if (sh.layer === 'background') return true;
     const idStr = String((sh as BlueprintCustomShape & { id?: string; name?: string }).id || (sh as BlueprintCustomShape & { name?: string }).name || '');
     return /(?:^|[_-])(blackboard|whiteboard|chalkboard|board|wall|desk|table|shelf|bookshelf|window|door|poster|chart|frame|screen|monitor|signboard|lectern|podium|stage_prop|bg_prop)(?:$|[_-])/i.test(idStr);
+  };
+
+  const isUnnamedMidStageBoardBackdrop = (sh: BlueprintCustomShape): boolean => {
+    if (sh.layer === 'hud_overlay' || sh.layer === 'foreground') return false;
+    if (typeof sh.zIndex === 'number' && Number.isFinite(sh.zIndex) && sh.zIndex >= 50) return false;
+    if (hasHudShapeName(sh)) return false;
+    const kind = String(sh.kind || sh.type || (sh.d ? 'path' : '')).toLowerCase();
+    if (kind !== 'rect' && kind !== 'rounded_rect') return false;
+    const bounds = getShapeNormBounds(sh);
+    // Wide mid-stage panels/boards (e.g., unnamed classroom blackboard/whiteboard/presentation board)
+    // belong behind standing characters in `back_mid`, unlike top headers (cy <= 0.24),
+    // bottom bars (cy >= 0.86), or compact side UI cards (nw < 0.45).
+    return (
+      bounds.nw >= 0.45 &&
+      bounds.nw <= 0.92 &&
+      bounds.nh >= 0.14 &&
+      bounds.nh <= 0.48 &&
+      bounds.cy >= 0.26 &&
+      bounds.cy <= 0.80
+    );
   };
 
   const isSingleShapeHudOverlay = (sh: BlueprintCustomShape): boolean => {
@@ -27408,8 +27447,7 @@ function drawBackgroundCustomShapes(
     if (isBackgroundStagePropShape(sh)) return false;
     const kind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
     if (kind === 'connector') return false;
-    const idStr = String((sh as BlueprintCustomShape & { id?: string; name?: string }).id || (sh as BlueprintCustomShape & { name?: string }).name || '');
-    const hasHudName = /(?:^|[_-])(hud|compass|health|hp|kill|feed|timer|minimap|radar|score|badge|pill|callout|label|ammo|weapon_slot|zone_ui)(?:$|[_-])/i.test(idStr);
+    const hasHudName = hasHudShapeName(sh);
     if (isCelestialOrBackdropDecorShape(sh)) return false;
     // High positive zIndex non-HUD shapes (e.g. zIndex: 200 foreground silhouettes/props) belong in `'fg_cover'` in front of characters.
     if (
@@ -27447,8 +27485,9 @@ function drawBackgroundCustomShapes(
   };
 
   // Atomic HUD classification: if a text shape is in HUD overlay, its paired pill backdrop moves WITH it —
-  // EXCEPT when that backdrop is an explicit background stage prop (e.g., blackboard/whiteboard/wall card),
-  // in which case BOTH the board AND its chalk/label text stay strictly behind characters in `'back_mid'`.
+  // EXCEPT when that backdrop is a background stage prop (named blackboard/whiteboard/wall card OR an unnamed
+  // wide mid-stage board/panel), in which case BOTH the board AND its chalk/label text stay strictly behind
+  // characters in `'back_mid'`.
   const hudIndexSet = new Set<number>();
   for (let i = 0; i < drawSpaceShapes.length; i++) {
     const sh = drawSpaceShapes[i];
@@ -27458,7 +27497,9 @@ function drawBackgroundCustomShapes(
       const backdropSh = drawSpaceShapes[pairedBackdrop];
       const backdropLockedBehindChars =
         sh.layer !== 'hud_overlay' &&
+        backdropSh.layer !== 'hud_overlay' &&
         (isBackgroundStagePropShape(backdropSh) ||
+          isUnnamedMidStageBoardBackdrop(backdropSh) ||
           (typeof backdropSh.zIndex === 'number' && Number.isFinite(backdropSh.zIndex) && backdropSh.zIndex < 0));
       if (backdropLockedBehindChars) {
         continue;
@@ -27470,6 +27511,26 @@ function drawBackgroundCustomShapes(
       const siblings = pillBackdropToTexts.get(pairedBackdrop);
       if (siblings) siblings.forEach((si) => hudIndexSet.add(si));
       continue;
+    }
+    const shKind = String(sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : '')).toLowerCase();
+    if (shKind === 'text' && sh.layer !== 'hud_overlay' && !hasHudShapeName(sh)) {
+      const tBox = shapePixelBoxes[i];
+      const insideStageBoard = tBox && drawSpaceShapes.some((otherSh, bi) => {
+        if (bi === i || otherSh.layer === 'hud_overlay') return false;
+        if (!isBackgroundStagePropShape(otherSh) && !isUnnamedMidStageBoardBackdrop(otherSh)) return false;
+        const bBox = shapePixelBoxes[bi];
+        if (!bBox) return false;
+        const bNw = bBox.w / Math.max(1, width);
+        const bNh = bBox.h / Math.max(1, height);
+        if (bNw < 0.28 || bNw >= 0.92 || bNh < 0.10 || bNh >= 0.55) return false;
+        return (
+          tBox.cx >= bBox.x - 10 &&
+          tBox.cx <= bBox.x + bBox.w + 10 &&
+          tBox.cy >= bBox.y - 10 &&
+          tBox.cy <= bBox.y + bBox.h + 10
+        );
+      });
+      if (insideStageBoard) continue;
     }
     hudIndexSet.add(i);
     const selfShadow = pillBackdropToShadow.get(i);
@@ -40137,7 +40198,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
                   );
                 }),
             );
-          const facingUnspecified = !charSpec.facing || charSpec.facing === 'front';
+          const isFrontOnlyCustomBiped =
+            charSpec.style === 'custom' &&
+            charSpec.facing === 'front' &&
+            !isQuadTravelChar &&
+            !(charSpec.views?.side && charSpec.views.side.length > 0);
+          const facingUnspecified = !charSpec.facing || (charSpec.facing === 'front' && !isFrontOnlyCustomBiped);
           const hasExplicitCharYaw = typeof charSpec.turnDeg === 'number' || typeof charSpec.turnYaw === 'number';
           if (
             !hasExplicitCharYaw &&
