@@ -4754,6 +4754,194 @@ export function validateAndAutoFixBlueprint(
           }
         }
       }
+
+      // 5. UI pill/card overlapping a character's head or name-pill zone
+      if (bgShapes.length > 0 && Array.isArray(shot.characters) && shot.characters.length > 0) {
+        const fmtObj =
+          root.format && typeof root.format === 'object' && !Array.isArray(root.format)
+            ? (root.format as Record<string, unknown>)
+            : null;
+        const aspect = String(fmtObj?.aspectRatio || '9:16');
+        const isPortraitFmt = aspect === '9:16' || aspect === '4:5';
+        const shotChars = shot.characters.filter(
+          (c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)),
+        );
+        const uiTextPoints: Array<{ x: number; y: number; text: string }> = [];
+        const uiCardBoxes: Array<{ x: number; y: number; w: number; h: number; label: string }> = [];
+        for (const rawB of bgShapes) {
+          if (!rawB || typeof rawB !== 'object' || Array.isArray(rawB)) continue;
+          const b = rawB as Record<string, unknown>;
+          const kind = String(b.kind || b.type || '').toLowerCase();
+          if (kind === 'text' || kind === 'badge') {
+            const tx = Number(b.x ?? b.cx ?? NaN);
+            const ty = Number(b.y ?? b.cy ?? NaN);
+            const txt = String(b.text || '').trim();
+            if (Number.isFinite(tx) && Number.isFinite(ty) && txt && txt !== '↓' && txt !== '→' && txt !== '←') {
+              uiTextPoints.push({ x: tx, y: ty, text: txt });
+            }
+          }
+        }
+        for (const rawB of bgShapes) {
+          if (!rawB || typeof rawB !== 'object' || Array.isArray(rawB)) continue;
+          const b = rawB as Record<string, unknown>;
+          const kind = String(b.kind || b.type || '').toLowerCase();
+          if (kind !== 'rounded_rect' && kind !== 'rect') continue;
+          const layer = String(b.layer || '').toLowerCase();
+          const bw = Number(b.w ?? 0);
+          const bh = Number(b.h ?? 0);
+          const bx = Number(b.x ?? b.cx ?? NaN);
+          const by = Number(b.y ?? b.cy ?? NaN);
+          if (!Number.isFinite(bx) || !Number.isFinite(by)) continue;
+          if (bw < 10 || bw > 78 || bh < 4 || bh > 28) continue;
+          if (by < 14 || by > 72) continue;
+          const anchor = String(b.anchor || 'center').toLowerCase();
+          const left = anchor === 'top_left' ? bx : bx - bw * 0.5;
+          const top = anchor === 'top_left' ? by : by - bh * 0.5;
+          const enclosedText = uiTextPoints.find(
+            (tp) => tp.x >= left - 2 && tp.x <= left + bw + 2 && tp.y >= top - 2 && tp.y <= top + bh + 2,
+          );
+          if (!enclosedText && layer !== 'hud_overlay') continue;
+          uiCardBoxes.push({
+            x: left,
+            y: top,
+            w: bw,
+            h: bh,
+            label: enclosedText?.text || String(b.name || b.id || 'UI card'),
+          });
+        }
+
+        if (uiCardBoxes.length > 0) {
+          const baseCharHeightPct = isPortraitFmt
+            ? shotChars.length === 1
+              ? 41
+              : 34
+            : 42;
+          const reportedOverlaps = new Set<string>();
+          for (const ch of shotChars) {
+            const rawCx = Number(ch.x ?? NaN);
+            const rawCy = Number(ch.y ?? NaN);
+            if (!Number.isFinite(rawCx) || !Number.isFinite(rawCy)) continue;
+            const charCxPct = rawCx >= 0 && rawCx <= 1.5 ? rawCx * 100 : rawCx;
+            const charFootYPct = rawCy >= 0 && rawCy <= 1.5 ? rawCy * 100 : rawCy;
+            const charScale = Math.max(0.3, Math.min(2.5, Number(ch.scale ?? 1) || 1));
+            const headTopPct = charFootYPct - baseCharHeightPct * charScale;
+            const pillTopPct = headTopPct - 5.5;
+            const headBotPct = headTopPct + baseCharHeightPct * charScale * 0.42;
+            const charHalfWPct = (isPortraitFmt ? 11 : 7) * charScale;
+            const charId = String(ch.characterId || ch.id || ch.name || 'character');
+            for (const card of uiCardBoxes) {
+              const overlapX = Math.min(charCxPct + charHalfWPct, card.x + card.w) - Math.max(charCxPct - charHalfWPct, card.x);
+              const overlapY = Math.min(headBotPct, card.y + card.h) - Math.max(pillTopPct, card.y);
+              if (overlapX > 3 && overlapY > 2) {
+                const key = `${charId}:${card.label}`;
+                if (reportedOverlaps.has(key)) continue;
+                reportedOverlaps.add(key);
+                warnings.push({
+                  severity: 'warning',
+                  path: `${shotPath}.backgroundShapes`,
+                  code: 'CARD_OVERLAPS_CHARACTER',
+                  message: `${shotLabel}: UI card/pill "${card.label}" overlaps "${charId}"'s head or name pill zone — move the card higher or lower character scale/position so neither covers the other.`,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 6. Dialogue voiceMode without dialogueTurns[] (single narrator voice fallback)
+    const audioObj =
+      root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)
+        ? (root.audio as Record<string, unknown>)
+        : null;
+    const rawVoiceMode = String(audioObj?.voiceMode || audioObj?.voiceId || '').trim();
+    if (/(?:dialogue|swara_madhur)/i.test(rawVoiceMode) && auditShotsArr.length > 0) {
+      let hasAnyDialogueTurnsOrTags = false;
+      const distinctShotSpeakers = new Set<string>();
+      for (const rawShot of auditShotsArr) {
+        if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) continue;
+        const sh = rawShot as Record<string, unknown>;
+        if (
+          Array.isArray(sh.dialogueTurns) &&
+          sh.dialogueTurns.some((t) => t && typeof t === 'object' && String((t as Record<string, unknown>).text || '').trim().length > 0)
+        ) {
+          hasAnyDialogueTurnsOrTags = true;
+          break;
+        }
+        if (/\[\s*(?:male|female)\s*\]/i.test(String(sh.narration || ''))) {
+          hasAnyDialogueTurnsOrTags = true;
+          break;
+        }
+        const spk = String(sh.speakerCharacterId || '').trim().toLowerCase();
+        if (spk) distinctShotSpeakers.add(spk);
+      }
+      const distinctVoiceProfiles = new Set<string>();
+      for (const rawDef of Object.values(assetLibCharsRaw)) {
+        if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) continue;
+        const vp = String((rawDef as Record<string, unknown>).voiceProfile || '').trim().toLowerCase();
+        if (vp) distinctVoiceProfiles.add(vp);
+      }
+      if (!hasAnyDialogueTurnsOrTags && (distinctShotSpeakers.size >= 2 || distinctVoiceProfiles.size >= 2)) {
+        warnings.push({
+          severity: 'warning',
+          path: '$.audio.voiceMode',
+          code: 'DIALOGUE_MODE_MISSING_TURNS',
+          message: `audio.voiceMode is "${rawVoiceMode}", but 0 of ${auditShotsArr.length} shots include dialogueTurns[] — multi-speaker lines will fall back to a single narrator voice instead of switching per line. Add shot.dialogueTurns[] for true dialogue switching.`,
+        });
+      }
+    }
+
+    // 7. Identical copy-pasted limb partKeyframes overriding differing shot action poses
+    const limbKfUsage = new Map<
+      string,
+      { charId: string; roles: string[]; shots: Set<string>; actions: Set<string> }
+    >();
+    const limbRoleRe = /^(?:left|right)_(?:arm|upper_arm|forearm|leg|thigh|shin)$/;
+    auditShotsArr.forEach((rawShot, sIdx) => {
+      if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) return;
+      const sh = rawShot as Record<string, unknown>;
+      const sChars = Array.isArray(sh.characters) ? sh.characters : [];
+      const shotLabel = `Shot ${sIdx + 1}`;
+      for (const rawCh of sChars) {
+        if (!rawCh || typeof rawCh !== 'object' || Array.isArray(rawCh)) continue;
+        const ch = rawCh as Record<string, unknown>;
+        const pkf = Array.isArray(ch.partKeyframes) ? ch.partKeyframes : [];
+        if (pkf.length === 0) continue;
+        const limbEntries = pkf.filter(
+          (k): k is Record<string, unknown> =>
+            Boolean(
+              k &&
+                typeof k === 'object' &&
+                !Array.isArray(k) &&
+                limbRoleRe.test(String((k as Record<string, unknown>).partRole || '').toLowerCase()),
+            ),
+        );
+        if (limbEntries.length === 0) continue;
+        const charId = String(ch.characterId || ch.id || ch.name || 'character');
+        const action = String(ch.action || 'idle').trim().toLowerCase();
+        if (!action || action === 'idle' || action === 'standing') continue;
+        const roles = Array.from(new Set(limbEntries.map((k) => String(k.partRole).toLowerCase()))).sort();
+        const sig = `${charId}::${JSON.stringify(limbEntries)}`;
+        const existing = limbKfUsage.get(sig) || {
+          charId,
+          roles,
+          shots: new Set<string>(),
+          actions: new Set<string>(),
+        };
+        existing.shots.add(shotLabel);
+        existing.actions.add(action);
+        limbKfUsage.set(sig, existing);
+      }
+    });
+    for (const usage of limbKfUsage.values()) {
+      if (usage.shots.size >= 3 && usage.actions.size >= 2) {
+        warnings.push({
+          severity: 'warning',
+          path: '$.shots',
+          code: 'DUPLICATE_PART_KEYFRAMES_OVERRIDE_ACTION',
+          message: `Character "${usage.charId}" reuses identical ${usage.roles.join('/')} partKeyframes across ${usage.shots.size} shots with different actions (${[...usage.actions].join(', ')}) — partKeyframes overrides action poses on those limbs, causing mismatched or stiff arms. Remove copy-pasted partKeyframes when using shot action poses.`,
+        });
+      }
     }
 
     for (const [, shotLabels] of kfSignatureCounts.entries()) {
@@ -4768,6 +4956,33 @@ export function validateAndAutoFixBlueprint(
     }
   }
 
+  // Compact high-volume repetitive ellipse sync autofixes (keeps all fixes applied without spamming 100+ lines)
+  const compactedAutoFixes: BlueprintDiagnosticItem[] = [];
+  const noisyCodes = new Set(['ELLIPSE_RX_SYNCED', 'ELLIPSE_RY_SYNCED']);
+  const noisyBuckets = new Map<string, BlueprintDiagnosticItem[]>();
+  for (const fx of autoFixes) {
+    if (noisyCodes.has(fx.code)) {
+      const list = noisyBuckets.get(fx.code) || [];
+      list.push(fx);
+      noisyBuckets.set(fx.code, list);
+    } else {
+      compactedAutoFixes.push(fx);
+    }
+  }
+  for (const [code, items] of noisyBuckets.entries()) {
+    if (items.length >= 4) {
+      const propLabel = code === 'ELLIPSE_RX_SYNCED' ? 'rx → w' : 'ry → h';
+      compactedAutoFixes.push({
+        severity: 'autofix',
+        path: '$.shots',
+        code,
+        message: `Synced ${propLabel} on ${items.length} ellipse shapes.`,
+      });
+    } else {
+      compactedAutoFixes.push(...items);
+    }
+  }
+
   const fixedJsonText = JSON.stringify(root, null, 2);
   stats.estimatedJsonKB = Number((fixedJsonText.length / 1024).toFixed(1));
   stats.totalDurationSec = Number(stats.totalDurationSec.toFixed(1));
@@ -4776,7 +4991,7 @@ export function validateAndAutoFixBlueprint(
     ok: errors.length === 0,
     errors,
     warnings,
-    autoFixes,
+    autoFixes: compactedAutoFixes,
     stats,
     ...(staleTemplateMismatch ? { staleTemplateMismatch } : {}),
     fixedObject: root,

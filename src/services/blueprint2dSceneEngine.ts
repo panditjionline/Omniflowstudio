@@ -43874,6 +43874,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       }
 
       const placedWorldPillRects: Array<{ x: number; y: number; w: number; h: number; ownerIdx: number }> = [];
+      const deferredNamePillDraws: Array<{
+        pillName: string;
+        worldCx: number;
+        worldCy: number;
+        screenPillW: number;
+        screenPillH: number;
+        screenFontPx: number;
+        screenMidBaselineOffset: number;
+        screenTextMaxWidth: number;
+        strokeWidthPx: number;
+        alpha: number;
+      }> = [];
 
       for (const { sc, pillName, ownerIdx } of visibleWorldPillEntries) {
         const minFontPx = worldCrowdCount >= 6 ? (isPortrait ? 11 : 12) : 13;
@@ -43926,8 +43938,6 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         });
         const pillW = screenPillLayout.pillW * invCamScale;
         const pillH = screenPillLayout.pillH * invCamScale;
-        const textMaxWidth = screenPillLayout.textMaxWidth * invCamScale;
-        const midBaselineOffset = screenPillLayout.middleBaselineOffsetY * invCamScale;
         const customShapesList = Array.isArray(sc.charSpec.customShapes) ? sc.charSpec.customShapes : [];
         let headShapeTopLocal = Infinity;
         let headShapeCxSum = 0;
@@ -44033,43 +44043,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         }
         placedWorldPillRects.push({ x: worldPillX, y: worldPillY, w: pillW, h: pillH, ownerIdx });
 
-        // Draw pill strictly in character's live world-space matrix; cancel horizontal mirroring if scaleX < 0
-        ctx.globalAlpha = fgAlpha >= 0.999 && effectiveCharOpacity >= 0.999 ? 1 : baseStageAlpha * effectiveCharOpacity;
-        const liveCx = worldPillX + pillW * 0.5;
-        const liveCy = worldPillY + pillH * 0.5;
-        const curPillMat = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
-        const isPillFlippedX = Boolean(curPillMat && curPillMat.a < 0);
-        const hasPillSkewOrRot = Boolean(
-          curPillMat && (Math.abs(curPillMat.b) > 1e-4 || Math.abs(curPillMat.c) > 1e-4),
-        );
-        if (isPillFlippedX || hasPillSkewOrRot) {
-          ctx.translate(liveCx, liveCy);
-          if (isPillFlippedX) {
-            ctx.scale(-1, 1);
-          }
-          drawRoundedRect(ctx, -pillW * 0.5, -pillH * 0.5, pillW, pillH, pillH * 0.5);
-        } else {
-          drawRoundedRect(ctx, worldPillX, worldPillY, pillW, pillH, pillH * 0.5);
-        }
-        ctx.fillStyle = 'rgba(9, 13, 24, 0.88)';
-        ctx.fill();
-        ctx.strokeStyle = `${accentColor}99`;
-        ctx.lineWidth = (worldCrowdCount >= 6 ? 1.2 : 1.5) * invCamScale;
-        ctx.stroke();
-        ctx.fillStyle = '#F8FAFC';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        if (isPillFlippedX || hasPillSkewOrRot) {
-          ctx.fillText(pillName, 0, 0.5 * invCamScale + midBaselineOffset, textMaxWidth);
-        } else {
-          ctx.fillText(pillName, liveCx, liveCy + 0.5 * invCamScale + midBaselineOffset, textMaxWidth);
-        }
+        // Defer actual paint until Step 4d-pills (after `4d. hud_overlay`, before `4e. speech bubbles`)
+        // using the exact live camera matrix projection so UI cards/pills NEVER clip or hide character names!
+        deferredNamePillDraws.push({
+          pillName,
+          worldCx: worldPillX + pillW * 0.5,
+          worldCy: worldPillY + pillH * 0.5,
+          screenPillW: screenPillLayout.pillW,
+          screenPillH: screenPillLayout.pillH,
+          screenFontPx,
+          screenMidBaselineOffset: screenPillLayout.middleBaselineOffsetY,
+          screenTextMaxWidth: screenPillLayout.textMaxWidth,
+          strokeWidthPx: worldCrowdCount >= 6 ? 1.2 : 1.5,
+          alpha: fgAlpha >= 0.999 && effectiveCharOpacity >= 0.999 ? 1 : baseStageAlpha * effectiveCharOpacity,
+        });
         ctx.restore();
       }
 
-      // Stash world-space pill rects for speech bubble obstacle projection immediately after `ctx.restore()`
-      (ctx as CanvasRenderingContext2D & { __omniWorldPills?: typeof placedWorldPillRects }).__omniWorldPills =
-        placedWorldPillRects;
+      // Stash world-space pill rects & deferred crisp screen-space pill draw descriptors across `ctx.restore()`
+      (
+        ctx as CanvasRenderingContext2D & {
+          __omniWorldPills?: typeof placedWorldPillRects;
+          __omniDeferredNamePills?: typeof deferredNamePillDraws;
+        }
+      ).__omniWorldPills = placedWorldPillRects;
+      (
+        ctx as CanvasRenderingContext2D & {
+          __omniDeferredNamePills?: typeof deferredNamePillDraws;
+        }
+      ).__omniDeferredNamePills = deferredNamePillDraws;
     }
 
   }
@@ -44128,6 +44130,26 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       });
       placedScreenNamePillOwners.push(wp.ownerIdx);
     }
+  }
+
+  const stashedDeferredNamePills = (
+    ctx as CanvasRenderingContext2D & {
+      __omniDeferredNamePills?: Array<{
+        pillName: string;
+        worldCx: number;
+        worldCy: number;
+        screenPillW: number;
+        screenPillH: number;
+        screenFontPx: number;
+        screenMidBaselineOffset: number;
+        screenTextMaxWidth: number;
+        strokeWidthPx: number;
+        alpha: number;
+      }>;
+    }
+  ).__omniDeferredNamePills;
+  if (stashedDeferredNamePills) {
+    delete (ctx as CanvasRenderingContext2D & { __omniDeferredNamePills?: unknown }).__omniDeferredNamePills;
   }
 
   // Build screen-space entity anchor map so foreground `shot.layers[]` with `attachTo` track live characters & props cleanly!
@@ -44271,6 +44293,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         h: Math.max(36, Math.abs(charScreenBot - charScreenTop)),
       });
     }
+    for (const pb of placedScreenNamePillBoxes) {
+      hudStageObstacles.push({ x: pb.x, y: pb.y, w: pb.w, h: pb.h });
+    }
     for (const rp of resolvedProps) {
       if (rp.isLargeGround) continue;
       const effScale = Math.max(0.3, Math.min(3.5, rp.prop.scale ?? 1));
@@ -44352,6 +44377,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         clipDecorBelowY: !shot.hideHud && topHeaderClearY > 0 ? topHeaderClearY + 8 : undefined,
       },
     );
+  }
+
+  // 4d-pills. Screen-Space Character Name Pills (drawn AFTER `4d. hud_overlay` so UI cards/pills never hide or clip
+  // character names, yet strictly projected from each character's exact live world-space anchor and beneath `4e. speech bubbles`).
+  if (stashedDeferredNamePills && stashedDeferredNamePills.length > 0 && fgAlpha > 0.015) {
+    for (const pill of stashedDeferredNamePills) {
+      const screenPos = projectStageToScreen(pill.worldCx, pill.worldCy);
+      const pillX = screenPos.x - pill.screenPillW * 0.5;
+      const pillY = screenPos.y - pill.screenPillH * 0.5;
+      ctx.save();
+      ctx.globalAlpha = pill.alpha;
+      ctx.font = `700 ${pill.screenFontPx}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
+      drawRoundedRect(ctx, pillX, pillY, pill.screenPillW, pill.screenPillH, pill.screenPillH * 0.5);
+      ctx.fillStyle = 'rgba(9, 13, 24, 0.90)';
+      ctx.fill();
+      ctx.strokeStyle = `${accentColor}99`;
+      ctx.lineWidth = pill.strokeWidthPx;
+      ctx.stroke();
+      ctx.fillStyle = '#F8FAFC';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        pill.pillName,
+        screenPos.x,
+        screenPos.y + 0.5 + pill.screenMidBaselineOffset,
+        pill.screenTextMaxWidth,
+      );
+      ctx.restore();
+    }
   }
 
   // 4e. Safe-Foreground Screen-Space Clamped Speech / Thought / Shout Bubbles

@@ -2322,6 +2322,133 @@ test('Unnamed wide mid-stage classroom board and its chalk texts stay strictly b
   assert.ok(topPillIdx > girlIdx, `Top header pill (${topPillIdx}) should remain in hud_overlay above Girl (${girlIdx})`);
 });
 
+test('Character name pills render AFTER hud_overlay cards so overlay pills never hide character names', () => {
+  const drawEvents: string[] = [];
+  const noop = () => {};
+  const makeGrad = () => ({ addColorStop: noop });
+  let fillStyle: unknown = '#000';
+  const ctx: Record<string, unknown> = {
+    canvas: { width: 1080, height: 1920 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '24px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    get fillStyle() { return fillStyle; },
+    set fillStyle(v: unknown) { fillStyle = v; },
+    strokeStyle: '#000',
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    transform: noop,
+    clearRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    arcTo: noop,
+    ellipse: noop,
+    rect: noop,
+    quadraticCurveTo: noop,
+    bezierCurveTo: noop,
+    roundRect: noop,
+    clip: noop,
+    setLineDash: noop,
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    measureText: (txt: string) => ({ width: txt.length * 10, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 }),
+    fillRect: noop,
+    strokeRect: noop,
+    fill: () => {
+      if (typeof fillStyle === 'string') drawEvents.push(`fill:${fillStyle.toLowerCase()}`);
+    },
+    stroke: noop,
+    fillText: (txt: string) => { drawEvents.push(`text:${txt}`); },
+    strokeText: noop,
+    drawImage: noop,
+  };
 
+  drawBlueprint2dScene({
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    width: 1080,
+    height: 1920,
+    shot: {
+      narration: 'Meera format demo',
+      durationSec: 4,
+      background: 'blank_canvas',
+      backgroundShapes: [
+        { kind: 'rounded_rect', x: 50, y: 49, w: 20, h: 14, borderRadius: 8, fill: '#0ea5e9', layer: 'hud_overlay', anchor: 'center' },
+        { kind: 'text', x: 50, y: 49, text: '4:5', fontSize: 22, fill: '#ffffff', layer: 'hud_overlay' },
+      ],
+      characters: [
+        {
+          characterId: 'meera',
+          name: 'Meera',
+          style: 'custom',
+          x: 0.5,
+          y: 0.84,
+          scale: 0.66,
+          customShapes: [
+            { partRole: 'torso', kind: 'rounded_rect', x: 0, y: 10, w: 30, h: 46, fill: '#db2777' },
+            { partRole: 'head', kind: 'circle', x: 0, y: -28, r: 16, fill: '#f5c7a5' },
+          ],
+        },
+      ],
+    } as Parameters<typeof drawBlueprint2dScene>[0]['shot'],
+    driverState: {
+      intensity: 0.2,
+      beatPulse: 0,
+      energy: 0.2,
+      energyPulse: 0,
+      mouthOpenness: 0,
+      headTiltRad: 0,
+      gestureBoost: 0,
+      cameraZoomPulse: 0,
+    } as unknown as Parameters<typeof drawBlueprint2dScene>[0]['driverState'],
+    globalSec: 1.0,
+    localSec: 1.0,
+    sceneProgress: 0.5,
+    primaryBg: '#0f172a',
+    secondaryBg: '#1e293b',
+    accentColor: '#f59e0b',
+    metallicAccent: '#fde68a',
+  });
 
+  const cardIdx = drawEvents.indexOf('fill:#0ea5e9');
+  const cardTextIdx = drawEvents.indexOf('text:4:5');
+  const namePillTextIdx = drawEvents.indexOf('text:Meera');
 
+  assert.ok(cardIdx >= 0 && cardTextIdx >= 0, 'hud_overlay card and label must render');
+  assert.ok(namePillTextIdx >= 0, 'Character name pill "Meera" must render');
+  assert.ok(
+    namePillTextIdx > cardIdx && namePillTextIdx > cardTextIdx,
+    `Name pill "Meera" (${namePillTextIdx}) must render strictly AFTER hud_overlay card (${cardIdx}) and label (${cardTextIdx})`,
+  );
+});
+
+test('validateAndAutoFixBlueprint warns on overlaps, missing dialogueTurns, copy-pasted limb keyframes, and compacts ellipse sync noise', () => {
+  const raw = readFileSync('public/assets/aistudio/omniflow-studio-intro-pro_323993e8.json', 'utf8');
+  const report = validateAndAutoFixBlueprint(raw);
+  assert.equal(report.ok, true, `Expected zero blocking errors, got: ${JSON.stringify(report.errors)}`);
+  const codes = new Set(report.warnings.map((w) => w.code));
+  assert.ok(codes.has('CARD_OVERLAPS_CHARACTER'), `Missing CARD_OVERLAPS_CHARACTER; got ${[...codes].join(',')}`);
+  assert.ok(codes.has('DIALOGUE_MODE_MISSING_TURNS'), `Missing DIALOGUE_MODE_MISSING_TURNS; got ${[...codes].join(',')}`);
+  assert.ok(
+    codes.has('DUPLICATE_PART_KEYFRAMES_OVERRIDE_ACTION'),
+    `Missing DUPLICATE_PART_KEYFRAMES_OVERRIDE_ACTION; got ${[...codes].join(',')}`,
+  );
+  assert.ok(
+    report.autoFixes.length <= 10,
+    `Expected noisy ellipse autofixes to be compacted (<=10 entries), got ${report.autoFixes.length}`,
+  );
+});
