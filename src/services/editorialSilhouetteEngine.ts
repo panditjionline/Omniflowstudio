@@ -136,7 +136,7 @@ function drawAnatomicalSilhouetteFigure(
   ctx.fillStyle = isReflection ? 'rgba(10, 12, 18, 0.25)' : '#141722';
   ctx.fill();
   if (!isReflection) {
-    ctx.strokeStyle = `${rimColor}99`;
+    ctx.strokeStyle = withAlpha(rimColor, 0x99 / 255);
     ctx.lineWidth = 1.8;
     ctx.stroke();
   }
@@ -355,18 +355,18 @@ export function drawEditorialSilhouetteStage(params: {
   halo.addColorStop(
     0,
     dramaticMode
-      ? `${rimColor}48`
+      ? withAlpha(rimColor, 0x48 / 255)
       : archetype === 'vedic_seeker'
         ? 'rgba(251, 191, 36, 0.36)'
-        : `${rimColor}38`,
+        : withAlpha(rimColor, 0x38 / 255),
   );
   halo.addColorStop(
     0.48,
     dramaticMode
-      ? `${secondaryRim}1A`
+      ? withAlpha(secondaryRim, 0x1a / 255)
       : archetype === 'vedic_seeker'
         ? 'rgba(217, 119, 6, 0.12)'
-        : `${secondaryRim}14`,
+        : withAlpha(secondaryRim, 0x14 / 255),
   );
   halo.addColorStop(1, 'transparent');
   ctx.fillStyle = halo;
@@ -383,7 +383,7 @@ export function drawEditorialSilhouetteStage(params: {
       const len = cardW * (0.18 + (s % 3) * 0.09);
       const speed = 150 + (s % 4) * 55;
       const sx = x + cardW - (((globalSec * speed + s * 97) % (cardW + len)) - len * 0.2);
-      ctx.strokeStyle = s % 2 === 0 ? `${rimColor}42` : `${secondaryRim}3A`;
+      ctx.strokeStyle = s % 2 === 0 ? withAlpha(rimColor, 0x42 / 255) : withAlpha(secondaryRim, 0x3a / 255);
       ctx.lineWidth = s % 3 === 0 ? 2 : 1.2;
       ctx.beginPath();
       ctx.moveTo(sx, sy);
@@ -459,7 +459,7 @@ export function drawEditorialSilhouetteStage(params: {
 
   // Glowing feathered horizon line (fades gently at left & right edges — zero hard box edge)
   const horizonLineGrad = ctx.createLinearGradient(x, horizonY, x + cardW, horizonY);
-  const hLineCol = dramaticMode ? `${secondaryRim}AA` : `${rimColor}88`;
+  const hLineCol = dramaticMode ? withAlpha(secondaryRim, 0xaa / 255) : withAlpha(rimColor, 0x88 / 255);
   horizonLineGrad.addColorStop(0, 'transparent');
   horizonLineGrad.addColorStop(0.15, hLineCol);
   horizonLineGrad.addColorStop(0.85, hLineCol);
@@ -558,11 +558,11 @@ export function drawEditorialSilhouetteStage(params: {
     const br = 2 + (i % 4) * 1.4 + audioPulse * 1.2;
     ctx.fillStyle = dramaticMode
       ? i % 2 === 0
-        ? `${rimColor}42`
-        : `${secondaryRim}38`
+        ? withAlpha(rimColor, 0x42 / 255)
+        : withAlpha(secondaryRim, 0x38 / 255)
       : archetype === 'vedic_seeker'
         ? 'rgba(254, 240, 138, 0.26)'
-        : `${rimColor}28`;
+        : withAlpha(rimColor, 0x28 / 255);
     ctx.beginPath();
     ctx.arc(px, py, br, 0, Math.PI * 2);
     ctx.fill();

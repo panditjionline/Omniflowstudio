@@ -31,6 +31,7 @@ import {
   drawCrispDirectionalRimEdge,
   drawWheelContactShadow,
   sanitizeUniversalBlueprintColor,
+  withAlpha,
   type VolumetricShadingOptions,
 } from './blueprintCinematicFx';
 
@@ -1967,7 +1968,7 @@ export function drawCustomOutfitOverlay(
     ctx.beginPath();
     ctx.arc(0, shoulderY + 4, 9, 0.1 * Math.PI, 0.9 * Math.PI);
     ctx.stroke();
-    ctx.fillStyle = `${accentColor}DD`;
+    ctx.fillStyle = withAlpha(accentColor, 0xdd / 255);
     ctx.beginPath();
     ctx.moveTo(-torsoW * 0.82, shoulderY + 2);
     ctx.lineTo(-torsoW * 0.42, shoulderY + 2);

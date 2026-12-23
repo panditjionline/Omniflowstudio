@@ -2265,7 +2265,7 @@ export function drawLightingMoodAtmosphere(params: {
     ctx.fillStyle = halo;
     ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = `${metallic}1C`;
+    ctx.fillStyle = withAlpha(metallic, 0x1c / 255);
     const rayAngles = [-0.26, 0, 0.26];
     for (let i = 0; i < rayAngles.length; i++) {
       const spread = rayAngles[i] + Math.sin(globalSec * 0.55 + i) * 0.018;
@@ -5259,7 +5259,8 @@ export function deriveSkyLightPalette(
   const domR = mix(baseRgb[0], targetRgb[0], 0.52);
   const domG = mix(baseRgb[1], targetRgb[1], 0.52);
   const domB = mix(baseRgb[2], targetRgb[2], 0.52);
-  const dominantLightColor = `rgb(${domR}, ${domG}, ${domB})`;
+  const toHex2 = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  const dominantLightColor = `#${toHex2(domR)}${toHex2(domG)}${toHex2(domB)}`;
   const horizonColor = horizonStop || fallbackRimColor || (isDaylight ? '#E2E8F0' : '#1E293B');
 
   return { horizonColor, dominantLightColor, isWarmSky };

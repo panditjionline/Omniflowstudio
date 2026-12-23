@@ -520,7 +520,7 @@ export function drawArticulatedCharacter2DStage(
       ];
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = `${accent}aa`;
+      ctx.strokeStyle = withAlpha(accent, 0xaa / 255);
       ctx.lineWidth = 2.2;
       ctx.shadowColor = accent;
       ctx.shadowBlur = 12;
@@ -610,7 +610,7 @@ export function drawArticulatedCharacter2DStage(
     ctx.globalCompositeOperation = 'lighter';
     ctx.translate(charCenterX, y + cardH * 0.4);
     ctx.rotate(globalSec * 0.18);
-    ctx.strokeStyle = `${accent}66`;
+    ctx.strokeStyle = withAlpha(accent, 0x66 / 255);
     ctx.shadowColor = accent;
     ctx.shadowBlur = 12;
     ctx.lineWidth = 1.6;
@@ -731,7 +731,7 @@ export function drawArticulatedCharacter2DStage(
   ctx.lineJoin = 'round';
   if (isMeditating) {
     ctx.fillStyle = outfit;
-    ctx.strokeStyle = `${rim}aa`;
+    ctx.strokeStyle = withAlpha(rim, 0xaa / 255);
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.ellipse(-22, 68, 30, 14, -0.22, 0, Math.PI * 2);
@@ -779,13 +779,13 @@ export function drawArticulatedCharacter2DStage(
   } else if (config.rigId === 'student') {
     // Stylish minimal backpack silhouette behind shoulder
     drawRoundedRectPath(ctx, -34, -30, 20, 44, 8);
-    ctx.fillStyle = `${accent}cc`;
+    ctx.fillStyle = withAlpha(accent, 0xcc / 255);
     ctx.fill();
   }
 
   // 5C. Torso / Outfit
   ctx.fillStyle = outfit;
-  ctx.strokeStyle = `${rim}aa`;
+  ctx.strokeStyle = withAlpha(rim, 0xaa / 255);
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(-22, -36);
@@ -864,7 +864,7 @@ export function drawArticulatedCharacter2DStage(
     drawArm2d(-20, -24, -36, 16, -24, 52, outfit);
     drawArm2d(20, -24, 36, 16, 24, 52, outfit);
     // Soft glowing mudra aura
-    ctx.fillStyle = `${accent}66`;
+    ctx.fillStyle = withAlpha(accent, 0x66 / 255);
     ctx.beginPath();
     ctx.arc(-24, 52, 9 + pulse * 4, 0, Math.PI * 2);
     ctx.arc(24, 52, 9 + pulse * 4, 0, Math.PI * 2);
@@ -895,7 +895,7 @@ export function drawArticulatedCharacter2DStage(
 
   // Head silhouette
   ctx.fillStyle = skin;
-  ctx.strokeStyle = `${rim}66`;
+  ctx.strokeStyle = withAlpha(rim, 0x66 / 255);
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(0, -24, 21, 0, Math.PI * 2);

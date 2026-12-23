@@ -1,0 +1,7726 @@
+{
+  "_aiBuilderContract": {
+    "version": "omniflow-ai-contract-v4.4",
+    "schemaVersion": "omniflow-master-blueprint-v4",
+    "presetKind": "master_video_blueprint",
+    "coreRules": [
+      "ONE FILE, OPTIONAL CONTRACT & TRUE ASSET REUSE: Keep language, format (9:16|16:9|1:1|4:5), audio, style, assetLibrary (backgrounds/characters/props/media/fonts), seo ({title,description,hashtags}) & shots[] in ONE JSON (_aiBuilderContract is optional on Lite imports and always accepted when present). Define reusable characters ONCE in assetLibrary.characters and keep per-shot character entries minimal ({characterId,assetRef,x/y/position,action,pose,expression,facialExpression,facing,turnYaw,fromX/toX}) instead of repeating full character objects across shots.",
+      "ZERO-PRESET CUSTOM FIRST & SPRITE PACKS: Always default to sceneType:\"custom\", background:\"blank_canvas\"+canvasGradient+backgroundShapes[], style:\"custom\" chars+customShapes[] (or saved sprite packs resolved via baseSpriteId/libraryPosePackId), type:\"custom\" props, and custom text/badge shapes instead of preset comparison_card/diagram/checklist/characterPresets (legacy presets remain 100% accepted for backward compatibility). Prefer native vector shapes and self-contained offline media (#/assetLibrary/media/<key> or compact data:image/... within maxInlineMediaKB) over external network URLs.",
+      "FACELESS / CHARACTER-FREE VIDEOS: characters:[] is 100% valid for faceless motion-graphics, explainer, diagram & facts videos — drive visual life via animated custom props[], backgroundShapes[], custom text/badge shapes, cameraKeyframes (zoom/orbitDeg), ambientEffect, particleEmitters & narration (speakerCharacterId is optional when characters:[]).",
+      "GENRE RESET & ZERO SAMPLE LEAK: Always regenerate presetName, description, language, format.aspectRatio (9:16|16:9|1:1|4:5), visualPreset, style, seo ({title,description,hashtags}) & audio.bgmMode freshly from the user's actual topic — NEVER copy sample titles, sample SEO wording/hashtags, sample character names, or stale defaults (like vedic_astrology or vedic_tanpura) from a reference JSON.",
+      "VISUAL SPEC & COLOR SHADE ADHERENCE: Whenever the user specifies a silhouette, outfit, proportions, or color palette/shade, strictly preserve and follow those user-defined visual specs & color shades instead of overriding them with unrelated defaults.",
+      "FULL PALETTE FREEDOM & SKIN TONE DEFAULT: ZERO region, ethnicity, or forced-brown restrictions — support any skin tone, hair color, outfit palette, or custom hex shade the user requests. When skin tone is not explicitly specified, default human characters (head/neck/arms/hands) to a clean bright fair/warm-peach palette (base #F5C7A5, highlight #FFF0E2, soft shadow #D49A74) with soft gradients; always honor user-requested deeper, tanned, warm, or stylized shades.",
+      "SINGLE-HIERARCHY LIMBS, MULTI-VIEW TURNS & HIGH-SHAPE RIGS: Support up to 24 chars/shot (10-24 crowds auto-space across 0.06..0.94), 64 props/shot, 1200 shapes/entity, 600 bgShapes/shot, 96 clipChildren@depth4, 256 polygon pts, 16000-char path.d. Use a clean single-hierarchy limb rig per character (EITHER parent left_arm/right_arm/left_leg/right_leg OR granular upper_arm/forearm/hand & thigh/shin/foot sub-roles — never duplicate overlapping limb sets). Use turnYaw (-180..360) + views:{front,side,back} for turns and back-views.",
+      "GROUNDING, SEATED RIDERS, 3/4 FACING & FACE Z: Ground chars/props lock to footY via lockFeetToGround:true (floating:true|action:\"flying\" airborne). Keep left_leg x/cx negative and right_leg x/cx positive. Seated/driving riders (pose:\"seated\"|action:\"driving\") and meditating chars (pose:\"meditating\") should use clean left_leg/right_leg (or granular *_thigh/*_shin/*_foot) partRoles so knee-bend & lotus-tuck rigging activate automatically; seated riders preserve elevated y (0.45..0.88), NEVER include hardcoded ground shadows inside their customShapes, lock seat travel cleanly to moving vehicles/chariots without locking limb/pose/partKeyframes animation, and anchor name pills above head (headTopY-12px). 3/4 facing (\"left\"|\"right\") keeps both eyes, mouth & hair visible unless pose:\"side_profile\" is set. Draw head before blush/decor, eyes/mouth last.",
+      "AUDIO, BRAND & VOICE LOCK: Always include top-level narration on every shot even when using dialogueTurns[] (clean spoken text, no JSON keys, ~2.4-2.8 wps). Always update audio.voiceMode to match language (en->en_neerja_india, mr->mr_marathi, gu->gu_gujarati, bn->bn_bengali, hi->hi_*). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + canonical voiceProfile (male_deep|male_youth|male_elder|female_warm|female_bright|child_voice) in assetLibrary.characters instead of duplicating top-level shot.speaker or per-turn voiceProfile (legacy shot.speaker and aliases like female_soft->female_warm are auto-normalized). Set explicit brandName and footerHandle (or \"\" to hide them cleanly).",
+      "PARTICLES, CLEAN BEAT TITLES & SAFE ZONES: Author particleEmitters x,y,width,height in 0..1 viewport fractions with layer:\"behind_characters\"|\"foreground\". Keep title:\"\" and badge:\"\" empty on clean visual/story/narration beats unless a script-derived headline is needed — NEVER emit generic filler labels. Keep all backgroundShapes y and polygon points >= 0 (no negative-Y off-canvas rays), non-ground props at y<=0.76 (above bottom captions), arrange >2 badges in a spacious 2x2 grid (not a cramped 4-badge row), and keep custom pill+text pairs clear of top headers (bubbles y>=headerBottom+14px), bottom captions (y<=78), and active subjects.",
+      "EDIT PRESERVATION: Preserve shots[], x, y, scale, customShapes, partRole & durationSec on edits."
+    ],
+    "workflow": {
+      "turn1": "No topic yet? Do NOT echo JSON. Ask: (1) Language, (2) Brand/Handle or keep, (3) Topic, length & aspect (9:16/16:9/1:1/4:5), (4) Custom visuals (default) or saved style.",
+      "turn2": "Return ONE valid omniflow-master-blueprint-v4 JSON (zero broken $refs, 100% custom blank_canvas scenes, reusable assetLibrary.characters via assetRef, fresh topic-matched language/format.aspectRatio/visualPreset/style/audio.bgmMode/seo with zero copied sample text) + copy-ready SEO title, description & hashtags."
+    },
+    "coords": {
+      "backgroundShapes": "0..100% canvas (keep all polygon/path points & y strictly >= 0 — no negative-Y off-canvas rays); rect/rounded_rect/text/badge use center-origin (anchor:\"center\"); parallaxSpeed 0.0 sky->1.2 fg.",
+      "entityCustomShapes": "Local units around (0,0) (0..100 auto-normalized); pivotX/Y, partRole (including 16-joint limb sub-roles), motion.",
+      "stagePosition": "Numeric 0..1 viewport (safeX 0.12..0.88, crowd 10-24 0.06..0.94, footY 0.78..0.88, seated rider y 0.45..0.88, skyY 0.20..0.40) OR named position (\"left\"|\"center\"|\"right\"|\"top_left\"|\"top_right\"|\"bottom_left\"|\"bottom_right\")."
+    },
+    "shapes": {
+      "rect": "{kind:\"rect\",x,y,w,h,anchor?:\"center\"|\"top_left\",rx?,borderRadius?,fill,stroke?,strokeWidth?|lineWidth?,opacity?,surfaceDeform?} (default center x,y; always pass explicit anchor:\"center\" or \"top_left\")",
+      "rounded_rect": "{kind:\"rounded_rect\",x,y,w,h,anchor?:\"center\"|\"top_left\",borderRadius?|rx?,fill,stroke?,strokeWidth?|lineWidth?,opacity?} (default center x,y; always pass explicit anchor:\"center\" or \"top_left\")",
+      "circle": "{kind:\"circle\",cx|x,cy|y,r,fill,stroke?,strokeWidth?|lineWidth?,opacity?}",
+      "ellipse": "{kind:\"ellipse\",cx|x,cy|y,rx,ry,fill,stroke?,strokeWidth?|lineWidth?} (x,y,w,h ok)",
+      "ring": "{kind:\"ring\",cx|x,cy|y,r|outerRadius,innerRadius?,stroke,strokeWidth?|lineWidth?,opacity?}",
+      "star": "{kind:\"star\",cx|x,cy|y,r|outerRadius,innerRadius?,spikes?,fill,stroke?,strokeWidth?|lineWidth?,opacity?}",
+      "polygon": "{kind:\"polygon\",points:[[x,y],...],fill,stroke?,strokeWidth?|lineWidth?,closed?}",
+      "path": "{kind:\"path\",d:\"M...Z\",x?,y?,fill,stroke?,strokeWidth?|lineWidth?}",
+      "arc": "{kind:\"arc\",cx|x,cy|y,r,startDeg,endDeg,anticlockwise?,stroke,strokeWidth?|lineWidth?,fill?} (deg 0..360)",
+      "line": "{kind:\"line\",x1,y1,x2,y2,stroke,strokeWidth?|lineWidth?,lineCap?,lineDash?}",
+      "text": "{kind:\"text\",text,x,y,fontSize,fontFamily?,fill|textColor,strokeColor?,strokeWidth?,textOutline?,align?} (center x,y)",
+      "badge": "{kind:\"badge\",text,x,y,w?,h?,borderRadius?,fill,textColor?,stroke?,fontSize?} (center x,y)",
+      "image": "{kind:\"image\",src:\"#/assetLibrary/media/id|data:image/... (preferred offline-safe) | https://...png/.webp\",x,y,w,h,fit?,partRole?,pivotX?,pivotY?}",
+      "connector": "{kind:\"connector\",fromId,toId,connectorStyle,stroke,strokeWidth?|lineWidth?}",
+      "fillGradient": "{type:\"linear\"|\"radial\",angleDeg?,x1?,y1?,x2?,y2?,cx?,cy?,r?,stops:[{offset,color}]}",
+      "compositing": "per-shape & layer blendMode (\"source-over\"|\"screen\"|\"multiply\"|\"overlay\"|\"lighter\"), shadowBlur (0..18), shadowColor, shadowOffsetX, shadowOffsetY, clipToPrevious:true (clips to immediately preceding zIndex-sorted shape; supported kinds: rect|rounded_rect|circle|ellipse|ring|star|polygon|path|wedge; open/text/image kinds line|arrow|bezier|arc|text|badge|image|connector fall back unclipped) | clipMask:true+clipChildren[]",
+      "partRoles": [
+        "head",
+        "hair",
+        "eyebrows",
+        "eyes",
+        "mouth",
+        "neck",
+        "chest",
+        "mid_spine",
+        "pelvis",
+        "torso",
+        "left_arm",
+        "right_arm",
+        "left_upper_arm",
+        "left_forearm",
+        "left_hand",
+        "right_upper_arm",
+        "right_forearm",
+        "right_hand",
+        "left_leg",
+        "right_leg",
+        "left_thigh",
+        "left_shin",
+        "left_foot",
+        "right_thigh",
+        "right_shin",
+        "right_foot",
+        "front_left_leg",
+        "front_right_leg",
+        "back_left_leg",
+        "back_right_leg",
+        "cape",
+        "wing",
+        "left_wing",
+        "right_wing",
+        "left_wing_tip",
+        "right_wing_tip",
+        "tail",
+        "tail_tip",
+        "snout",
+        "jaw",
+        "horns",
+        "wheel",
+        "front_wheel",
+        "back_wheel",
+        "spokes",
+        "decor"
+      ],
+      "surfaceDeform": [
+        "liquid",
+        "cloth",
+        "flame"
+      ]
+    },
+    "ranges": {
+      "charScale": [
+        0.4,
+        2.5
+      ],
+      "propScale": [
+        0.25,
+        3
+      ],
+      "voicePitch": [
+        0.65,
+        1.45
+      ],
+      "voiceRate": [
+        0.75,
+        1.35
+      ],
+      "durationSec": [
+        0.5,
+        180
+      ],
+      "cameraZoom": [
+        0.6,
+        3.5
+      ],
+      "zIndex": [
+        -100,
+        200
+      ],
+      "maxCharactersPerShot": 24,
+      "maxPropsPerShot": 64,
+      "maxEntityShapes": 1200,
+      "maxBackgroundShapes": 600,
+      "maxClipChildren": 96,
+      "maxClipDepth": 4,
+      "maxPolygonPoints": 256,
+      "maxSvgPathChars": 16000,
+      "maxCameraKeyframes": 48,
+      "maxParticleEmitters": 16,
+      "maxParticlesPerEmitter": 200,
+      "maxDialogueTurns": 40,
+      "maxInlineMediaKB": 2048
+    },
+    "enums": {
+      "aspectRatios": [
+        "9:16",
+        "16:9",
+        "1:1",
+        "4:5"
+      ],
+      "sceneTypes": [
+        "cartoon_story",
+        "comparison_card",
+        "checklist",
+        "diagram",
+        "vedic_frame",
+        "custom_frame",
+        "custom"
+      ],
+      "cameraMoves": [
+        "zoom_in",
+        "zoom_out",
+        "pan_left",
+        "pan_right",
+        "beat_pulse",
+        "slow_dolly",
+        "parallax_glide",
+        "kinetic_push",
+        "executive_pan",
+        "zoom_out_reveal",
+        "static_crisp",
+        "orbit360"
+      ],
+      "cameraAngles": [
+        "wide",
+        "medium",
+        "close_up",
+        "low_angle",
+        "over_shoulder",
+        "eye_level",
+        "top_bird_eye",
+        "high_angle",
+        "low_angle_hero",
+        "dutch_tilt",
+        "orbit360"
+      ],
+      "visualPresets": [
+        "general_shorts",
+        "educational",
+        "storytelling",
+        "finance_facts",
+        "motivation",
+        "vedic_astrology",
+        "custom_topic"
+      ],
+      "bgmModes": [
+        "none",
+        "auto_match",
+        "vedic_tanpura",
+        "tech_cyber",
+        "cinematic_rise",
+        "corporate_news",
+        "mystery_suspense",
+        "upload_bgm"
+      ],
+      "voiceModes": [
+        "hi_madhur_male",
+        "hi_swara_natural",
+        "hi_dialogue_swara_madhur",
+        "hi_acharya_deep",
+        "hi_vikram_impact",
+        "en_neerja_india",
+        "en_prabhat_male",
+        "mr_marathi",
+        "mr_manohar_male",
+        "gu_gujarati",
+        "gu_niranjan_male",
+        "bn_bengali",
+        "bn_bashkar_male"
+      ],
+      "characterPresets": [
+        "vedic_acharya",
+        "modern_jyotish",
+        "anime_hero",
+        "anime_student",
+        "curious_child",
+        "indian_householder",
+        "corporate_mentor",
+        "female_seeker",
+        "young_entrepreneur",
+        "narrator_host"
+      ],
+      "propTypes": [
+        "custom",
+        "lightbulb",
+        "diya",
+        "lotus",
+        "kundali_wheel",
+        "scroll",
+        "book",
+        "chart",
+        "trophy",
+        "clock",
+        "coins",
+        "compass",
+        "laptop",
+        "smartphone",
+        "scales_justice",
+        "megaphone",
+        "money_bag",
+        "heart_pulse",
+        "star_icon",
+        "sparkles",
+        "car",
+        "bike",
+        "house",
+        "table",
+        "tree",
+        "rocket",
+        "crown",
+        "brain_diagram",
+        "moon_phase",
+        "brand_logo"
+      ],
+      "positions": [
+        "left",
+        "center",
+        "right",
+        "top_left",
+        "top_right",
+        "bottom_left",
+        "bottom_right"
+      ],
+      "actions": [
+        "speaking",
+        "pointing",
+        "explaining",
+        "thinking",
+        "walking",
+        "running",
+        "jumping",
+        "flying",
+        "swimming",
+        "meditating",
+        "namaste",
+        "waving",
+        "celebrating",
+        "idle",
+        "driving",
+        "throwing",
+        "reading",
+        "working_laptop",
+        "turning",
+        "spinning",
+        "action_pose"
+      ],
+      "poses": [
+        "standing",
+        "seated",
+        "meditating",
+        "side_profile",
+        "back_view",
+        "dynamic"
+      ],
+      "facing": [
+        "front",
+        "left",
+        "right",
+        "back"
+      ],
+      "expressions": [
+        "calm",
+        "happy",
+        "confident",
+        "thinking",
+        "surprised",
+        "serious",
+        "neutral"
+      ],
+      "facialExpressions": [
+        "neutral",
+        "happy",
+        "laughing",
+        "shocked",
+        "angry",
+        "sad",
+        "focused",
+        "confident"
+      ],
+      "emotions": [
+        "neutral",
+        "happy",
+        "laughing",
+        "shocked",
+        "angry",
+        "sad",
+        "focused",
+        "confident"
+      ],
+      "handGestures": [
+        "none",
+        "pointing",
+        "explaining",
+        "namaste",
+        "thumbs_up",
+        "thinking_chin",
+        "holding_prop"
+      ],
+      "heldProps": [
+        "none",
+        "phone",
+        "book",
+        "laptop",
+        "bag",
+        "mic",
+        "stick",
+        "tool",
+        "sword",
+        "trishul",
+        "bow",
+        "shield",
+        "diya",
+        "lotus",
+        "wand"
+      ],
+      "ambientEffects": [
+        "none",
+        "sun_dust",
+        "rain",
+        "snow",
+        "sparks",
+        "petals",
+        "speed_lines",
+        "flower_shower",
+        "lightning",
+        "fireflies",
+        "divine_aura",
+        "confetti",
+        "mist"
+      ],
+      "transitions": [
+        "cut",
+        "smooth_fade",
+        "slide_left",
+        "zoom_through",
+        "flash_impact",
+        "iris_circle",
+        "wipe_right",
+        "wipe_up",
+        "blur_dissolve",
+        "glitch_cut",
+        "whip_pan"
+      ],
+      "sockets": [
+        "rightHandSocket",
+        "leftHandSocket",
+        "headSocket",
+        "backSocket",
+        "chestSocket"
+      ],
+      "voiceProfiles": [
+        "male_deep",
+        "male_youth",
+        "male_elder",
+        "female_warm",
+        "female_bright",
+        "child_voice"
+      ],
+      "sfx": [
+        "none",
+        "temple_bell",
+        "thunder",
+        "whoosh",
+        "sword",
+        "wind",
+        "sparkle",
+        "footsteps",
+        "bell",
+        "chime",
+        "pop"
+      ]
+    },
+    "sceneFields": {
+      "facialExpression": "char.facialExpression (neutral|happy|laughing|shocked|angry|sad|focused|confident) drives brow/eye/mouth rigging alongside char.expression.",
+      "travelMotion": "char/prop fromX, toX, fromY?, toY? (0..1 stage coords) or motionPath:{fromX,toX,fromY?,toY?,easing?}.",
+      "cardAndDiagramFields": "shot.items[] (checklist/diagram steps), shot.leftLabel/leftText/rightLabel/rightText (comparison_card), shot.highlightCallout (callout banner), shot.houses[] (1..12) & kundali_wheel prop.houseMarkers:{\"10\":[\"PlanetA\",\"PlanetB\"]}.",
+      "fxAndTransitions": "shot.transition (BlueprintTransitionType), shot.ambientEffect (BlueprintAmbientEffect), shot.sfx (BlueprintShotSfxCue) + shot.sfxVolume (0..1)."
+    },
+    "extremeFeatures": {
+      "dialogueTurns": "[{speakerCharacterId|speakerId,text,voiceProfile?,voicePitch?,voiceRate?,emotion?,pauseAfterSec?}] (auto-focuses active speaker up to 1.12x; inherits voiceProfile from assetLibrary.characters—only set voiceProfile on a turn to override voice; omit redundant top-level shot.speaker)",
+      "cameraKeyframes": "[{t:0..1,x:0..100,y:0..100,zoom,pitchDeg?,rollDeg?,rotationDeg?,orbitDeg?,fromOrbitDeg?,toOrbitDeg?,targetX?,targetY?,tiltDeg?,easing?}]",
+      "cameraAndLightingFx": "shot.camera|shot.cameraAngle (eye_level|top_bird_eye|high_angle|low_angle_hero|dutch_tilt|orbit360), shot.pitchDeg (-45..60), shot.rollDeg (-25..25), shot.orbitDeg|fromOrbitDeg|toOrbitDeg (-360..360), targetX (50), targetY (65), shot.tiltDeg (-30..30), shot.depthOfField, shot.motionBlur, shot.lightDirectionDeg (0..360), renderMode (\"2d\" default | \"volumetric_25d\" procedural 3D-look shading, rim light & extrusion)",
+      "socketAttachment": "prop.attachTo:{characterId,socket,offsetX?,offsetY?,rotateWithLimb?}",
+      "propTrajectory": "prop.trajectory:{type:\"arc\"|\"linear\"|\"homing\",startT,endT,toX,toY,arcHeight?,spinDegPerSec?}",
+      "multiViewAndRigging": "char/prop views:{front:[],side:[],back:[]}, turnDeg|turnYaw (-180..360), turnPitch (-45..45), ikTargets:{leftHand?,rightHand?,leftFoot?,rightFoot?}, lockFeetToGround:true, partKeyframes:[{t,partRole,rotationDeg?,x?,y?,scale?}] (supports granular 16-joint partRoles)",
+      "splitScreen": "shot.splitScreen:{layout:\"vertical\"|\"horizontal\"|\"grid\",dividerColor?,dividerWidth?,panels:[...]} (vertical auto-maps left x<0.5 & right x>=0.5 stage halves)",
+      "particleEmitters": "[{id?,x,y,width?,height?,shape:\"circle\"|\"ellipse\"|\"star\"|\"leaf\"|\"petal\"|\"spark\"|\"bubble\"|\"polygon\"|\"flower\"|\"confetti\"|\"ember\"|\"snowflake\"|\"heart\",count|rate,vx?,vy?,wind?,gravity?,spinDegPerSec?,size?,color?,secondaryColor?,opacity?,lifeSec?,layer?:\"behind_characters\"|\"foreground\"}]",
+      "waterlineGrounding": "inWater:true|action:\"swimming\" clips under water; walkOnWater:true|floating:true overrides shore-snap; lockFeetToGround:true (default) anchors planted feet to footY"
+    },
+    "minimalExample": {
+      "shotId": "shot_1",
+      "title": "",
+      "badge": "",
+      "durationSec": 4.5,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "angleDeg": 180,
+        "stops": [
+          {
+            "offset": 0,
+            "color": "#0F172A"
+          },
+          {
+            "offset": 0.55,
+            "color": "#1E293B"
+          },
+          {
+            "offset": 1,
+            "color": "#334155"
+          }
+        ]
+      },
+      "backgroundShapes": [
+        {
+          "kind": "rect",
+          "anchor": "center",
+          "x": 50,
+          "y": 89,
+          "w": 100,
+          "h": 22,
+          "fill": "#1E3A2F"
+        },
+        {
+          "kind": "badge",
+          "text": "अध्याय 01",
+          "x": 50,
+          "y": 18,
+          "fill": "#F59E0B",
+          "textColor": "#0F172A",
+          "fontSize": 16
+        }
+      ],
+      "speakerCharacterId": "story_guide",
+      "narration": "एक नई कहानी यहीं से शुरू होती है।",
+      "characters": [
+        {
+          "characterId": "story_guide",
+          "assetRef": "story_guide",
+          "x": 0.5,
+          "y": 0.84,
+          "pose": "standing",
+          "expression": "calm",
+          "facialExpression": "confident",
+          "action": "speaking"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "golden_compass_orb",
+          "x": 0.8,
+          "y": 0.34,
+          "scale": 0.8
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "ambient_sparks",
+          "x": 0.5,
+          "y": 0.3,
+          "width": 0.6,
+          "height": 0.2,
+          "shape": "spark",
+          "count": 12,
+          "layer": "behind_characters"
+        }
+      ],
+      "transition": "cut"
+    }
+  },
+  "schemaVersion": "omniflow-master-blueprint-v4",
+  "presetKind": "master_video_blueprint",
+  "presetName": "शनि देव - न्याय के देवता (Voice-Synced v4.4)",
+  "language": "hi",
+  "topic": "शनि देव को न्याय का देवता क्यों कहा जाता है",
+  "brandName": "पण्डित जी ऑनलाइन",
+  "footerHandle": "@pjionline",
+  "description": "पौराणिक झलक, आज की सीख • भाग 1: बाल शनि की तपस्या, सूर्य देव द्वारा कर्मों के न्याय की ज़िम्मेदारी और धैर्य की सीधी सीख।",
+  "exportedAt": "2026-12-23T11:38:37.837Z",
+  "rich2dSceneEngineEnabled": true,
+  "visualPreset": "storytelling",
+  "format": {
+    "aspectRatio": "9:16",
+    "resolution": "1080p",
+    "fps": 60
+  },
+  "lighting": {
+    "volumetricLayers": 4,
+    "glowIntensity": 0.88
+  },
+  "captionStyle": {
+    "pillStyle": "glass_cinema",
+    "fontWeight": "bold",
+    "highlightAccent": "#F6C453"
+  },
+  "animation": {
+    "defaultLayout": "auto",
+    "defaultMotionDirection": "slide_up",
+    "captionMode": "rich_phrases",
+    "sceneDirectives": []
+  },
+  "audio": {
+    "voiceMode": "hi_acharya_deep",
+    "speechCadence": 1.0,
+    "bgmEnabled": true,
+    "bgmMode": "vedic_tanpura",
+    "cinemaSfx": true,
+    "masteringCurve": "transparent_broadcast_14lufs"
+  },
+  "style": {
+    "id": "shani_nyay_cinema",
+    "name": "Shani Nyay Cinema",
+    "cardThemeStyle": "cinema_story",
+    "primaryBg": "#070720",
+    "secondaryBg": "#1B1552",
+    "accentGlow": "#F6C453",
+    "metallicAccent": "#FDE68A",
+    "atmosphere": "volumetric_rays",
+    "cameraMotion": "slow_dolly",
+    "artDirectionNote": "Flat paper-cut storybook: bold solid colours, outline-free characters.",
+    "lockStyle": false
+  },
+  "seo": {
+    "title": "शनि देव को ही न्याय का देवता क्यों कहते हैं? | पौराणिक झलक, आज की सीख #1",
+    "description": "जानिए सूर्य देव ने शनि देव को कर्मों का न्याय क्यों सौंपा और इस कथा से आज के जीवन के लिए सबसे बड़ी सीख क्या है। अपनी Free 36-Page Janam Kundali, सटीक Drik Ganit Panchang और 36-Gun Milan देखने के लिए विज़िट करें: https://www.panditjionline.online",
+    "hashtags": [
+      "#ShaniDev",
+      "#JaiShaniDev",
+      "#PauranikKatha",
+      "#KarmaPhal",
+      "#Jyotish",
+      "#PanditJiOnline",
+      "#Shorts"
+    ],
+    "relatedKeywords": [
+      "शनि देव की कथा",
+      "न्याय के देवता",
+      "कर्म का फल",
+      "पंडित जी ऑनलाइन"
+    ]
+  },
+  "assetLibrary": {
+    "backgrounds": {},
+    "characters": {
+      "ravi": {
+        "characterId": "ravi",
+        "name": "Ravi",
+        "role": "storyteller",
+        "style": "custom",
+        "skinTone": "#D9A074",
+        "voiceProfile": "male_youth",
+        "customShapes": [
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#27303F",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#27303F",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#2F6F8F",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": -31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#D9A074",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#2F6F8F",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": 31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#D9A074",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                -24
+              ],
+              [
+                24,
+                -24
+              ],
+              [
+                19,
+                38
+              ],
+              [
+                -19,
+                38
+              ]
+            ],
+            "fill": "#2F6F8F",
+            "partRole": "torso"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -23
+              ],
+              [
+                -10,
+                -24
+              ],
+              [
+                20,
+                28
+              ],
+              [
+                15,
+                36
+              ]
+            ],
+            "fill": "#27303F",
+            "opacity": 0.85,
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 35,
+            "w": 40,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#D4A017",
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -29,
+            "w": 13,
+            "h": 14,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "neck"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -58,
+            "rx": 25,
+            "ry": 25,
+            "fill": "#1A1210",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": -21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -52,
+            "r": 22,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -58
+              ],
+              [
+                -18,
+                -70
+              ],
+              [
+                -6,
+                -75
+              ],
+              [
+                8,
+                -74
+              ],
+              [
+                19,
+                -68
+              ],
+              [
+                22,
+                -57
+              ],
+              [
+                10,
+                -66
+              ],
+              [
+                -4,
+                -64
+              ],
+              [
+                -13,
+                -66
+              ]
+            ],
+            "fill": "#1A1210",
+            "partRole": "hair"
+          },
+          {
+            "kind": "line",
+            "x1": -13,
+            "y1": -60,
+            "x2": -4,
+            "y2": -61,
+            "stroke": "#1A1210",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "line",
+            "x1": 4,
+            "y1": -61,
+            "x2": 13,
+            "y2": -60,
+            "stroke": "#1A1210",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -7,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 9,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -51,
+            "x2": -1.5,
+            "y2": -46,
+            "stroke": "#A8704A",
+            "strokeWidth": 1.6,
+            "lineCap": "round",
+            "partRole": "head"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -44,
+            "r": 6,
+            "startDeg": 25,
+            "endDeg": 155,
+            "stroke": "#7C2D12",
+            "strokeWidth": 2.2,
+            "partRole": "mouth"
+          }
+        ]
+      },
+      "bal_shani": {
+        "characterId": "bal_shani",
+        "name": "Bal Shani",
+        "role": "storyteller",
+        "style": "custom",
+        "skinTone": "#8C5E4E",
+        "voiceProfile": "child_voice",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -55,
+            "r": 40,
+            "fill": "#818CF8",
+            "opacity": 0.22,
+            "motion": {
+              "type": "pulse",
+              "speed": 0.9,
+              "amp": 0.07
+            },
+            "partRole": "decor"
+          },
+          {
+            "kind": "ring",
+            "cx": 0,
+            "cy": -55,
+            "r": 33,
+            "stroke": "#F6C453",
+            "strokeWidth": 2.5,
+            "opacity": 0.85,
+            "partRole": "decor"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -13,
+            "cy": 44,
+            "rx": 25,
+            "ry": 11,
+            "fill": "#D97706",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -4,
+            "cy": 49,
+            "rx": 9,
+            "ry": 5,
+            "fill": "#A66A52",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 13,
+            "cy": 44,
+            "rx": 25,
+            "ry": 11,
+            "fill": "#D97706",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 4,
+            "cy": 49,
+            "rx": 9,
+            "ry": 5,
+            "fill": "#A66A52",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#1E2A78",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#A66A52",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": -31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#A66A52",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#1E2A78",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#A66A52",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": 31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#A66A52",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                -24
+              ],
+              [
+                24,
+                -24
+              ],
+              [
+                19,
+                38
+              ],
+              [
+                -19,
+                38
+              ]
+            ],
+            "fill": "#1E2A78",
+            "partRole": "torso"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -23
+              ],
+              [
+                -10,
+                -24
+              ],
+              [
+                20,
+                28
+              ],
+              [
+                15,
+                36
+              ]
+            ],
+            "fill": "#D97706",
+            "opacity": 0.85,
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 35,
+            "w": 40,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#F4A261",
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -29,
+            "w": 13,
+            "h": 14,
+            "borderRadius": 5,
+            "fill": "#A66A52",
+            "partRole": "neck"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -58,
+            "rx": 25,
+            "ry": 25,
+            "fill": "#0E0A12",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -82,
+            "r": 9,
+            "fill": "#0E0A12",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": -21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#A66A52",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#A66A52",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -52,
+            "r": 22,
+            "fill": "#A66A52",
+            "partRole": "head"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -58
+              ],
+              [
+                -18,
+                -70
+              ],
+              [
+                -6,
+                -75
+              ],
+              [
+                8,
+                -74
+              ],
+              [
+                19,
+                -68
+              ],
+              [
+                22,
+                -57
+              ],
+              [
+                10,
+                -66
+              ],
+              [
+                -4,
+                -64
+              ],
+              [
+                -13,
+                -66
+              ]
+            ],
+            "fill": "#0E0A12",
+            "partRole": "hair"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -70,
+            "x2": 0,
+            "y2": -61,
+            "stroke": "#DC2626",
+            "strokeWidth": 3,
+            "lineCap": "round",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": -13,
+            "y1": -60,
+            "x2": -4,
+            "y2": -61,
+            "stroke": "#0E0A12",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "line",
+            "x1": 4,
+            "y1": -61,
+            "x2": 13,
+            "y2": -60,
+            "stroke": "#0E0A12",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -7,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 9,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -51,
+            "x2": -1.5,
+            "y2": -46,
+            "stroke": "#5E3B33",
+            "strokeWidth": 1.6,
+            "lineCap": "round",
+            "partRole": "head"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -44,
+            "r": 6,
+            "startDeg": 25,
+            "endDeg": 155,
+            "stroke": "#7C2D12",
+            "strokeWidth": 2.2,
+            "partRole": "mouth"
+          }
+        ]
+      },
+      "shani": {
+        "characterId": "shani",
+        "name": "Shani Dev",
+        "role": "storyteller",
+        "style": "custom",
+        "skinTone": "#8C5E4E",
+        "voiceProfile": "male_deep",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -55,
+            "r": 40,
+            "fill": "#818CF8",
+            "opacity": 0.22,
+            "motion": {
+              "type": "pulse",
+              "speed": 0.9,
+              "amp": 0.07
+            },
+            "partRole": "decor"
+          },
+          {
+            "kind": "ring",
+            "cx": 0,
+            "cy": -55,
+            "r": 33,
+            "stroke": "#F6C453",
+            "strokeWidth": 2.5,
+            "opacity": 0.85,
+            "partRole": "decor"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#2E3A8C",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#2E3A8C",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#1E2A78",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#A66A52",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": -31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#A66A52",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#1E2A78",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#A66A52",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": 31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#A66A52",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                -24
+              ],
+              [
+                24,
+                -24
+              ],
+              [
+                19,
+                38
+              ],
+              [
+                -19,
+                38
+              ]
+            ],
+            "fill": "#1E2A78",
+            "partRole": "torso"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -23
+              ],
+              [
+                -10,
+                -24
+              ],
+              [
+                20,
+                28
+              ],
+              [
+                15,
+                36
+              ]
+            ],
+            "fill": "#2E3A8C",
+            "opacity": 0.85,
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 35,
+            "w": 40,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#F4A261",
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -29,
+            "w": 13,
+            "h": 14,
+            "borderRadius": 5,
+            "fill": "#A66A52",
+            "partRole": "neck"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -58,
+            "rx": 25,
+            "ry": 25,
+            "fill": "#0E0A12",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -82,
+            "r": 9,
+            "fill": "#0E0A12",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": -21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#A66A52",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#A66A52",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -52,
+            "r": 22,
+            "fill": "#A66A52",
+            "partRole": "head"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -58
+              ],
+              [
+                -18,
+                -70
+              ],
+              [
+                -6,
+                -75
+              ],
+              [
+                8,
+                -74
+              ],
+              [
+                19,
+                -68
+              ],
+              [
+                22,
+                -57
+              ],
+              [
+                10,
+                -66
+              ],
+              [
+                -4,
+                -64
+              ],
+              [
+                -13,
+                -66
+              ]
+            ],
+            "fill": "#0E0A12",
+            "partRole": "hair"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -20,
+                -68
+              ],
+              [
+                -22,
+                -88
+              ],
+              [
+                -10,
+                -78
+              ],
+              [
+                0,
+                -95
+              ],
+              [
+                10,
+                -78
+              ],
+              [
+                22,
+                -88
+              ],
+              [
+                20,
+                -68
+              ]
+            ],
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -76,
+            "r": 4,
+            "fill": "#E11D48",
+            "partRole": "decor"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -12,
+            "r": 17,
+            "startDeg": 20,
+            "endDeg": 160,
+            "stroke": "#F6C453",
+            "strokeWidth": 4,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": -22,
+            "cy": -44,
+            "r": 3,
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 22,
+            "cy": -44,
+            "r": 3,
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -70,
+            "x2": 0,
+            "y2": -61,
+            "stroke": "#DC2626",
+            "strokeWidth": 3,
+            "lineCap": "round",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": -13,
+            "y1": -60,
+            "x2": -4,
+            "y2": -61,
+            "stroke": "#0E0A12",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "line",
+            "x1": 4,
+            "y1": -61,
+            "x2": 13,
+            "y2": -60,
+            "stroke": "#0E0A12",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -7,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 9,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -51,
+            "x2": -1.5,
+            "y2": -46,
+            "stroke": "#5E3B33",
+            "strokeWidth": 1.6,
+            "lineCap": "round",
+            "partRole": "head"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -44,
+            "r": 6,
+            "startDeg": 25,
+            "endDeg": 155,
+            "stroke": "#7C2D12",
+            "strokeWidth": 2.2,
+            "partRole": "mouth"
+          }
+        ]
+      },
+      "surya": {
+        "characterId": "surya",
+        "name": "Surya Dev",
+        "role": "storyteller",
+        "style": "custom",
+        "skinTone": "#EDB27A",
+        "voiceProfile": "male_elder",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -55,
+            "r": 40,
+            "fill": "#FBBF24",
+            "opacity": 0.3,
+            "motion": {
+              "type": "pulse",
+              "speed": 0.9,
+              "amp": 0.07
+            },
+            "partRole": "decor"
+          },
+          {
+            "kind": "ring",
+            "cx": 0,
+            "cy": -55,
+            "r": 33,
+            "stroke": "#FFC83D",
+            "strokeWidth": 2.5,
+            "opacity": 0.85,
+            "partRole": "decor"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#B91C1C",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#B91C1C",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#F2751A",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#EDB27A",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": -31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#EDB27A",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#F2751A",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#EDB27A",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": 31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#EDB27A",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                -24
+              ],
+              [
+                24,
+                -24
+              ],
+              [
+                19,
+                38
+              ],
+              [
+                -19,
+                38
+              ]
+            ],
+            "fill": "#F2751A",
+            "partRole": "torso"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -23
+              ],
+              [
+                -10,
+                -24
+              ],
+              [
+                20,
+                28
+              ],
+              [
+                15,
+                36
+              ]
+            ],
+            "fill": "#B91C1C",
+            "opacity": 0.85,
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 35,
+            "w": 40,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#D4A017",
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -29,
+            "w": 13,
+            "h": 14,
+            "borderRadius": 5,
+            "fill": "#EDB27A",
+            "partRole": "neck"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -58,
+            "rx": 25,
+            "ry": 25,
+            "fill": "#4A2008",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -82,
+            "r": 9,
+            "fill": "#4A2008",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": -21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#EDB27A",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#EDB27A",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -52,
+            "r": 22,
+            "fill": "#EDB27A",
+            "partRole": "head"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -58
+              ],
+              [
+                -18,
+                -70
+              ],
+              [
+                -6,
+                -75
+              ],
+              [
+                8,
+                -74
+              ],
+              [
+                19,
+                -68
+              ],
+              [
+                22,
+                -57
+              ],
+              [
+                10,
+                -66
+              ],
+              [
+                -4,
+                -64
+              ],
+              [
+                -13,
+                -66
+              ]
+            ],
+            "fill": "#4A2008",
+            "partRole": "hair"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -20,
+                -68
+              ],
+              [
+                -22,
+                -88
+              ],
+              [
+                -10,
+                -78
+              ],
+              [
+                0,
+                -95
+              ],
+              [
+                10,
+                -78
+              ],
+              [
+                22,
+                -88
+              ],
+              [
+                20,
+                -68
+              ]
+            ],
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -76,
+            "r": 4,
+            "fill": "#E11D48",
+            "partRole": "decor"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -12,
+            "r": 17,
+            "startDeg": 20,
+            "endDeg": 160,
+            "stroke": "#F6C453",
+            "strokeWidth": 4,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": -22,
+            "cy": -44,
+            "r": 3,
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 22,
+            "cy": -44,
+            "r": 3,
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -70,
+            "x2": 0,
+            "y2": -61,
+            "stroke": "#DC2626",
+            "strokeWidth": 3,
+            "lineCap": "round",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": -13,
+            "y1": -60,
+            "x2": -4,
+            "y2": -61,
+            "stroke": "#4A2008",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "line",
+            "x1": 4,
+            "y1": -61,
+            "x2": 13,
+            "y2": -60,
+            "stroke": "#4A2008",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -7,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 9,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -51,
+            "x2": -1.5,
+            "y2": -46,
+            "stroke": "#C07C45",
+            "strokeWidth": 1.6,
+            "lineCap": "round",
+            "partRole": "head"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -44,
+            "r": 6,
+            "startDeg": 25,
+            "endDeg": 155,
+            "stroke": "#7C2D12",
+            "strokeWidth": 2.2,
+            "partRole": "mouth"
+          }
+        ]
+      },
+      "raja": {
+        "characterId": "raja",
+        "name": "Raja",
+        "role": "storyteller",
+        "style": "custom",
+        "skinTone": "#D9A074",
+        "voiceProfile": "male_deep",
+        "customShapes": [
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#3B0A20",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#3B0A20",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#8E1B4A",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": -31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#D9A074",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#8E1B4A",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": 31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#D9A074",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                -24
+              ],
+              [
+                24,
+                -24
+              ],
+              [
+                19,
+                38
+              ],
+              [
+                -19,
+                38
+              ]
+            ],
+            "fill": "#8E1B4A",
+            "partRole": "torso"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -23
+              ],
+              [
+                -10,
+                -24
+              ],
+              [
+                20,
+                28
+              ],
+              [
+                15,
+                36
+              ]
+            ],
+            "fill": "#3B0A20",
+            "opacity": 0.85,
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 35,
+            "w": 40,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#D4A017",
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -29,
+            "w": 13,
+            "h": 14,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "neck"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -58,
+            "rx": 25,
+            "ry": 25,
+            "fill": "#1A1210",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": -21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -52,
+            "r": 22,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -58
+              ],
+              [
+                -18,
+                -70
+              ],
+              [
+                -6,
+                -75
+              ],
+              [
+                8,
+                -74
+              ],
+              [
+                19,
+                -68
+              ],
+              [
+                22,
+                -57
+              ],
+              [
+                10,
+                -66
+              ],
+              [
+                -4,
+                -64
+              ],
+              [
+                -13,
+                -66
+              ]
+            ],
+            "fill": "#1A1210",
+            "partRole": "hair"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -20,
+                -68
+              ],
+              [
+                -22,
+                -88
+              ],
+              [
+                -10,
+                -78
+              ],
+              [
+                0,
+                -95
+              ],
+              [
+                10,
+                -78
+              ],
+              [
+                22,
+                -88
+              ],
+              [
+                20,
+                -68
+              ]
+            ],
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -76,
+            "r": 4,
+            "fill": "#E11D48",
+            "partRole": "decor"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -12,
+            "r": 17,
+            "startDeg": 20,
+            "endDeg": 160,
+            "stroke": "#F6C453",
+            "strokeWidth": 4,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": -22,
+            "cy": -44,
+            "r": 3,
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 22,
+            "cy": -44,
+            "r": 3,
+            "fill": "#F6C453",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -70,
+            "x2": 0,
+            "y2": -61,
+            "stroke": "#DC2626",
+            "strokeWidth": 3,
+            "lineCap": "round",
+            "partRole": "decor"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -14,
+                -40
+              ],
+              [
+                0,
+                -43
+              ],
+              [
+                14,
+                -40
+              ],
+              [
+                8,
+                -26
+              ],
+              [
+                0,
+                -22
+              ],
+              [
+                -8,
+                -26
+              ]
+            ],
+            "fill": "#3B2A22",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": -13,
+            "y1": -60,
+            "x2": -4,
+            "y2": -61,
+            "stroke": "#1A1210",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "line",
+            "x1": 4,
+            "y1": -61,
+            "x2": 13,
+            "y2": -60,
+            "stroke": "#1A1210",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -7,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 9,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -51,
+            "x2": -1.5,
+            "y2": -46,
+            "stroke": "#A8704A",
+            "strokeWidth": 1.6,
+            "lineCap": "round",
+            "partRole": "head"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -44,
+            "r": 6,
+            "startDeg": 25,
+            "endDeg": 155,
+            "stroke": "#7C2D12",
+            "strokeWidth": 2.2,
+            "partRole": "mouth"
+          }
+        ]
+      },
+      "kisan": {
+        "characterId": "kisan",
+        "name": "Kisan",
+        "role": "storyteller",
+        "style": "custom",
+        "skinTone": "#D9A074",
+        "voiceProfile": "male_elder",
+        "customShapes": [
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#8A7452",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "left_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 11,
+            "y": 52,
+            "w": 15,
+            "h": 40,
+            "borderRadius": 7,
+            "fill": "#8A7452",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 13,
+            "cy": 74,
+            "rx": 11,
+            "ry": 5,
+            "fill": "#3A2418",
+            "partRole": "right_leg"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#E8DCC0",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": -31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": -31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#D9A074",
+            "partRole": "left_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 29,
+            "y": 2,
+            "w": 13,
+            "h": 34,
+            "borderRadius": 6,
+            "fill": "#E8DCC0",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 31,
+            "y": 24,
+            "w": 10,
+            "h": 22,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "circle",
+            "cx": 31,
+            "cy": 36,
+            "r": 6,
+            "fill": "#D9A074",
+            "partRole": "right_arm"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                -24
+              ],
+              [
+                24,
+                -24
+              ],
+              [
+                19,
+                38
+              ],
+              [
+                -19,
+                38
+              ]
+            ],
+            "fill": "#E8DCC0",
+            "partRole": "torso"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -23
+              ],
+              [
+                -10,
+                -24
+              ],
+              [
+                20,
+                28
+              ],
+              [
+                15,
+                36
+              ]
+            ],
+            "fill": "#8A7452",
+            "opacity": 0.85,
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 35,
+            "w": 40,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#D4A017",
+            "partRole": "torso"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -29,
+            "w": 13,
+            "h": 14,
+            "borderRadius": 5,
+            "fill": "#D9A074",
+            "partRole": "neck"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -58,
+            "rx": 25,
+            "ry": 25,
+            "fill": "#2A1C14",
+            "partRole": "hair"
+          },
+          {
+            "kind": "circle",
+            "cx": -21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 21,
+            "cy": -52,
+            "r": 5,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -52,
+            "r": 22,
+            "fill": "#D9A074",
+            "partRole": "head"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -22,
+                -58
+              ],
+              [
+                -18,
+                -70
+              ],
+              [
+                -6,
+                -75
+              ],
+              [
+                8,
+                -74
+              ],
+              [
+                19,
+                -68
+              ],
+              [
+                22,
+                -57
+              ],
+              [
+                10,
+                -66
+              ],
+              [
+                -4,
+                -64
+              ],
+              [
+                -13,
+                -66
+              ]
+            ],
+            "fill": "#2A1C14",
+            "partRole": "hair"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -72,
+            "rx": 26,
+            "ry": 12,
+            "fill": "#D9480F",
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -80,
+            "r": 7,
+            "fill": "#D9480F",
+            "partRole": "decor"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -14,
+                -40
+              ],
+              [
+                0,
+                -43
+              ],
+              [
+                14,
+                -40
+              ],
+              [
+                8,
+                -26
+              ],
+              [
+                0,
+                -22
+              ],
+              [
+                -8,
+                -26
+              ]
+            ],
+            "fill": "#3B2A22",
+            "partRole": "decor"
+          },
+          {
+            "kind": "line",
+            "x1": -13,
+            "y1": -60,
+            "x2": -4,
+            "y2": -61,
+            "stroke": "#2A1C14",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "line",
+            "x1": 4,
+            "y1": -61,
+            "x2": 13,
+            "y2": -60,
+            "stroke": "#2A1C14",
+            "strokeWidth": 2.2,
+            "lineCap": "round",
+            "partRole": "eyebrows"
+          },
+          {
+            "kind": "ellipse",
+            "cx": -8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": -7,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 8,
+            "cy": -53,
+            "rx": 5,
+            "ry": 3.8,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -53,
+            "r": 2.6,
+            "fill": "#2B1408",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "circle",
+            "cx": 9,
+            "cy": -54,
+            "r": 0.9,
+            "fill": "#FFFFFF",
+            "partRole": "eyes"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -51,
+            "x2": -1.5,
+            "y2": -46,
+            "stroke": "#A8704A",
+            "strokeWidth": 1.6,
+            "lineCap": "round",
+            "partRole": "head"
+          },
+          {
+            "kind": "arc",
+            "cx": 0,
+            "cy": -44,
+            "r": 6,
+            "startDeg": 25,
+            "endDeg": 155,
+            "stroke": "#7C2D12",
+            "strokeWidth": 2.2,
+            "partRole": "mouth"
+          }
+        ]
+      }
+    },
+    "props": {
+      "saturn": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": 0,
+            "r": 44,
+            "fill": "#F2C879",
+            "opacity": 0.15,
+            "motion": {
+              "type": "pulse",
+              "speed": 1.0,
+              "amp": 0.08
+            }
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": 0,
+            "r": 26,
+            "fill": "#D9A95B",
+            "fillGradient": {
+              "type": "radial",
+              "stops": [
+                {
+                  "offset": 0.0,
+                  "color": "#FCE7B0"
+                },
+                {
+                  "offset": 0.5,
+                  "color": "#C98F3E"
+                },
+                {
+                  "offset": 1.0,
+                  "color": "#6B4423"
+                }
+              ]
+            }
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -8,
+            "rx": 23,
+            "ry": 3,
+            "fill": "#B57F3A",
+            "opacity": 0.6
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": 7,
+            "rx": 24,
+            "ry": 4,
+            "fill": "#EBC985",
+            "opacity": 0.6
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": 3,
+            "rx": 47,
+            "ry": 11,
+            "fill": "rgba(0,0,0,0)",
+            "stroke": "#F6DFA8",
+            "strokeWidth": 4,
+            "opacity": 0.85
+          }
+        ]
+      },
+      "khilone": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": -24,
+            "cy": 8,
+            "r": 12,
+            "fill": "#E11D48"
+          },
+          {
+            "kind": "arc",
+            "cx": -24,
+            "cy": 8,
+            "r": 8,
+            "startDeg": 200,
+            "endDeg": 340,
+            "stroke": "#FFFFFF",
+            "strokeWidth": 2
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 6,
+            "y": 10,
+            "w": 20,
+            "h": 20,
+            "borderRadius": 3,
+            "fill": "#F59E0B"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 6,
+            "y": -8,
+            "w": 15,
+            "h": 15,
+            "borderRadius": 3,
+            "fill": "#22C55E"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 36,
+            "cy": 18,
+            "rx": 17,
+            "ry": 5,
+            "fill": "#C0843F"
+          },
+          {
+            "kind": "circle",
+            "cx": 30,
+            "cy": 11,
+            "r": 7,
+            "fill": "#F9A825"
+          },
+          {
+            "kind": "circle",
+            "cx": 42,
+            "cy": 11,
+            "r": 7,
+            "fill": "#F9A825"
+          },
+          {
+            "kind": "circle",
+            "cx": 36,
+            "cy": 4,
+            "r": 7,
+            "fill": "#FBC02D"
+          }
+        ]
+      },
+      "bahi": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": 0,
+            "r": 44,
+            "fill": "#FFD76A",
+            "opacity": 0.25,
+            "motion": {
+              "type": "pulse",
+              "speed": 1.3,
+              "amp": 0.1
+            }
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                0,
+                -22
+              ],
+              [
+                -38,
+                -28
+              ],
+              [
+                -38,
+                22
+              ],
+              [
+                0,
+                28
+              ]
+            ],
+            "fill": "#FFF3CF",
+            "stroke": "#7A4A12",
+            "strokeWidth": 3,
+            "partRole": "wing"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                0,
+                -22
+              ],
+              [
+                38,
+                -28
+              ],
+              [
+                38,
+                22
+              ],
+              [
+                0,
+                28
+              ]
+            ],
+            "fill": "#FBE7B0",
+            "stroke": "#7A4A12",
+            "strokeWidth": 3,
+            "partRole": "wing"
+          },
+          {
+            "kind": "line",
+            "x1": -32,
+            "y1": -13,
+            "x2": -6,
+            "y2": -14,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": 6,
+            "y1": -13,
+            "x2": 32,
+            "y2": -14,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": -32,
+            "y1": -3,
+            "x2": -6,
+            "y2": -4,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": 6,
+            "y1": -3,
+            "x2": 32,
+            "y2": -4,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": -32,
+            "y1": 7,
+            "x2": -6,
+            "y2": 6,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": 6,
+            "y1": 7,
+            "x2": 32,
+            "y2": 6,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": -32,
+            "y1": 15,
+            "x2": -6,
+            "y2": 14,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": 6,
+            "y1": 15,
+            "x2": 32,
+            "y2": 14,
+            "stroke": "#8B5E24",
+            "strokeWidth": 2,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -22,
+            "x2": 0,
+            "y2": 28,
+            "stroke": "#7A4A12",
+            "strokeWidth": 3,
+            "lineCap": "round"
+          }
+        ]
+      },
+      "tarazu": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -6,
+            "r": 46,
+            "fill": "#FFD76A",
+            "opacity": 0.14,
+            "motion": {
+              "type": "pulse",
+              "speed": 1.0,
+              "amp": 0.08
+            }
+          },
+          {
+            "kind": "line",
+            "x1": 0,
+            "y1": -34,
+            "x2": 0,
+            "y2": 36,
+            "stroke": "#E8B84A",
+            "strokeWidth": 5,
+            "lineCap": "round"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 38,
+            "w": 34,
+            "h": 8,
+            "borderRadius": 3,
+            "fill": "#B7791F"
+          },
+          {
+            "kind": "line",
+            "x1": -36,
+            "y1": -24,
+            "x2": 36,
+            "y2": -24,
+            "stroke": "#F6C453",
+            "strokeWidth": 5,
+            "lineCap": "round"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -34,
+            "r": 6,
+            "fill": "#FFF1A8"
+          },
+          {
+            "kind": "line",
+            "x1": -36,
+            "y1": -24,
+            "x2": -49,
+            "y2": 4,
+            "stroke": "#F6C453",
+            "strokeWidth": 1.6,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": -36,
+            "y1": -24,
+            "x2": -23,
+            "y2": 4,
+            "stroke": "#F6C453",
+            "strokeWidth": 1.6,
+            "lineCap": "round"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -52,
+                4
+              ],
+              [
+                -20,
+                4
+              ],
+              [
+                -27,
+                13
+              ],
+              [
+                -45,
+                13
+              ]
+            ],
+            "fill": "#D69E2E",
+            "stroke": "#7A4A12",
+            "strokeWidth": 1.5
+          },
+          {
+            "kind": "line",
+            "x1": 36,
+            "y1": -24,
+            "x2": 23,
+            "y2": 4,
+            "stroke": "#F6C453",
+            "strokeWidth": 1.6,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": 36,
+            "y1": -24,
+            "x2": 49,
+            "y2": 4,
+            "stroke": "#F6C453",
+            "strokeWidth": 1.6,
+            "lineCap": "round"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                20,
+                4
+              ],
+              [
+                52,
+                4
+              ],
+              [
+                45,
+                13
+              ],
+              [
+                27,
+                13
+              ]
+            ],
+            "fill": "#D69E2E",
+            "stroke": "#7A4A12",
+            "strokeWidth": 1.5
+          }
+        ]
+      },
+      "ped": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": 42,
+            "rx": 42,
+            "ry": 9,
+            "fill": "#5B3A1E"
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": 18,
+            "w": 11,
+            "h": 48,
+            "borderRadius": 4,
+            "fill": "#8B5A2B",
+            "partRole": "tail"
+          },
+          {
+            "kind": "circle",
+            "cx": -22,
+            "cy": -10,
+            "r": 19,
+            "fill": "#2F9E44",
+            "stroke": "#14532D",
+            "strokeWidth": 1.5,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 22,
+            "cy": -10,
+            "r": 19,
+            "fill": "#37B24D",
+            "stroke": "#14532D",
+            "strokeWidth": 1.5,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -30,
+            "r": 24,
+            "fill": "#40C057",
+            "stroke": "#14532D",
+            "strokeWidth": 1.5,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -6,
+            "r": 20,
+            "fill": "#2B8A3E",
+            "stroke": "#14532D",
+            "strokeWidth": 1.5,
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": -24,
+            "cy": -14,
+            "r": 4.5,
+            "fill": "#FFC83D",
+            "motion": {
+              "type": "pulse",
+              "speed": 1.5,
+              "amp": 0.15
+            },
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 8,
+            "cy": -38,
+            "r": 4.5,
+            "fill": "#FFC83D",
+            "motion": {
+              "type": "pulse",
+              "speed": 1.5,
+              "amp": 0.15
+            },
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": 20,
+            "cy": -6,
+            "r": 4.5,
+            "fill": "#FFC83D",
+            "motion": {
+              "type": "pulse",
+              "speed": 1.5,
+              "amp": 0.15
+            },
+            "partRole": "decor"
+          },
+          {
+            "kind": "circle",
+            "cx": -4,
+            "cy": -12,
+            "r": 4.5,
+            "fill": "#FFC83D",
+            "motion": {
+              "type": "pulse",
+              "speed": 1.5,
+              "amp": 0.15
+            },
+            "partRole": "decor"
+          }
+        ]
+      },
+      "beej": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": 0,
+            "r": 12,
+            "fill": "#FFD76A",
+            "opacity": 0.3,
+            "motion": {
+              "type": "pulse",
+              "speed": 2,
+              "amp": 0.2
+            }
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": 0,
+            "rx": 5,
+            "ry": 7,
+            "fill": "#A16207",
+            "stroke": "#FFF1A8",
+            "strokeWidth": 1.5
+          }
+        ]
+      },
+      "laptop": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -10,
+            "r": 36,
+            "fill": "#7DD3FC",
+            "opacity": 0.15
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -12,
+            "w": 62,
+            "h": 40,
+            "borderRadius": 4,
+            "fill": "#1F2937",
+            "stroke": "#94A3B8",
+            "strokeWidth": 2
+          },
+          {
+            "kind": "rounded_rect",
+            "anchor": "center",
+            "x": 0,
+            "y": -12,
+            "w": 52,
+            "h": 30,
+            "borderRadius": 2,
+            "fill": "#7DD3FC"
+          },
+          {
+            "kind": "line",
+            "x1": -20,
+            "y1": -21,
+            "x2": 10,
+            "y2": -21,
+            "stroke": "#0C4A6E",
+            "strokeWidth": 2.5,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": -20,
+            "y1": -13,
+            "x2": 20,
+            "y2": -13,
+            "stroke": "#0C4A6E",
+            "strokeWidth": 2.5,
+            "lineCap": "round"
+          },
+          {
+            "kind": "line",
+            "x1": -20,
+            "y1": -5,
+            "x2": 0,
+            "y2": -5,
+            "stroke": "#0C4A6E",
+            "strokeWidth": 2.5,
+            "lineCap": "round"
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -40,
+                9
+              ],
+              [
+                40,
+                9
+              ],
+              [
+                48,
+                20
+              ],
+              [
+                -48,
+                20
+              ]
+            ],
+            "fill": "#64748B"
+          }
+        ]
+      },
+      "diya": {
+        "type": "custom",
+        "customShapes": [
+          {
+            "kind": "circle",
+            "cx": 0,
+            "cy": -14,
+            "r": 26,
+            "fill": "#FFB020",
+            "opacity": 0.28,
+            "motion": {
+              "type": "pulse",
+              "speed": 2,
+              "amp": 0.14
+            }
+          },
+          {
+            "kind": "polygon",
+            "points": [
+              [
+                -24,
+                0
+              ],
+              [
+                24,
+                0
+              ],
+              [
+                14,
+                16
+              ],
+              [
+                -14,
+                16
+              ]
+            ],
+            "fill": "#B45309",
+            "stroke": "#FDE68A",
+            "strokeWidth": 2
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -12,
+            "rx": 6,
+            "ry": 13,
+            "fill": "#FF9F1C",
+            "surfaceDeform": "flame"
+          },
+          {
+            "kind": "ellipse",
+            "cx": 0,
+            "cy": -9,
+            "rx": 3,
+            "ry": 7,
+            "fill": "#FFF3B0",
+            "surfaceDeform": "flame"
+          }
+        ]
+      }
+    },
+    "media": {},
+    "fonts": {
+      "display": {
+        "family": "Noto Sans Devanagari"
+      },
+      "body": {
+        "family": "Plus Jakarta Sans"
+      }
+    }
+  },
+  "shots": [
+    {
+      "title": "",
+      "badge": "",
+      "narration": "क्या आपने कभी सोचा है कि सभी ग्रहों में सिर्फ़ शनि देव को ही न्याय का देवता क्यों कहा जाता है?",
+      "captionText": "क्या आपने कभी सोचा है कि सभी ग्रहों में सिर्फ़ शनि देव को ही न्याय का देवता क्यों कहा जाता है?",
+      "durationSec": 6.3,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#050A1F"
+          },
+          {
+            "offset": 0.5,
+            "color": "#14234D"
+          },
+          {
+            "offset": 1.0,
+            "color": "#2B1F4E"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 12,
+          "cy": 9,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 49,
+          "cy": 16,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 86,
+          "cy": 23,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 30,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 63,
+          "cy": 37,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 3,
+          "cy": 44,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 40,
+          "cy": 5,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 12,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 17,
+          "cy": 19,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 54,
+          "cy": 26,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 91,
+          "cy": 33,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 31,
+          "cy": 40,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 68,
+          "cy": 47,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 8,
+          "cy": 8,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 45,
+          "cy": 15,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 82,
+          "cy": 22,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 22,
+          "cy": 29,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 59,
+          "cy": 36,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 96,
+          "cy": 43,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 36,
+          "cy": 4,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 73,
+          "cy": 11,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 13,
+          "cy": 18,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 25,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 87,
+          "cy": 32,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 27,
+          "cy": 39,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 64,
+          "cy": 46,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#121833"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#0A0F22"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "ravi",
+          "assetRef": "ravi",
+          "x": 0.32,
+          "y": 0.76,
+          "scale": 1.2,
+          "pose": "standing",
+          "expression": "thinking",
+          "facialExpression": "focused",
+          "action": "thinking"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "saturn",
+          "x": 0.68,
+          "y": 0.27,
+          "scale": 1.6,
+          "fromX": 0.9,
+          "toX": 0.68
+        }
+      ],
+      "ambientEffect": "fireflies",
+      "sfx": "wind",
+      "sfxVolume": 0.3,
+      "transition": "cut",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 56,
+          "y": 42,
+          "zoom": 1.14,
+          "easing": "ease_in_out"
+        }
+      ],
+      "shotId": "shot_1",
+      "speakerCharacterId": "shani",
+      "startSec": 0.0,
+      "endSec": 6.3
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "पौराणिक कथा के अनुसार, बालपन में शनि देव का मन संसार के सुखों से दूर, केवल तप और सत्य में लगा रहता था।",
+      "captionText": "पौराणिक कथा के अनुसार, बालपन में शनि देव का मन संसार के सुखों से दूर, केवल तप और सत्य में लगा रहता था।",
+      "durationSec": 7.94,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#2B2A6B"
+          },
+          {
+            "offset": 0.5,
+            "color": "#C65D5B"
+          },
+          {
+            "offset": 1.0,
+            "color": "#F8B26A"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 78,
+          "cy": 26,
+          "r": 13.299999999999999,
+          "fill": "#FFC83D",
+          "opacity": 0.16,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.0,
+            "amp": 0.08
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 78,
+          "cy": 26,
+          "r": 9.450000000000001,
+          "fill": "#FFB020",
+          "opacity": 0.3,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.4,
+            "amp": 0.05
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 78,
+          "cy": 26,
+          "r": 7,
+          "fill": "#FFE08A",
+          "fillGradient": {
+            "type": "radial",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": "#FFFBE6"
+              },
+              {
+                "offset": 0.5,
+                "color": "#FFD256"
+              },
+              {
+                "offset": 1.0,
+                "color": "#FF9F1C"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#4A2C52"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#2F4A2A"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 10,
+          "y": 58,
+          "w": 6,
+          "h": 42,
+          "borderRadius": 3,
+          "fill": "#3B2416"
+        },
+        {
+          "kind": "circle",
+          "cx": 6,
+          "cy": 33,
+          "r": 13,
+          "fill": "#14532D"
+        },
+        {
+          "kind": "circle",
+          "cx": 19,
+          "cy": 29,
+          "r": 12,
+          "fill": "#166534"
+        },
+        {
+          "kind": "circle",
+          "cx": 11,
+          "cy": 21,
+          "r": 11,
+          "fill": "#1B7A3A"
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 37,
+          "r": 9,
+          "fill": "#14532D"
+        },
+        {
+          "kind": "line",
+          "x1": 18,
+          "y1": 38,
+          "x2": 18,
+          "y2": 52,
+          "stroke": "#5C4326",
+          "strokeWidth": 1.5,
+          "lineCap": "round"
+        },
+        {
+          "kind": "line",
+          "x1": 23,
+          "y1": 38,
+          "x2": 23,
+          "y2": 52,
+          "stroke": "#5C4326",
+          "strokeWidth": 1.5,
+          "lineCap": "round"
+        },
+        {
+          "kind": "line",
+          "x1": 28,
+          "y1": 38,
+          "x2": 28,
+          "y2": 52,
+          "stroke": "#5C4326",
+          "strokeWidth": 1.5,
+          "lineCap": "round"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "bal_shani",
+          "assetRef": "bal_shani",
+          "x": 0.54,
+          "y": 0.72,
+          "scale": 1.15,
+          "pose": "meditating",
+          "expression": "calm",
+          "facialExpression": "neutral",
+          "action": "meditating"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "khilone",
+          "x": 0.84,
+          "y": 0.74,
+          "scale": 0.9
+        },
+        {
+          "type": "custom",
+          "assetRef": "diya",
+          "x": 0.2,
+          "y": 0.74,
+          "scale": 0.8
+        }
+      ],
+      "ambientEffect": "sun_dust",
+      "sfx": "temple_bell",
+      "sfxVolume": 0.3,
+      "transition": "smooth_fade",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.25,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.02,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "spark",
+          "count": 18,
+          "vy": -0.08,
+          "size": 4,
+          "color": "#FFE9A8",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_2",
+      "speakerCharacterId": "shani",
+      "startSec": 6.3,
+      "endSec": 14.24
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "एक दिन जब स्वयं सूर्य देव ने उनका तेज़ और न्याय पर अडिग स्वभाव देखा,",
+      "captionText": "एक दिन जब स्वयं सूर्य देव ने उनका तेज़ और न्याय पर अडिग स्वभाव देखा,",
+      "durationSec": 5.51,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#2B2A6B"
+          },
+          {
+            "offset": 0.5,
+            "color": "#C65D5B"
+          },
+          {
+            "offset": 1.0,
+            "color": "#F8B26A"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 30,
+          "cy": 52,
+          "r": 24,
+          "fill": "#FBBF24",
+          "opacity": 0.14,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.1,
+            "amp": 0.08
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 21,
+          "r": 20.9,
+          "fill": "#FFC83D",
+          "opacity": 0.16,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.0,
+            "amp": 0.08
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 21,
+          "r": 14.850000000000001,
+          "fill": "#FFB020",
+          "opacity": 0.3,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.4,
+            "amp": 0.05
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 21,
+          "r": 11,
+          "fill": "#FFE08A",
+          "fillGradient": {
+            "type": "radial",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": "#FFFBE6"
+              },
+              {
+                "offset": 0.5,
+                "color": "#FFD256"
+              },
+              {
+                "offset": 1.0,
+                "color": "#FF9F1C"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#5A3052"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#35502C"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "surya",
+          "assetRef": "surya",
+          "x": 0.3,
+          "y": 0.7,
+          "scale": 1.15,
+          "pose": "standing",
+          "expression": "surprised",
+          "facialExpression": "shocked",
+          "action": "idle",
+          "fromX": 0.02,
+          "toX": 0.3,
+          "facing": "right"
+        },
+        {
+          "characterId": "bal_shani",
+          "assetRef": "bal_shani",
+          "x": 0.72,
+          "y": 0.74,
+          "scale": 0.95,
+          "pose": "meditating",
+          "expression": "confident",
+          "facialExpression": "confident",
+          "action": "meditating"
+        }
+      ],
+      "props": [],
+      "ambientEffect": "divine_aura",
+      "sfx": "sparkle",
+      "sfxVolume": 0.3,
+      "transition": "flash_impact",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 55,
+          "y": 52,
+          "zoom": 1.16,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "spark",
+          "count": 18,
+          "vy": -0.08,
+          "size": 4,
+          "color": "#FFD76A",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_3",
+      "speakerCharacterId": "shani",
+      "startSec": 14.24,
+      "endSec": 19.75
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "तो उन्हें सभी प्राणियों के कर्मों का लेखा-जोखा सौंप दिया।",
+      "captionText": "तो उन्हें सभी प्राणियों के कर्मों का लेखा-जोखा सौंप दिया।",
+      "durationSec": 3.31,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#070720"
+          },
+          {
+            "offset": 0.5,
+            "color": "#1B1552"
+          },
+          {
+            "offset": 1.0,
+            "color": "#3A2168"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 12,
+          "cy": 9,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 49,
+          "cy": 16,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 86,
+          "cy": 23,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 30,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 63,
+          "cy": 37,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 3,
+          "cy": 44,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 40,
+          "cy": 5,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 12,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 17,
+          "cy": 19,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 54,
+          "cy": 26,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 91,
+          "cy": 33,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 31,
+          "cy": 40,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 68,
+          "cy": 47,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 8,
+          "cy": 8,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 45,
+          "cy": 15,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 82,
+          "cy": 22,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 22,
+          "cy": 29,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 59,
+          "cy": 36,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 20,
+          "cy": 17,
+          "r": 11.399999999999999,
+          "fill": "#FFC83D",
+          "opacity": 0.16,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.0,
+            "amp": 0.08
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 20,
+          "cy": 17,
+          "r": 8.100000000000001,
+          "fill": "#FFB020",
+          "opacity": 0.3,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.4,
+            "amp": 0.05
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 20,
+          "cy": 17,
+          "r": 6,
+          "fill": "#FFE08A",
+          "fillGradient": {
+            "type": "radial",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": "#FFFBE6"
+              },
+              {
+                "offset": 0.5,
+                "color": "#FFD256"
+              },
+              {
+                "offset": 1.0,
+                "color": "#FF9F1C"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#1D1745"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#120E2E"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "surya",
+          "assetRef": "surya",
+          "x": 0.22,
+          "y": 0.74,
+          "scale": 1.05,
+          "pose": "standing",
+          "expression": "happy",
+          "facialExpression": "happy",
+          "action": "explaining",
+          "facing": "right"
+        },
+        {
+          "characterId": "bal_shani",
+          "assetRef": "bal_shani",
+          "x": 0.78,
+          "y": 0.74,
+          "scale": 1.0,
+          "pose": "standing",
+          "expression": "serious",
+          "facialExpression": "focused",
+          "action": "namaste",
+          "facing": "left"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "bahi",
+          "x": 0.34,
+          "y": 0.45,
+          "scale": 0.9,
+          "trajectory": {
+            "type": "arc",
+            "startT": 0.15,
+            "endT": 0.75,
+            "toX": 0.66,
+            "toY": 0.56,
+            "arcHeight": 0.14
+          }
+        }
+      ],
+      "ambientEffect": "sparks",
+      "sfx": "chime",
+      "sfxVolume": 0.3,
+      "transition": "smooth_fade",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 56,
+          "y": 55,
+          "zoom": 1.18,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "star",
+          "count": 14,
+          "vy": -0.08,
+          "size": 4,
+          "color": "#FFE9A8",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_4",
+      "speakerCharacterId": "shani",
+      "startSec": 19.75,
+      "endSec": 23.06
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "तब शनि देव ने एक ही नियम रखा।",
+      "captionText": "तब शनि देव ने एक ही नियम रखा।",
+      "durationSec": 2.28,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#070720"
+          },
+          {
+            "offset": 0.5,
+            "color": "#1B1552"
+          },
+          {
+            "offset": 1.0,
+            "color": "#3A2168"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 50,
+          "r": 28,
+          "fill": "#818CF8",
+          "opacity": 0.18,
+          "motion": {
+            "type": "pulse",
+            "speed": 0.9,
+            "amp": 0.06
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 12,
+          "cy": 9,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 49,
+          "cy": 16,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 86,
+          "cy": 23,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 30,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 63,
+          "cy": 37,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 3,
+          "cy": 44,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 40,
+          "cy": 5,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 12,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 17,
+          "cy": 19,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 54,
+          "cy": 26,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 91,
+          "cy": 33,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 31,
+          "cy": 40,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 68,
+          "cy": 47,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 8,
+          "cy": 8,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 45,
+          "cy": 15,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 82,
+          "cy": 22,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 22,
+          "cy": 29,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 59,
+          "cy": 36,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 96,
+          "cy": 43,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 36,
+          "cy": 4,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 73,
+          "cy": 11,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 13,
+          "cy": 18,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 25,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 87,
+          "cy": 32,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 27,
+          "cy": 39,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 64,
+          "cy": 46,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              28,
+              78
+            ],
+            [
+              30,
+              42
+            ],
+            [
+              50,
+              31
+            ],
+            [
+              70,
+              42
+            ],
+            [
+              72,
+              78
+            ]
+          ],
+          "fill": "#3A2A0E",
+          "stroke": "#F6C453",
+          "strokeWidth": 3
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              18,
+              80
+            ],
+            [
+              82,
+              80
+            ],
+            [
+              88,
+              100
+            ],
+            [
+              12,
+              100
+            ]
+          ],
+          "fill": "#2A1D4E",
+          "stroke": "#F6C453",
+          "strokeWidth": 2
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "shani",
+          "assetRef": "shani",
+          "x": 0.5,
+          "y": 0.73,
+          "scale": 1.45,
+          "pose": "standing",
+          "expression": "serious",
+          "facialExpression": "confident",
+          "action": "idle"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "tarazu",
+          "x": 0.82,
+          "y": 0.38,
+          "scale": 0.85
+        }
+      ],
+      "ambientEffect": "divine_aura",
+      "sfx": "thunder",
+      "sfxVolume": 0.3,
+      "transition": "zoom_through",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.35,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 50,
+          "y": 48,
+          "zoom": 1.05,
+          "easing": "ease_in_out"
+        }
+      ],
+      "shotId": "shot_5",
+      "speakerCharacterId": "shani",
+      "startSec": 23.06,
+      "endSec": 25.34
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "यहाँ न किसी का पद बड़ा होगा, न किसी का नाम।",
+      "captionText": "यहाँ न किसी का पद बड़ा होगा, न किसी का नाम।",
+      "durationSec": 3.25,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#070720"
+          },
+          {
+            "offset": 0.5,
+            "color": "#1B1552"
+          },
+          {
+            "offset": 1.0,
+            "color": "#3A2168"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 12,
+          "cy": 9,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 49,
+          "cy": 16,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 86,
+          "cy": 23,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 30,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 63,
+          "cy": 37,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 3,
+          "cy": 44,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 40,
+          "cy": 5,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 12,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 17,
+          "cy": 19,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 54,
+          "cy": 26,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 91,
+          "cy": 33,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 31,
+          "cy": 40,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 68,
+          "cy": 47,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 8,
+          "cy": 8,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 45,
+          "cy": 15,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 82,
+          "cy": 22,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 22,
+          "cy": 29,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 59,
+          "cy": 36,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 50,
+          "y": 89,
+          "w": 100,
+          "h": 22,
+          "borderRadius": 0,
+          "fill": "#1A1440"
+        },
+        {
+          "kind": "line",
+          "x1": 12,
+          "y1": 70,
+          "x2": 88,
+          "y2": 70,
+          "stroke": "#F6C453",
+          "strokeWidth": 2,
+          "lineCap": "round",
+          "opacity": 0.7
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "raja",
+          "assetRef": "raja",
+          "x": 0.2,
+          "y": 0.72,
+          "scale": 0.95,
+          "pose": "standing",
+          "expression": "serious",
+          "facialExpression": "neutral",
+          "action": "namaste",
+          "facing": "right"
+        },
+        {
+          "characterId": "kisan",
+          "assetRef": "kisan",
+          "x": 0.8,
+          "y": 0.72,
+          "scale": 0.95,
+          "pose": "standing",
+          "expression": "calm",
+          "facialExpression": "neutral",
+          "action": "namaste",
+          "facing": "left"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "tarazu",
+          "x": 0.5,
+          "y": 0.38,
+          "scale": 1.6
+        }
+      ],
+      "ambientEffect": "divine_aura",
+      "sfx": "bell",
+      "sfxVolume": 0.3,
+      "transition": "cut",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.12,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        }
+      ],
+      "shotId": "shot_6",
+      "speakerCharacterId": "shani",
+      "startSec": 25.34,
+      "endSec": 28.59
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "हर किसी को वही मिलेगा, जो उसने अपने कर्मों से बोया है।",
+      "captionText": "हर किसी को वही मिलेगा, जो उसने अपने कर्मों से बोया है।",
+      "durationSec": 3.69,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#3B5BA9"
+          },
+          {
+            "offset": 0.5,
+            "color": "#F39C6B"
+          },
+          {
+            "offset": 1.0,
+            "color": "#FFE1A0"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 76,
+          "cy": 22,
+          "r": 11.399999999999999,
+          "fill": "#FFC83D",
+          "opacity": 0.16,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.0,
+            "amp": 0.08
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 76,
+          "cy": 22,
+          "r": 8.100000000000001,
+          "fill": "#FFB020",
+          "opacity": 0.3,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.4,
+            "amp": 0.05
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 76,
+          "cy": 22,
+          "r": 6,
+          "fill": "#FFE08A",
+          "fillGradient": {
+            "type": "radial",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": "#FFFBE6"
+              },
+              {
+                "offset": 0.5,
+                "color": "#FFD256"
+              },
+              {
+                "offset": 1.0,
+                "color": "#FF9F1C"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#587D3A"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#3F5F28"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "kisan",
+          "assetRef": "kisan",
+          "x": 0.24,
+          "y": 0.74,
+          "scale": 1.05,
+          "pose": "standing",
+          "expression": "happy",
+          "facialExpression": "happy",
+          "action": "pointing",
+          "facing": "right"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "ped",
+          "x": 0.66,
+          "y": 0.62,
+          "scale": 1.9,
+          "partKeyframes": [
+            {
+              "t": 0,
+              "partRole": "tail",
+              "scale": 0.02
+            },
+            {
+              "t": 0.3,
+              "partRole": "tail",
+              "scale": 0.02
+            },
+            {
+              "t": 0.6,
+              "partRole": "tail",
+              "scale": 1
+            },
+            {
+              "t": 0,
+              "partRole": "decor",
+              "scale": 0.02
+            },
+            {
+              "t": 0.55,
+              "partRole": "decor",
+              "scale": 0.02
+            },
+            {
+              "t": 0.95,
+              "partRole": "decor",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "type": "custom",
+          "assetRef": "beej",
+          "x": 0.34,
+          "y": 0.56,
+          "scale": 1.0,
+          "trajectory": {
+            "type": "arc",
+            "startT": 0.05,
+            "endT": 0.35,
+            "toX": 0.66,
+            "toY": 0.72,
+            "arcHeight": 0.12
+          }
+        }
+      ],
+      "ambientEffect": "petals",
+      "sfx": "sparkle",
+      "sfxVolume": 0.3,
+      "transition": "smooth_fade",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.2,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 55,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "leaf",
+          "count": 12,
+          "vy": 0.05,
+          "size": 4,
+          "color": "#FFD76A",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_7",
+      "speakerCharacterId": "shani",
+      "startSec": 28.59,
+      "endSec": 32.28
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "आज के जीवन की सीधी सीख यही है। अगर आप सही नीयत और मेहनत से काम कर रहे हैं,",
+      "captionText": "आज के जीवन की सीधी सीख यही है। अगर आप सही नीयत और मेहनत से काम कर रहे हैं,",
+      "durationSec": 5.92,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#101828"
+          },
+          {
+            "offset": 0.5,
+            "color": "#1F2A44"
+          },
+          {
+            "offset": 1.0,
+            "color": "#2E2A3F"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 72,
+          "y": 31,
+          "w": 38,
+          "h": 26,
+          "borderRadius": 2,
+          "fill": "#0B1E3F",
+          "stroke": "#8D6E63",
+          "strokeWidth": 4
+        },
+        {
+          "kind": "circle",
+          "cx": 81,
+          "cy": 24,
+          "r": 3.5,
+          "fill": "#FDF6D8"
+        },
+        {
+          "kind": "line",
+          "x1": 72,
+          "y1": 18,
+          "x2": 72,
+          "y2": 44,
+          "stroke": "#8D6E63",
+          "strokeWidth": 3,
+          "lineCap": "round"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 58,
+          "y": 39,
+          "w": 3,
+          "h": 3,
+          "borderRadius": 0,
+          "fill": "#FFD166"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 64,
+          "y": 35,
+          "w": 3,
+          "h": 3,
+          "borderRadius": 0,
+          "fill": "#FFD166"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 78,
+          "y": 40,
+          "w": 3,
+          "h": 3,
+          "borderRadius": 0,
+          "fill": "#FFD166"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 86,
+          "y": 37,
+          "w": 3,
+          "h": 3,
+          "borderRadius": 0,
+          "fill": "#FFD166"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 50,
+          "y": 89,
+          "w": 100,
+          "h": 22,
+          "borderRadius": 0,
+          "fill": "#3B2A22"
+        },
+        {
+          "kind": "rounded_rect",
+          "anchor": "center",
+          "x": 66,
+          "y": 74.5,
+          "w": 38,
+          "h": 4.2,
+          "borderRadius": 1.2,
+          "fill": "#5C4033",
+          "stroke": "#8D6E63",
+          "strokeWidth": 1.2
+        },
+        {
+          "kind": "rect",
+          "anchor": "center",
+          "x": 52,
+          "y": 82,
+          "w": 3,
+          "h": 12,
+          "fill": "#3E2723"
+        },
+        {
+          "kind": "rect",
+          "anchor": "center",
+          "x": 80,
+          "y": 82,
+          "w": 3,
+          "h": 12,
+          "fill": "#3E2723"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "ravi",
+          "assetRef": "ravi",
+          "x": 0.36,
+          "y": 0.73,
+          "scale": 1.3,
+          "pose": "seated",
+          "expression": "serious",
+          "facialExpression": "focused",
+          "action": "working_laptop"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "laptop",
+          "x": 0.66,
+          "y": 0.7,
+          "scale": 1.25
+        },
+        {
+          "type": "custom",
+          "assetRef": "diya",
+          "x": 0.14,
+          "y": 0.67,
+          "scale": 0.75
+        }
+      ],
+      "ambientEffect": "none",
+      "sfx": "whoosh",
+      "sfxVolume": 0.3,
+      "transition": "blur_dissolve",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 45,
+          "y": 58,
+          "zoom": 1.18,
+          "easing": "ease_in_out"
+        }
+      ],
+      "shotId": "shot_8",
+      "speakerCharacterId": "shani",
+      "startSec": 32.28,
+      "endSec": 38.2
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "तो शनि देव से डरने की नहीं, बल्कि धैर्य रखने की ज़रूरत है।",
+      "captionText": "तो शनि देव से डरने की नहीं, बल्कि धैर्य रखने की ज़रूरत है।",
+      "durationSec": 3.63,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#050A1F"
+          },
+          {
+            "offset": 0.5,
+            "color": "#14234D"
+          },
+          {
+            "offset": 1.0,
+            "color": "#2B1F4E"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 12,
+          "cy": 9,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 49,
+          "cy": 16,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 86,
+          "cy": 23,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 30,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 63,
+          "cy": 37,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 3,
+          "cy": 44,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 40,
+          "cy": 5,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 12,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 17,
+          "cy": 19,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 54,
+          "cy": 26,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 91,
+          "cy": 33,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 31,
+          "cy": 40,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 68,
+          "cy": 47,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 8,
+          "cy": 8,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 45,
+          "cy": 15,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 82,
+          "cy": 22,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 22,
+          "cy": 29,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 59,
+          "cy": 36,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 96,
+          "cy": 43,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 36,
+          "cy": 4,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 73,
+          "cy": 11,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 13,
+          "cy": 18,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 25,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 87,
+          "cy": 32,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 27,
+          "cy": 39,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 64,
+          "cy": 46,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#121833"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#0A0F22"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "shani",
+          "assetRef": "shani",
+          "x": 0.68,
+          "y": 0.5,
+          "scale": 1.15,
+          "pose": "standing",
+          "expression": "calm",
+          "facialExpression": "happy",
+          "action": "idle",
+          "floating": true
+        },
+        {
+          "characterId": "ravi",
+          "assetRef": "ravi",
+          "x": 0.26,
+          "y": 0.76,
+          "scale": 1.05,
+          "pose": "standing",
+          "expression": "calm",
+          "facialExpression": "happy",
+          "action": "namaste",
+          "facing": "right"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "diya",
+          "x": 0.55,
+          "y": 0.73,
+          "scale": 0.9
+        }
+      ],
+      "ambientEffect": "fireflies",
+      "sfx": "temple_bell",
+      "sfxVolume": 0.3,
+      "transition": "smooth_fade",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.15,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 50,
+          "y": 48,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "spark",
+          "count": 18,
+          "vy": -0.08,
+          "size": 4,
+          "color": "#9DB4FF",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_9",
+      "speakerCharacterId": "shani",
+      "startSec": 38.2,
+      "endSec": 41.83
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "देर ज़रूर हो सकती है, पर आपका हक कोई नहीं रोक सकता।",
+      "captionText": "देर ज़रूर हो सकती है, पर आपका हक कोई नहीं रोक सकता।",
+      "durationSec": 3.99,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#3B5BA9"
+          },
+          {
+            "offset": 0.5,
+            "color": "#F39C6B"
+          },
+          {
+            "offset": 1.0,
+            "color": "#FFE1A0"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 34,
+          "cy": 54,
+          "r": 22,
+          "fill": "#FDE68A",
+          "opacity": 0.18,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.2,
+            "amp": 0.07
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 27,
+          "r": 19.0,
+          "fill": "#FFC83D",
+          "opacity": 0.16,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.0,
+            "amp": 0.08
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 27,
+          "r": 13.5,
+          "fill": "#FFB020",
+          "opacity": 0.3,
+          "motion": {
+            "type": "pulse",
+            "speed": 1.4,
+            "amp": 0.05
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 27,
+          "r": 10,
+          "fill": "#FFE08A",
+          "fillGradient": {
+            "type": "radial",
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": "#FFFBE6"
+              },
+              {
+                "offset": 0.5,
+                "color": "#FFD256"
+              },
+              {
+                "offset": 1.0,
+                "color": "#FF9F1C"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              72
+            ],
+            [
+              18,
+              60
+            ],
+            [
+              38,
+              71
+            ],
+            [
+              62,
+              57
+            ],
+            [
+              83,
+              70
+            ],
+            [
+              100,
+              62
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#6B8E4E"
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              0,
+              82
+            ],
+            [
+              30,
+              77
+            ],
+            [
+              62,
+              82
+            ],
+            [
+              100,
+              76
+            ],
+            [
+              100,
+              100
+            ],
+            [
+              0,
+              100
+            ]
+          ],
+          "fill": "#476B2F"
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "ravi",
+          "assetRef": "ravi",
+          "x": 0.34,
+          "y": 0.75,
+          "scale": 1.25,
+          "pose": "standing",
+          "expression": "confident",
+          "facialExpression": "confident",
+          "action": "celebrating",
+          "facing": "front"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "ped",
+          "x": 0.76,
+          "y": 0.63,
+          "scale": 1.5
+        }
+      ],
+      "ambientEffect": "sun_dust",
+      "sfx": "chime",
+      "sfxVolume": 0.3,
+      "transition": "smooth_fade",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 46,
+          "y": 46,
+          "zoom": 1.14,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "petal",
+          "count": 16,
+          "vy": 0.04,
+          "size": 4,
+          "color": "#FFF1A8",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_10",
+      "speakerCharacterId": "shani",
+      "startSec": 41.83,
+      "endSec": 45.82
+    },
+    {
+      "title": "",
+      "badge": "",
+      "narration": "अगर यह सीख अच्छी लगी तो कमेंट में जय शनि देव लिखें, और ऐसी ही पौराणिक कहानियों के लिए फ़ॉलो करें।",
+      "captionText": "अगर यह सीख अच्छी लगी तो कमेंट में जय शनि देव लिखें, और ऐसी ही पौराणिक कहानियों के लिए फ़ॉलो करें।",
+      "durationSec": 6.45,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "canvasGradient": {
+        "type": "linear",
+        "stops": [
+          {
+            "offset": 0.0,
+            "color": "#070720"
+          },
+          {
+            "offset": 0.5,
+            "color": "#1B1552"
+          },
+          {
+            "offset": 1.0,
+            "color": "#3A2168"
+          }
+        ],
+        "angleDeg": 180
+      },
+      "backgroundShapes": [
+        {
+          "kind": "circle",
+          "cx": 12,
+          "cy": 9,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 49,
+          "cy": 16,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 86,
+          "cy": 23,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 26,
+          "cy": 30,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 63,
+          "cy": 37,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 3,
+          "cy": 44,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 40,
+          "cy": 5,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 12,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 17,
+          "cy": 19,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 54,
+          "cy": 26,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 91,
+          "cy": 33,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 31,
+          "cy": 40,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 68,
+          "cy": 47,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 8,
+          "cy": 8,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 45,
+          "cy": 15,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 82,
+          "cy": 22,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 22,
+          "cy": 29,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 59,
+          "cy": 36,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 96,
+          "cy": 43,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 36,
+          "cy": 4,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 73,
+          "cy": 11,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 13,
+          "cy": 18,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 50,
+          "cy": 25,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.8
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 87,
+          "cy": 32,
+          "r": 0.71,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 2.2
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 27,
+          "cy": 39,
+          "r": 0.35,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.0
+          }
+        },
+        {
+          "kind": "circle",
+          "cx": 64,
+          "cy": 46,
+          "r": 0.53,
+          "fill": "#FFF6D5",
+          "opacity": 0.8,
+          "motion": {
+            "type": "flicker",
+            "speed": 1.4
+          }
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              28,
+              78
+            ],
+            [
+              30,
+              42
+            ],
+            [
+              50,
+              31
+            ],
+            [
+              70,
+              42
+            ],
+            [
+              72,
+              78
+            ]
+          ],
+          "fill": "#3A2A0E",
+          "stroke": "#F6C453",
+          "strokeWidth": 3
+        },
+        {
+          "kind": "polygon",
+          "points": [
+            [
+              18,
+              80
+            ],
+            [
+              82,
+              80
+            ],
+            [
+              88,
+              100
+            ],
+            [
+              12,
+              100
+            ]
+          ],
+          "fill": "#2A1D4E",
+          "stroke": "#F6C453",
+          "strokeWidth": 2
+        },
+        {
+          "kind": "badge",
+          "text": "जय शनि देव",
+          "x": 50,
+          "y": 17,
+          "w": 58,
+          "h": 7.5,
+          "borderRadius": 14,
+          "fill": "#F6C453",
+          "textColor": "#1A1020",
+          "fontSize": 24,
+          "stroke": "#FFF6D5",
+          "strokeWidth": 2
+        }
+      ],
+      "characters": [
+        {
+          "characterId": "shani",
+          "assetRef": "shani",
+          "x": 0.5,
+          "y": 0.73,
+          "scale": 1.3,
+          "pose": "standing",
+          "expression": "happy",
+          "facialExpression": "happy",
+          "action": "waving"
+        }
+      ],
+      "props": [
+        {
+          "type": "custom",
+          "assetRef": "diya",
+          "x": 0.16,
+          "y": 0.72,
+          "scale": 1.0
+        },
+        {
+          "type": "custom",
+          "assetRef": "diya",
+          "x": 0.84,
+          "y": 0.72,
+          "scale": 1.0
+        }
+      ],
+      "ambientEffect": "flower_shower",
+      "sfx": "temple_bell",
+      "sfxVolume": 0.3,
+      "transition": "smooth_fade",
+      "renderMode": "volumetric_25d",
+      "lightDirectionDeg": 315,
+      "depthOfField": false,
+      "cameraKeyframes": [
+        {
+          "t": 0,
+          "x": 50,
+          "y": 50,
+          "zoom": 1.0,
+          "easing": "ease_in_out"
+        },
+        {
+          "t": 1,
+          "x": 50,
+          "y": 48,
+          "zoom": 1.08,
+          "easing": "ease_in_out"
+        }
+      ],
+      "particleEmitters": [
+        {
+          "id": "dust",
+          "x": 0.5,
+          "y": 0.45,
+          "width": 0.9,
+          "height": 0.5,
+          "shape": "petal",
+          "count": 20,
+          "vy": 0.08,
+          "size": 4,
+          "color": "#FFB347",
+          "opacity": 0.7,
+          "lifeSec": 3,
+          "layer": "behind_characters"
+        }
+      ],
+      "shotId": "shot_11",
+      "speakerCharacterId": "shani",
+      "startSec": 45.82,
+      "endSec": 52.27
+    }
+  ]
+}

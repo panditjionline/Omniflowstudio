@@ -5995,7 +5995,7 @@ function draw25dPerspectiveGroundOverlay(
   ctx.scale(1, Math.max(0.55, Math.min(1.45, groundScaleY)));
   ctx.translate(0, -horizonY);
 
-  ctx.strokeStyle = isDaylight ? 'rgba(15, 23, 42, 0.09)' : `${accent}22`;
+  ctx.strokeStyle = isDaylight ? 'rgba(15, 23, 42, 0.09)' : withAlpha(accent, 0x22 / 255);
   ctx.lineWidth = 1.1;
   // Perspective radial depth spokes converging toward horizon vanishing point
   for (let i = -5; i <= 5; i++) {
@@ -6701,7 +6701,7 @@ function drawBlueprintBackground(
       const r = i % 9 === 0 ? 2.8 : i % 4 === 0 ? 1.8 : 1.15;
       ctx.fillStyle =
         i % 5 === 0
-          ? `${metallic}${Math.round(twinkle * 255).toString(16).padStart(2, '0')}`
+          ? withAlpha(metallic, twinkle)
           : `rgba(255,255,255,${twinkle.toFixed(2)})`;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -6763,7 +6763,7 @@ function drawBlueprintBackground(
     ctx.save();
     ctx.translate(cx + pxNear * 0.35, height * 0.44);
     ctx.rotate(globalSec * 0.06);
-    ctx.strokeStyle = `${accent}44`;
+    ctx.strokeStyle = withAlpha(accent, 0x44 / 255);
     ctx.lineWidth = 1.5;
     const ringR = Math.min(width, height) * 0.34;
     ctx.beginPath();
@@ -7195,7 +7195,7 @@ function drawBlueprintBackground(
       drawRoundedRect(ctx, px, height * 0.14, width * 0.16, horizonY - height * 0.18, 12);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
       ctx.fill();
-      ctx.strokeStyle = `${accent}24`;
+      ctx.strokeStyle = withAlpha(accent, 0x24 / 255);
       ctx.lineWidth = 1.2;
       ctx.stroke();
     });
@@ -7305,7 +7305,7 @@ function drawBlueprintBackground(
       : 0.20 + 0.36 * Math.abs(Math.sin(globalSec * 1.6 + p));
     ctx.fillStyle = pal.isDaylight
       ? `rgba(255,255,255,${alpha.toFixed(2)})`
-      : `${metallic}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
+      : withAlpha(metallic, alpha);
     ctx.beginPath();
     ctx.arc(px, py, p % 4 === 0 ? 2.6 : 1.5, 0, Math.PI * 2);
     ctx.fill();
@@ -8434,7 +8434,7 @@ function drawThrowingTossArc(
 
   ctx.save();
   // Subtle dashed trajectory hint behind the flying object
-  ctx.strokeStyle = `${metallic}88`;
+  ctx.strokeStyle = withAlpha(metallic, 0x88 / 255);
   ctx.lineWidth = 1.6;
   ctx.setLineDash([4, 4]);
   ctx.beginPath();
@@ -10373,7 +10373,7 @@ function drawBlueprintCharacter2D(
     ctx.save();
     ctx.lineCap = 'round';
     const streakPhase = (globalSec * 3.8) % 1;
-    const streakColors = [`${styleMetallic}88`, `${accent}66`, 'rgba(255,255,255,0.45)'];
+    const streakColors = [withAlpha(styleMetallic, 0x88 / 255), withAlpha(accent, 0x66 / 255), 'rgba(255,255,255,0.45)'];
     for (let s = 0; s < 3; s++) {
       const yOff = -34 + s * 38;
       const shift = ((streakPhase + s * 0.33) % 1) * 28;
@@ -10671,7 +10671,7 @@ function drawBlueprintCharacter2D(
     // Sleek, studio-grade animated Stickman with natural proportions, shoulder yoke & two-joint elbows
     const strokeMain = '#F8FAFC';
     ctx.strokeStyle = strokeMain;
-    ctx.shadowColor = `${accent}99`;
+    ctx.shadowColor = withAlpha(accent, 0x99 / 255);
     ctx.shadowBlur = 9;
     ctx.lineWidth = 6.0;
 
@@ -10695,7 +10695,7 @@ function drawBlueprintCharacter2D(
       // Clean minimal stool support behind stickman's two seated legs
       ctx.save();
       ctx.shadowBlur = 0;
-      ctx.strokeStyle = `${accent}cc`;
+      ctx.strokeStyle = withAlpha(accent, 0xcc / 255);
       ctx.lineWidth = 3.2;
       ctx.beginPath();
       ctx.moveTo(-26, 40);
@@ -11904,14 +11904,14 @@ function drawBlueprintCharacter2D(
       }
     } else if (isKurtaCollar) {
       // Clean traditional saffron kurta mandarin collar + center zari placket
-      ctx.strokeStyle = `${styleMetallic}cc`;
+      ctx.strokeStyle = withAlpha(styleMetallic, 0xcc / 255);
       ctx.lineWidth = 2.0;
       ctx.beginPath();
       ctx.moveTo(-8, -38);
       ctx.quadraticCurveTo(0, -33, 8, -38);
       ctx.stroke();
 
-      ctx.strokeStyle = `${styleMetallic}aa`;
+      ctx.strokeStyle = withAlpha(styleMetallic, 0xaa / 255);
       ctx.lineWidth = 1.7;
       ctx.beginPath();
       ctx.moveTo(0, -35);
@@ -13214,7 +13214,7 @@ function drawBlueprintCharacter2D(
       drawRoundedRect(ctx, pillCenterX - pillW / 2, labelCenterY - pillH / 2, pillW, pillH, pillH / 2);
       ctx.fillStyle = 'rgba(9, 13, 24, 0.86)';
       ctx.fill();
-      ctx.strokeStyle = `${accent}99`;
+      ctx.strokeStyle = withAlpha(accent, 0x99 / 255);
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -22164,6 +22164,8 @@ function drawArticulatedCustomCharacter2D(
   // so ALL facial/head ornaments parent strictly to the exact `head` transform matrix (head bob, talk nod, tilt & facing flip!)
   const bodyDecorShapes: BlueprintCustomShape[] = [];
   const headDecorShapes: BlueprintCustomShape[] = [];
+  const headBehindBodyDecorShapes: BlueprintCustomShape[] = [];
+  const headBehindFaceDecorShapes: BlueprintCustomShape[] = [];
   const headFaceDecorShapes: BlueprintCustomShape[] = [];
   const headCrownDecorShapes: BlueprintCustomShape[] = [];
 
@@ -22226,6 +22228,36 @@ function drawArticulatedCustomCharacter2D(
       })
     ) {
       headFaceDecorShapes.push(ds);
+      return;
+    }
+    // Halos / glowing auras / rim rings surrounding the head (e.g. Prabhavali ring & aura glow)
+    // and any head-zone decor authored before `head` (`origIdx < headContourOrigIdx`) must NEVER paint over the face!
+    const headContourOrigIdx = detectedHead ? (shapeOrigOrder.get(detectedHead.contourShape) ?? Infinity) : Infinity;
+    const dsOrigIdx = shapeOrigOrder.get(ds) ?? Infinity;
+    const headContourZ = detectedHead ? (detectedHead.contourShape.zIndex ?? 0) : 0;
+    const dsZ = ds.zIndex ?? 0;
+    const dsKind = String(ds.kind ?? ds.type ?? (ds.d ? 'path' : '')).toLowerCase();
+    const isSurroundingHeadHalo = Boolean(
+      detectedHead &&
+        box &&
+        (dsKind === 'ring' ||
+          ((dsKind === 'circle' || dsKind === 'ellipse') &&
+            (isShapeTransparentFill(ds) || (typeof ds.opacity === 'number' && ds.opacity <= 0.65)))) &&
+        box.rx >= detectedHead.rx * 1.15 &&
+        box.ry >= detectedHead.ry * 1.15 &&
+        Math.hypot(box.cx - detectedHead.cx, box.cy - detectedHead.cy) <=
+          Math.max(detectedHead.rx, detectedHead.ry) * 0.85,
+    );
+    if (isSurroundingHeadHalo && dsZ <= headContourZ) {
+      headBehindBodyDecorShapes.push(ds);
+      return;
+    }
+    if (detectedHead && dsOrigIdx < headContourOrigIdx && dsZ <= headContourZ) {
+      if (dsOrigIdx < firstTorsoOrigIdx) {
+        headBehindBodyDecorShapes.push(ds);
+      } else {
+        headBehindFaceDecorShapes.push(ds);
+      }
       return;
     }
     const isCrownOrTopHeadgear = Boolean(
@@ -22571,6 +22603,80 @@ function drawArticulatedCustomCharacter2D(
     ctx.translate(0, -hipY - breathLiftY * 0.5);
     drawBucket(buckets.aura, [-156, -168, 312, 312]);
     ctx.restore();
+  }
+
+  // Head-surrounding halo rims / behind-torso head decor render strictly behind shoulders, neck, hair, head & face
+  // while staying locked to the exact head pivot, nod, tilt & width compensation across all views.
+  if (headBehindBodyDecorShapes.length > 0) {
+    const haloPitchSin = Number.isFinite(pitchSin) ? Math.max(-0.75, Math.min(0.75, pitchSin)) : 0;
+    const haloHeadPx = Number.isFinite(headPx) ? headPx : 0;
+    const haloHeadPy = Number.isFinite(headPy) ? headPy : shoulderY - 4;
+    const haloQuadGait = stride * (effectiveRigType === 'quadruped' && combatPose.isRunning ? 1.25 : 1.12);
+    const haloQuadSpineBobY =
+      effectiveRigType === 'quadruped' && isLocomoting
+        ? -Math.abs(Math.sin(haloQuadGait)) * (combatPose.isRunning ? 3.8 : 2.4)
+        : 0;
+    const haloQuadTorsoPitchRad =
+      effectiveRigType === 'quadruped' && isLocomoting
+        ? Math.sin(haloQuadGait * 2) * (combatPose.isRunning ? 0.072 : 0.024) * authoredQuadForwardSign
+        : 0;
+    const haloQuadHeadCounterNodY =
+      effectiveRigType === 'quadruped' && isLocomoting ? -haloQuadSpineBobY * 0.58 : 0;
+    const haloQuadNeckCounterRot =
+      effectiveRigType === 'quadruped' && isLocomoting
+        ? -haloQuadTorsoPitchRad * 0.72 +
+          Math.cos(haloQuadGait) * (combatPose.isRunning ? 0.045 : 0.024) * authoredQuadForwardSign
+        : 0;
+    const haloHeadTranslateY =
+      haloHeadPy +
+      expressiveNodY +
+      haloQuadHeadCounterNodY +
+      haloPitchSin * 4.0 +
+      headKfDy;
+    const haloHeadRot = Number.isFinite(headRotRad + haloQuadNeckCounterRot * 0.85 + headKfRot)
+      ? headRotRad + haloQuadNeckCounterRot * 0.85 + headKfRot
+      : 0;
+    const haloCurA = typeof ctx.getTransform === 'function' ? Math.abs(ctx.getTransform()?.a ?? 1) : 1;
+    const haloWidthCompX =
+      !isNonBipedCustomActor &&
+      haloCurA > 0.05 &&
+      typeof p.yawCos === 'number' &&
+      (Math.abs(p.yawCos) < 0.99 || (typeof appliedBodyScaleX === 'number' && appliedBodyScaleX < 0.99))
+        ? computeBoundedHeadWidthCompX(p.yawCos, appliedBodyScaleX)
+        : 1;
+    const haloPitchY = Math.abs(haloPitchSin) > 0.01 ? 1 - Math.abs(haloPitchSin) * 0.08 : 1;
+    const haloScaleX = haloWidthCompX * headKfSx;
+    const haloScaleY = haloPitchY * headKfSy;
+    suppressHeadRolePartKf = true;
+    ctx.save();
+    try {
+      ctx.translate(
+        groundedPelvisShiftX,
+        hipY + nonPelvisTorsoBobY + haloQuadSpineBobY + groundedPelvisShiftY,
+      );
+      ctx.rotate(
+        (effectiveRigType === 'quadruped' ? torsoSwayRad * 0.45 + haloQuadTorsoPitchRad : torsoSwayRad) +
+          jumpState.torsoLeanRad +
+          effectiveCombatTorsoLeanRad,
+      );
+      ctx.scale(breathScaleX, breathScaleY);
+      ctx.translate(0, -hipY - breathLiftY * 0.5);
+      if (Math.abs(headKfOpacity - 1) > 0.001) {
+        ctx.globalAlpha *= headKfOpacity;
+      }
+      ctx.translate(haloHeadPx + headKfDx, haloHeadTranslateY);
+      if (Math.abs(haloHeadRot) > 0.0001) {
+        ctx.rotate(haloHeadRot);
+      }
+      if (Math.abs(haloScaleX - 1) > 0.002 || Math.abs(haloScaleY - 1) > 0.002) {
+        ctx.scale(haloScaleX, haloScaleY);
+      }
+      ctx.translate(-haloHeadPx, -haloHeadPy);
+      drawBucket(headBehindBodyDecorShapes);
+    } finally {
+      ctx.restore();
+      suppressHeadRolePartKf = false;
+    }
   }
 
   // On front/side views, render `partRole: "cape"`, back-draping `hair`, chain-delayed multi-segment `tail` -> `tail_tip`,
@@ -25999,6 +26105,9 @@ function drawArticulatedCustomCharacter2D(
     if (headBehindFaceSub.length > 0) {
       drawBucket(headBehindFaceSub);
     }
+    if (headBehindFaceDecorShapes.length > 0) {
+      drawBucket(headBehindFaceDecorShapes);
+    }
     drawBucket(headBaseSub);
     // Subtle directional luminance lift for very dark filled humanoid head fills so facial features never sink flat
     if (!isCreatureCustomRig && !detectedHead.isTransparentFill && detectedHead.fill) {
@@ -26081,6 +26190,9 @@ function drawArticulatedCustomCharacter2D(
     // Back view (90° < |yaw| < 270° or facing: "back") or single-shape head:
     // Render head -> full back-of-head hair coverage dome -> frontHair -> backHair -> crown headgear
     // so back view NEVER shows a blank skin oval while crowns/headgear remain cleanly visible on top!
+    if (headBehindFaceDecorShapes.length > 0) {
+      drawBucket(headBehindFaceDecorShapes);
+    }
     drawBucket(buckets.head);
     const hasAuthoredBackView = Boolean(spec.views?.back && spec.views.back.length > 0);
     if (
@@ -29415,7 +29527,7 @@ function drawExtendedStyleCharacter2D(
       ctx.bezierCurveTo(-(hemHalfW - 2), 72, -(waistHalfW + 5), hipY + 22, -waistHalfW, hipY - 2);
       ctx.closePath();
       ctx.clip();
-      ctx.strokeStyle = isSketch ? `${accent}88` : 'rgba(255, 255, 255, 0.22)';
+      ctx.strokeStyle = isSketch ? withAlpha(accent, 0x88 / 255) : 'rgba(255, 255, 255, 0.22)';
       ctx.lineWidth = 1.4;
       for (const frac of [-0.55, -0.15, 0.22, 0.58]) {
         ctx.beginPath();
@@ -29833,7 +29945,7 @@ function drawExtendedStyleCharacter2D(
       ctx.stroke();
     } else if (isSketch) {
       // Minimal whiteboard cross-hatch accent lines inside torso
-      ctx.strokeStyle = `${accent}aa`;
+      ctx.strokeStyle = withAlpha(accent, 0xaa / 255);
       ctx.lineWidth = 1.6;
       for (let h = 0; h < 3; h++) {
         ctx.beginPath();
@@ -31610,7 +31722,7 @@ function drawBlueprintProp2D(
 
       // Subtle traditional Vedic outer double-border accent frame with corner ornament dots
       const outerPad = Math.max(4, s * 0.055);
-      ctx.strokeStyle = `${metallic}66`;
+      ctx.strokeStyle = withAlpha(metallic, 0x66 / 255);
       ctx.lineWidth = 1.25;
       ctx.strokeRect(-s - outerPad, -s - outerPad, (s + outerPad) * 2, (s + outerPad) * 2);
       ctx.fillStyle = metallic;
@@ -32025,7 +32137,7 @@ function drawBlueprintProp2D(
       cardBg.addColorStop(1, 'rgba(15, 23, 42, 0.82)');
       ctx.fillStyle = cardBg;
       ctx.fill();
-      ctx.strokeStyle = `${pAccent}99`;
+      ctx.strokeStyle = withAlpha(pAccent, 0x99 / 255);
       ctx.lineWidth = 2;
       ctx.stroke();
 
@@ -32531,7 +32643,7 @@ function drawBlueprintProp2D(
       ctx.stroke();
       // Glowing screen content header
       drawRoundedRect(ctx, -r * 0.28, -r * 0.5, r * 0.56, r * 0.34, 5);
-      ctx.fillStyle = `${pAccent}44`;
+      ctx.fillStyle = withAlpha(pAccent, 0x44 / 255);
       ctx.fill();
       const phoneMarker = Array.isArray(prop.markers) && prop.markers[0]?.trim() ? prop.markers[0].trim() : '';
       if (phoneMarker) {
@@ -32576,7 +32688,7 @@ function drawBlueprintProp2D(
       ctx.lineTo(r * 0.62, 0);
       ctx.stroke();
       [-r * 0.58, r * 0.58].forEach((px) => {
-        ctx.strokeStyle = `${metallic}aa`;
+        ctx.strokeStyle = withAlpha(metallic, 0xaa / 255);
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(px, 0);
@@ -34148,7 +34260,7 @@ function drawBlueprintProp2D(
 
       const emblemR = r * 0.90;
       // Outer breathing studio crest ring
-      ctx.strokeStyle = `${metallic}99`;
+      ctx.strokeStyle = withAlpha(metallic, 0x99 / 255);
       ctx.lineWidth = 2.6;
       ctx.beginPath();
       ctx.arc(0, 0, emblemR + 7 + Math.sin(globalSec * 3.4) * 2.0, 0, Math.PI * 2);
@@ -34182,7 +34294,7 @@ function drawBlueprintProp2D(
       } else {
         // Vector studio_emblem geometric prism & aperture crest
         const crestR = emblemR * 0.72;
-        ctx.strokeStyle = `${pAccent}aa`;
+        ctx.strokeStyle = withAlpha(pAccent, 0xaa / 255);
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         for (let k = 0; k < 6; k++) {
@@ -34372,7 +34484,7 @@ function drawBlueprintProp2D(
         const a = (i / 8) * Math.PI * 2;
         ctx.save();
         ctx.rotate(a);
-        ctx.fillStyle = i % 2 === 0 ? `${metallic}d8` : `${pAccent}bb`;
+        ctx.fillStyle = i % 2 === 0 ? withAlpha(metallic, 0xd8 / 255) : withAlpha(pAccent, 0xbb / 255);
         ctx.beginPath();
         ctx.moveTo(0, -medR * 0.56);
         ctx.quadraticCurveTo(medR * 0.24, -medR * 0.84, 0, -medR * 1.04);
@@ -34432,7 +34544,7 @@ function drawBlueprintProp2D(
 
       ctx.save();
       ctx.fillStyle = 'rgba(7, 10, 24, 0.90)';
-      ctx.strokeStyle = `${metallic}b8`;
+      ctx.strokeStyle = withAlpha(metallic, 0xb8 / 255);
       ctx.lineWidth = 1.6;
       drawRoundedRect(ctx, -pillW / 2, pillY, pillW, pillH, pillH / 2);
       ctx.fill();
@@ -34598,7 +34710,7 @@ function drawBlueprintSceneTypeOverlay(
     const arm = Math.round(minDim * 0.082);
     const topY = isPortrait ? height * 0.228 : height * 0.16;
     const botY = isPortrait ? height * 0.786 : height * 0.79;
-    ctx.strokeStyle = effBorderColor || `${metallic}99`;
+    ctx.strokeStyle = effBorderColor || withAlpha(metallic, 0x99 / 255);
     ctx.lineWidth = Math.max(1.4, effBorderWidth + 0.4);
     const corners: Array<[number, number, number, number]> = [
       [pad, topY, 1, 1],
@@ -34645,7 +34757,7 @@ function drawBlueprintSceneTypeOverlay(
       } else {
         ctx.fill();
       }
-      ctx.strokeStyle = effBorderColor || `${metallic}88`;
+      ctx.strokeStyle = effBorderColor || withAlpha(metallic, 0x88 / 255);
       ctx.lineWidth = Math.max(1.2, effBorderWidth * 0.8);
       ctx.stroke();
       const textCol = cs?.textColor || metallic;
@@ -34798,7 +34910,7 @@ function drawBlueprintSceneTypeOverlay(
     const drawCardPanel = (x: number, wBox: number, title: string, lines: string[], color: string, icon: string) => {
       drawRoundedRect(ctx, x, panelY, wBox, snugCompH, effRadius);
       fillCardSurface();
-      ctx.strokeStyle = effBorderColor || `${color}aa`;
+      ctx.strokeStyle = effBorderColor || withAlpha(color, 0xaa / 255);
       ctx.lineWidth = effBorderWidth;
       ctx.stroke();
 
@@ -34811,7 +34923,7 @@ function drawBlueprintSceneTypeOverlay(
         ctx.fillText(`${icon} ${title}`, x + 16, panelY + compareTopPad, wBox - 32);
 
         const dividerY = panelY + (compareHasIndic ? 31 : 25) + headerSize;
-        ctx.strokeStyle = `${color}44`;
+        ctx.strokeStyle = withAlpha(color, 0x44 / 255);
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(x + 16, dividerY);
@@ -34896,7 +35008,7 @@ function drawBlueprintSceneTypeOverlay(
       const boxY = panelY;
       drawRoundedRect(ctx, panelX, boxY, panelW, boxH, effRadius);
       fillCardSurface();
-      ctx.strokeStyle = effBorderColor || `${effAccent}99`;
+      ctx.strokeStyle = effBorderColor || withAlpha(effAccent, 0x99 / 255);
       ctx.lineWidth = effBorderWidth;
       ctx.stroke();
 
@@ -34958,7 +35070,7 @@ function drawBlueprintSceneTypeOverlay(
         drawRoundedRect(ctx, barX, barY, barW, calloutBlockH, 10);
         ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
         ctx.fill();
-        ctx.strokeStyle = `${metallic}99`;
+        ctx.strokeStyle = withAlpha(metallic, 0x99 / 255);
         ctx.lineWidth = 1.3;
         ctx.stroke();
         ctx.fillStyle = '#FDE68A';
@@ -34980,7 +35092,7 @@ function drawBlueprintSceneTypeOverlay(
 
         drawRoundedRect(ctx, panelX, panelY, panelW, snugGridH, effRadius);
         fillCardSurface();
-        ctx.strokeStyle = effBorderColor || `${effAccent}99`;
+        ctx.strokeStyle = effBorderColor || withAlpha(effAccent, 0x99 / 255);
         ctx.lineWidth = effBorderWidth;
         ctx.stroke();
 
@@ -35011,7 +35123,7 @@ function drawBlueprintSceneTypeOverlay(
           drawRoundedRect(ctx, tx, ty, colW, effTileH, 12);
           ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
           ctx.fill();
-          ctx.strokeStyle = `${effAccent}66`;
+          ctx.strokeStyle = withAlpha(effAccent, 0x66 / 255);
           ctx.lineWidth = 1.2;
           ctx.stroke();
 
@@ -35060,7 +35172,7 @@ function drawBlueprintSceneTypeOverlay(
 
         drawRoundedRect(ctx, panelX, panelY, panelW, snugChecklistH, effRadius);
         fillCardSurface();
-        ctx.strokeStyle = effBorderColor || `${effAccent}99`;
+        ctx.strokeStyle = effBorderColor || withAlpha(effAccent, 0x99 / 255);
         ctx.lineWidth = effBorderWidth;
         ctx.stroke();
 
@@ -35138,7 +35250,7 @@ function drawBlueprintSceneTypeOverlay(
     }
     drawRoundedRect(ctx, diagLeft, panelY, diagW, diagH, effRadius);
     fillCardSurface();
-    ctx.strokeStyle = effBorderColor || `${effAccent}88`;
+    ctx.strokeStyle = effBorderColor || withAlpha(effAccent, 0x88 / 255);
     ctx.lineWidth = effBorderWidth;
     ctx.stroke();
 
@@ -35168,7 +35280,7 @@ function drawBlueprintSceneTypeOverlay(
         const lineStart = nx + nodeR + 3;
         const lineEnd = nextX - nodeR - 3;
         if (lineEnd > lineStart + 6) {
-          ctx.strokeStyle = `${metallic}99`;
+          ctx.strokeStyle = withAlpha(metallic, 0x99 / 255);
           ctx.lineWidth = 2.2;
           ctx.beginPath();
           ctx.moveTo(lineStart, ny);
@@ -35181,7 +35293,7 @@ function drawBlueprintSceneTypeOverlay(
           ctx.fill();
         }
       }
-      ctx.fillStyle = `${effAccent}38`;
+      ctx.fillStyle = withAlpha(effAccent, 0x38 / 255);
       ctx.strokeStyle = effAccent;
       ctx.lineWidth = 2.1;
       ctx.beginPath();
@@ -35246,7 +35358,7 @@ function drawBlueprintSceneTypeOverlay(
     const boxY = panelY + Math.max(0, (panelH - snugH) * 0.15);
     drawRoundedRect(ctx, panelX, boxY, panelW, snugH, effRadius);
     fillCardSurface();
-    ctx.strokeStyle = effBorderColor || `${metallic}88`;
+    ctx.strokeStyle = effBorderColor || withAlpha(metallic, 0x88 / 255);
     ctx.lineWidth = Math.max(1.4, effBorderWidth * 0.95);
     ctx.stroke();
     if (badgeLabel) {
@@ -36138,7 +36250,7 @@ function drawBoundSpeechBubble(
 
   // Accent bar highlight on speech bubbles for subtle polish
   if (style === 'speech' && !bubble.borderColor) {
-    ctx.strokeStyle = `${accentColor}44`;
+    ctx.strokeStyle = withAlpha(accentColor, 0x44 / 255);
     ctx.lineWidth = Math.max(0.5, fontPx * 0.045);
     drawRoundedRect(ctx, boxX + 2, boxY + 2, Math.max(4, boxW - 4), Math.max(4, boxH - 4), Math.max(2, radius - 2));
     ctx.stroke();
@@ -44269,7 +44381,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       placedPropLabelBoxes.push({ x: placed.x, y: placed.y, w: pillW, h: pillH });
 
       ctx.fillStyle = 'rgba(7, 10, 24, 0.90)';
-      ctx.strokeStyle = `${metallicAccent}b8`;
+      ctx.strokeStyle = withAlpha(metallicAccent, 0xb8 / 255);
       ctx.lineWidth = 1.6;
       drawRoundedRect(ctx, placed.x, placed.y, pillW, pillH, pillH / 2);
       ctx.fill();
@@ -44896,7 +45008,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       drawRoundedRect(ctx, pillX, pillY, pill.screenPillW, pill.screenPillH, pill.screenPillH * 0.5);
       ctx.fillStyle = 'rgba(9, 13, 24, 0.90)';
       ctx.fill();
-      ctx.strokeStyle = `${accentColor}99`;
+      ctx.strokeStyle = withAlpha(accentColor, 0x99 / 255);
       ctx.lineWidth = pill.strokeWidthPx;
       ctx.stroke();
       ctx.fillStyle = '#F8FAFC';

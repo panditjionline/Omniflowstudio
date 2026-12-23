@@ -902,10 +902,10 @@ export function getThemeStyle(
       ink: '#FFFDF8',
       inkMuted: '#E2E8F0',
       cardBg: 'rgba(10, 14, 26, 0.56)',
-      cardBorder: `${accent}88`,
+      cardBorder: withAlpha(accent, 0x88 / 255),
       pillBg: 'rgba(10, 14, 24, 0.86)',
       pillText: '#FFFDF8',
-      pillBorder: `${accent}88`,
+      pillBorder: withAlpha(accent, 0x88 / 255),
       karaokeCardBg: 'rgba(8, 11, 20, 0.84)',
       karaokeWordActiveBg: accent,
       karaokeWordActiveText: '#090D16',
@@ -944,10 +944,10 @@ export function getThemeStyle(
       ink: '#1C1917',
       inkMuted: '#57534E',
       cardBg: 'rgba(255, 253, 248, 0.92)',
-      cardBorder: lockedPalette ? `${accent}44` : 'rgba(28, 25, 23, 0.14)',
+      cardBorder: lockedPalette ? withAlpha(accent, 0x44 / 255) : 'rgba(28, 25, 23, 0.14)',
       pillBg: 'rgba(28, 25, 23, 0.92)',
       pillText: '#FFFBF5',
-      pillBorder: lockedPalette ? `${accent}66` : 'rgba(255,255,255,0.16)',
+      pillBorder: lockedPalette ? withAlpha(accent, 0x66 / 255) : 'rgba(255,255,255,0.16)',
       karaokeCardBg: 'rgba(255, 251, 244, 0.92)',
       karaokeWordActiveBg: accent,
       karaokeWordActiveText: '#FFFFFF',
@@ -988,10 +988,10 @@ export function getThemeStyle(
       ink: '#FFF8EB', // Warm Manuscript Ivory
       inkMuted: '#E5D3B8',
       cardBg: 'rgba(30, 14, 34, 0.84)',
-      cardBorder: `${accent}88`,
+      cardBorder: withAlpha(accent, 0x88 / 255),
       pillBg: 'rgba(22, 11, 28, 0.92)',
       pillText: '#FFF8EB',
-      pillBorder: `${accent}AA`,
+      pillBorder: withAlpha(accent, 0xaa / 255),
       karaokeCardBg: 'rgba(20, 10, 26, 0.88)',
       karaokeWordActiveBg: accent,
       karaokeWordActiveText: '#1D0A16',
@@ -1031,10 +1031,10 @@ export function getThemeStyle(
       ink: '#FFFDFB',
       inkMuted: '#CBD5E1',
       cardBg: 'rgba(11, 13, 30, 0.84)',
-      cardBorder: `${accent}AA`,
+      cardBorder: withAlpha(accent, 0xaa / 255),
       pillBg: 'rgba(9, 11, 26, 0.92)',
       pillText: '#FFFDFB',
-      pillBorder: `${accent}CC`,
+      pillBorder: withAlpha(accent, 0xcc / 255),
       karaokeCardBg: 'rgba(8, 10, 22, 0.90)',
       karaokeWordActiveBg: accent,
       karaokeWordActiveText: '#090D1F',
@@ -1073,10 +1073,10 @@ export function getThemeStyle(
     ink: '#F8FAFC',
     inkMuted: '#94A3B8',
     cardBg: 'rgba(13, 23, 42, 0.78)',
-    cardBorder: `${accent}66`,
+    cardBorder: withAlpha(accent, 0x66 / 255),
     pillBg: 'rgba(10, 18, 34, 0.88)',
     pillText: '#F8FAFC',
-    pillBorder: `${accent}70`,
+    pillBorder: withAlpha(accent, 0x70 / 255),
     karaokeCardBg: 'rgba(7, 13, 25, 0.86)',
     karaokeWordActiveBg: accent,
     karaokeWordActiveText: '#040812',
@@ -1109,10 +1109,10 @@ function applyCustomStyleOverrides(
     ink: isCustomDarkBg ? '#FFF8EB' : base.ink,
     inkMuted: isCustomDarkBg ? '#E5D3B8' : base.inkMuted,
     cardBg: isCustomDarkBg ? 'rgba(18, 10, 22, 0.80)' : base.cardBg,
-    cardBorder: `${nextAccent}88`,
+    cardBorder: withAlpha(nextAccent, 0x88 / 255),
     pillBg: isCustomDarkBg ? 'rgba(15, 9, 20, 0.90)' : base.pillBg,
     pillText: isCustomDarkBg ? '#FFF8EB' : base.pillText,
-    pillBorder: `${nextAccent}AA`,
+    pillBorder: withAlpha(nextAccent, 0xaa / 255),
     karaokeCardBg: isCustomDarkBg ? 'rgba(14, 8, 18, 0.88)' : base.karaokeCardBg,
     karaokeWordActiveBg: nextAccent,
     karaokeWordPast: isCustomDarkBg ? '#FFF8EB' : base.karaokeWordPast,
@@ -1290,7 +1290,7 @@ function draw25DImageAndAtmosphere(
 
       if (isVedicContext) {
         // Sacred celestial starfield & faint zodiac rings instead of cyber grid for Vedic topics
-        ctx.strokeStyle = `${style.accent}22`;
+        ctx.strokeStyle = withAlpha(style.accent, 0x22 / 255);
         ctx.lineWidth = 1.5;
         for (let rIdx = 1; rIdx <= 3; rIdx++) {
           ctx.beginPath();
@@ -1300,7 +1300,7 @@ function draw25DImageAndAtmosphere(
       } else {
         const gridStep = Math.round(Math.min(width, height) * 0.075);
         const driftY = (globalTimeSec * 28) % gridStep;
-        ctx.strokeStyle = `${style.accent}18`;
+        ctx.strokeStyle = withAlpha(style.accent, 0x18 / 255);
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (let x = 0; x <= width; x += gridStep) {
@@ -1340,7 +1340,7 @@ function draw25DImageAndAtmosphere(
       ctx.fillRect(0, 0, width, height);
 
       // Subtle diagonal storm-streak bands (low draw count for 60fps mobile stability)
-      ctx.strokeStyle = `${style.accentSecondary}1A`;
+      ctx.strokeStyle = withAlpha(style.accentSecondary, 0x1a / 255);
       ctx.lineWidth = 2;
       const slashShift = (animSec * 90) % (width * 0.45);
       ctx.beginPath();
@@ -1623,7 +1623,7 @@ function drawNorthIndianKundaliVector(
 
   // Subtle compact cosmic shimmer halo around Kundali (stays tight so it never collides with text above/below)
   ctx.save();
-  ctx.strokeStyle = `${goldLine}44`;
+  ctx.strokeStyle = withAlpha(goldLine, 0x44 / 255);
   ctx.lineWidth = 1.6;
   ctx.setLineDash([6, 8]);
   ctx.lineDashOffset = -globalSec * 20;
@@ -1786,9 +1786,9 @@ function drawVedicVivahVector(
     ctx.quadraticCurveTo(w, -len * 0.55, 0, -len);
     ctx.quadraticCurveTo(-w, -len * 0.55, 0, 0);
     ctx.closePath();
-    ctx.fillStyle = i % 2 === 0 ? `${gold}2E` : `${rose}26`;
+    ctx.fillStyle = i % 2 === 0 ? withAlpha(gold, 0x2e / 255) : withAlpha(rose, 0x26 / 255);
     ctx.fill();
-    ctx.strokeStyle = i % 2 === 0 ? `${brightGold}AA` : `${rose}99`;
+    ctx.strokeStyle = i % 2 === 0 ? withAlpha(brightGold, 0xaa / 255) : withAlpha(rose, 0x99 / 255);
     ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
@@ -2236,13 +2236,13 @@ function drawVedicGrahaMandalaVector(
   const outerOrbitR = r * 0.98;
 
   ctx.save();
-  ctx.strokeStyle = `${gold}99`;
+  ctx.strokeStyle = withAlpha(gold, 0x99 / 255);
   ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.arc(0, 0, innerOrbitR, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = `${gold}BB`;
+  ctx.strokeStyle = withAlpha(gold, 0xbb / 255);
   ctx.lineWidth = 2.6;
   ctx.beginPath();
   ctx.arc(0, 0, outerOrbitR, 0, Math.PI * 2);
@@ -2250,7 +2250,7 @@ function drawVedicGrahaMandalaVector(
 
   // Outer dashed degree tick ring slowly rotating
   ctx.rotate(globalSec * 0.12);
-  ctx.strokeStyle = `${gold}44`;
+  ctx.strokeStyle = withAlpha(gold, 0x44 / 255);
   ctx.lineWidth = 1.6;
   ctx.setLineDash([4, 8]);
   ctx.beginPath();
@@ -2405,10 +2405,10 @@ function drawVedicSriYantraVector(
 
   // Outer Bhupura sacred temple square frame
   const sq = r * 1.02;
-  ctx.strokeStyle = `${gold}AA`;
+  ctx.strokeStyle = withAlpha(gold, 0xaa / 255);
   ctx.lineWidth = 2.4;
   ctx.strokeRect(-sq, -sq, sq * 2, sq * 2);
-  ctx.strokeStyle = `${saffron}88`;
+  ctx.strokeStyle = withAlpha(saffron, 0x88 / 255);
   ctx.lineWidth = 1.6;
   ctx.strokeRect(-sq * 0.9, -sq * 0.9, sq * 1.8, sq * 1.8);
 
@@ -2424,9 +2424,9 @@ function drawVedicSriYantraVector(
     ctx.quadraticCurveTo(r * 0.16, -r * 0.78, 0, -r * 0.88);
     ctx.quadraticCurveTo(-r * 0.16, -r * 0.78, 0, -r * 0.62);
     ctx.closePath();
-    ctx.fillStyle = i % 2 === 0 ? `${gold}38` : `${saffron}38`;
+    ctx.fillStyle = i % 2 === 0 ? withAlpha(gold, 0x38 / 255) : withAlpha(saffron, 0x38 / 255);
     ctx.fill();
-    ctx.strokeStyle = `${gold}CC`;
+    ctx.strokeStyle = withAlpha(gold, 0xcc / 255);
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.restore();
@@ -2458,7 +2458,7 @@ function drawVedicSriYantraVector(
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
-    ctx.fillStyle = `${gold}18`;
+    ctx.fillStyle = withAlpha(gold, 0x18 / 255);
     ctx.fill();
     ctx.strokeStyle = tri.stroke;
     ctx.lineWidth = tri.width;
@@ -2509,7 +2509,7 @@ function drawVedicJapaMalaVector(
   // Golden thread circle underlying the 108 beads
   const malaR = r * 0.96;
   const centerY = r * 0.06;
-  ctx.strokeStyle = `${gold}88`;
+  ctx.strokeStyle = withAlpha(gold, 0x88 / 255);
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(0, centerY, malaR, 0, Math.PI * 2);
@@ -2551,7 +2551,7 @@ function drawVedicJapaMalaVector(
       ctx.beginPath();
       ctx.arc(bx, by, baseBeadR, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = `${brightGold}55`;
+      ctx.strokeStyle = withAlpha(brightGold, 0x55 / 255);
       ctx.lineWidth = 0.6;
       ctx.stroke();
     }
@@ -2782,7 +2782,7 @@ function drawCustomOverlayGraphicCenterpiece(
     ctx.rotate(tilt);
   }
 
-  ctx.shadowColor = `${style.accent}66`;
+  ctx.shadowColor = withAlpha(style.accent, 0x66 / 255);
   ctx.shadowBlur = 22;
   ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
@@ -2925,7 +2925,7 @@ function drawContextVectorArt(
     ctx.lineTo(r * 0.98, r * 0.78);
     ctx.lineTo(-r * 0.98, r * 0.78);
     ctx.closePath();
-    ctx.fillStyle = `${style.danger}24`;
+    ctx.fillStyle = withAlpha(style.danger, 0x24 / 255);
     ctx.fill();
     ctx.strokeStyle = style.danger;
     ctx.lineWidth = 7;
@@ -2946,7 +2946,7 @@ function drawContextVectorArt(
     ctx.quadraticCurveTo(r * 0.9, r * 0.45, 0, r * 1.05);
     ctx.quadraticCurveTo(-r * 0.9, r * 0.45, -r * 0.88, -r * 0.65);
     ctx.closePath();
-    ctx.fillStyle = `${style.accent}22`;
+    ctx.fillStyle = withAlpha(style.accent, 0x22 / 255);
     ctx.fill();
     ctx.strokeStyle = style.accent;
     ctx.lineWidth = 6;
@@ -2970,7 +2970,7 @@ function drawContextVectorArt(
   } else if (context === 'encryption') {
     const nodeR = r * 0.88;
     const nodeCount = 6;
-    ctx.strokeStyle = `${style.accent}55`;
+    ctx.strokeStyle = withAlpha(style.accent, 0x55 / 255);
     ctx.lineWidth = 2.5;
     for (let i = 0; i < nodeCount; i++) {
       const a1 = (i / nodeCount) * Math.PI * 2 + globalSec * 0.5;
@@ -2999,7 +2999,7 @@ function drawContextVectorArt(
       else ctx.lineTo(hx, hy);
     }
     ctx.closePath();
-    ctx.fillStyle = `${style.accent}28`;
+    ctx.fillStyle = withAlpha(style.accent, 0x28 / 255);
     ctx.fill();
     ctx.strokeStyle = style.accent;
     ctx.lineWidth = 5;
@@ -3043,7 +3043,7 @@ function drawContextVectorArt(
     ctx.fill();
 
     drawRoundedRectPath(ctx, -pw / 2 + 18, -ph / 2 + 30, pw - 36, 22, 11);
-    ctx.fillStyle = `${style.accent}33`;
+    ctx.fillStyle = withAlpha(style.accent, 0x33 / 255);
     ctx.fill();
 
     const scanY = -ph / 2 + 28 + (Math.sin(globalSec * 3.1) * 0.5 + 0.5) * (ph - 64);
@@ -3094,7 +3094,7 @@ function drawContextVectorArt(
       ctx.scale(breatheScale, breatheScale);
 
       // Outer sacred medallion ring
-      ctx.strokeStyle = `${goldPrimary}AA`;
+      ctx.strokeStyle = withAlpha(goldPrimary, 0xaa / 255);
       ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
@@ -3180,7 +3180,7 @@ function drawContextVectorArt(
       ctx.save();
       ctx.rotate(globalSec * 0.45);
       const rays = 12;
-      ctx.strokeStyle = `${style.accent}66`;
+      ctx.strokeStyle = withAlpha(style.accent, 0x66 / 255);
       ctx.lineWidth = 4;
       ctx.lineCap = 'round';
       for (let i = 0; i < rays; i++) {
@@ -3320,7 +3320,7 @@ function drawContextVectorArt(
     ctx.beginPath();
     ctx.arc(0, 0, orbR, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = `${style.accent}88`;
+    ctx.strokeStyle = withAlpha(style.accent, 0x88 / 255);
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
@@ -4226,7 +4226,7 @@ function drawKineticKaraokeCaptions(
     ctx.save();
     if (!isBgHidden) {
       ctx.shadowColor = isNeonPill
-        ? `${accentStrokeColor}55`
+        ? withAlpha(accentStrokeColor, 0x55 / 255)
         : style.isDark
           ? 'rgba(0,0,0,0.55)'
           : 'rgba(28,25,23,0.16)';
@@ -4274,7 +4274,7 @@ function drawKineticKaraokeCaptions(
       const barX = captionAlign === 'right' ? boxX + boxW - barW : boxX;
       ctx.save();
       ctx.fillStyle = accentStrokeColor;
-      ctx.shadowColor = `${accentStrokeColor}88`;
+      ctx.shadowColor = withAlpha(accentStrokeColor, 0x88 / 255);
       ctx.shadowBlur = 10;
       drawRoundedRectPath(ctx, barX, boxY + 3, barW, boxH - 6, barW / 2);
       ctx.fill();
@@ -4293,7 +4293,7 @@ function drawKineticKaraokeCaptions(
                 : style.cardBorder;
       ctx.lineWidth = isNeonPill || customPillStyle === 'gold_outline' ? 2.5 : 1.6;
       if (isNeonPill) {
-        ctx.shadowColor = `${accentStrokeColor}88`;
+        ctx.shadowColor = withAlpha(accentStrokeColor, 0x88 / 255);
         ctx.shadowBlur = 14;
       }
       drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, cornerR);
@@ -4387,7 +4387,7 @@ function drawKineticKaraokeCaptions(
           ctx.shadowColor = isComicBubble
             ? 'rgba(15, 23, 42, 0.16)'
             : customHighlight
-              ? `${customHighlight}77`
+              ? withAlpha(customHighlight, 0x77 / 255)
               : 'rgba(251, 191, 36, 0.45)';
           ctx.shadowBlur = isComicBubble ? 4 : 10 + clamp01(audioPulse) * 14;
           drawRoundedRectPath(ctx, -pw / 2, -ph / 2, pw, ph, activePillRadius);
@@ -4509,14 +4509,14 @@ function drawSplitCompareLayout(opts: {
     ctx.fillStyle = style.isDark || hasAiImage ? 'rgba(10, 15, 28, 0.84)' : style.cardBg;
     ctx.fill();
     ctx.shadowColor = 'transparent';
-    ctx.strokeStyle = `${accentHex}99`;
+    ctx.strokeStyle = withAlpha(accentHex, 0x99 / 255);
     ctx.lineWidth = 3;
     ctx.stroke();
 
     // Top circular badge
     const iconR = Math.round(cardH * 0.14);
     const iconY = -cardH * 0.26;
-    ctx.fillStyle = `${accentHex}24`;
+    ctx.fillStyle = withAlpha(accentHex, 0x24 / 255);
     ctx.beginPath();
     ctx.arc(0, iconY, iconR, 0, Math.PI * 2);
     ctx.fill();
@@ -4789,7 +4789,7 @@ function drawAnimatedOutroEndScreen(opts: {
   const emblemR = Math.round(minDim * 0.145);
   const pulseR = emblemR * (1 + Math.sin(globalTimeSec * 4.2) * 0.04 + audioPulse * 0.04);
 
-  ctx.strokeStyle = `${style.accent}88`;
+  ctx.strokeStyle = withAlpha(style.accent, 0x88 / 255);
   ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.arc(width / 2, emblemY, pulseR + 14, 0, Math.PI * 2);
@@ -4862,7 +4862,7 @@ function drawAnimatedOutroEndScreen(opts: {
     padX: Math.round(btnFont * 1.15),
     padY: Math.round(btnFont * 0.42),
     maxWidth: width * 0.82,
-    shadowColor: `${style.accent}66`,
+    shadowColor: withAlpha(style.accent, 0x66 / 255),
     disableViewportClamp: true,
   });
   ctx.restore();
@@ -8430,7 +8430,7 @@ export function drawHighContrastCoverThumbnail(params: {
       style.isDark || hasAiImage ? 'rgba(4, 7, 16, 0.92)' : 'rgba(255, 252, 245, 0.92)';
     ctx.strokeText(line, textCenterX, ly, textMaxW);
 
-    ctx.shadowColor = style.isDark || hasAiImage ? `${style.accent}66` : 'rgba(28, 25, 23, 0.18)';
+    ctx.shadowColor = style.isDark || hasAiImage ? withAlpha(style.accent, 0x66 / 255) : 'rgba(28, 25, 23, 0.18)';
     ctx.shadowBlur = 18;
     ctx.fillStyle = idx === 0 && (style.isDark || hasAiImage) ? '#FEF08A' : style.ink;
     ctx.fillText(line, textCenterX, ly, textMaxW);

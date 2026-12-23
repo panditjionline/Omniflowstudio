@@ -856,3 +856,134 @@ test('procedural character tilak/bindi stays aligned to rendered eye midpoint in
   }
 });
 
+test('head-surrounding halo glow and ring rims (e.g. Surya/Shani prabhavali) render behind torso/head/face, never over facial features', () => {
+  const views: Array<{ facing: 'front' | 'right' | 'left' | 'back'; headTiltDeg: number }> = [
+    { facing: 'front', headTiltDeg: 0 },
+    { facing: 'right', headTiltDeg: 0 },
+    { facing: 'left', headTiltDeg: 10 },
+    { facing: 'back', headTiltDeg: 0 },
+  ];
+
+  for (const v of views) {
+    const { ctx, filledCenters } = makeCircleCenterSpyCtx();
+    const drawOrder: Array<{ op: 'fill' | 'stroke'; color: string; cx: number | null; cy: number | null }> = [];
+    const origFill = ctx.fill.bind(ctx);
+    const origStroke = ctx.stroke.bind(ctx);
+    const origArc = ctx.arc.bind(ctx);
+    let trackedPt: { cx: number; cy: number } | null = null;
+    (ctx as unknown as { beginPath: () => void }).beginPath = () => {
+      trackedPt = null;
+    };
+    (ctx as unknown as { arc: (x: number, y: number, r: number, sa: number, ea: number) => void }).arc = (
+      x: number,
+      y: number,
+      r: number,
+      sa: number,
+      ea: number,
+    ) => {
+      origArc(x, y, r, sa, ea);
+      const t = ctx.getTransform();
+      trackedPt = { cx: t.a * x + t.c * y + t.e, cy: t.b * x + t.d * y + t.f };
+    };
+    ctx.fill = () => {
+      origFill();
+      if (typeof ctx.fillStyle === 'string') {
+        drawOrder.push({
+          op: 'fill',
+          color: ctx.fillStyle.toUpperCase(),
+          cx: trackedPt?.cx ?? null,
+          cy: trackedPt?.cy ?? null,
+        });
+      }
+    };
+    ctx.stroke = () => {
+      origStroke();
+      if (typeof ctx.strokeStyle === 'string') {
+        drawOrder.push({
+          op: 'stroke',
+          color: ctx.strokeStyle.toUpperCase(),
+          cx: trackedPt?.cx ?? null,
+          cy: trackedPt?.cy ?? null,
+        });
+      }
+    };
+
+    const customShapes = [
+      { kind: 'circle', partRole: 'decor', x: 0, y: -55, r: 40, fill: '#FBBF24', opacity: 0.3 },
+      { kind: 'ring', partRole: 'decor', x: 0, y: -55, r: 33, stroke: '#FFC83D', strokeWidth: 3.5, opacity: 0.85 },
+      { kind: 'rounded_rect', partRole: 'torso', x: 0, y: 0, w: 36, h: 48, borderRadius: 8, fill: '#F2751A' },
+      { kind: 'rounded_rect', partRole: 'neck', x: 0, y: -29, w: 13, h: 14, fill: '#EDB27A' },
+      { kind: 'circle', partRole: 'head', x: 0, y: -52, r: 22, fill: '#EDB27A' },
+      { kind: 'polygon', partRole: 'decor', points: [[-16, -70], [0, -90], [16, -70]], fill: '#F6C453' },
+      { kind: 'circle', partRole: 'eyes', x: -8, y: -54, r: 2.6, fill: '#2B1408' },
+      { kind: 'circle', partRole: 'eyes', x: 8, y: -54, r: 2.6, fill: '#2B1408' },
+      { kind: 'arc', partRole: 'mouth', x: 0, y: -44, r: 6, stroke: '#7C2D12' },
+    ];
+
+    drawBlueprint2dScene({
+      ctx,
+      width: 1080,
+      height: 1920,
+      globalSec: 0,
+      localSec: 0,
+      sceneProgress: 0.5,
+      driverState: { ...NEUTRAL_DRIVER, headTiltRad: 0, mouthOpenness: 0 },
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      accentColor: '#F59E0B',
+      metallicAccent: '#FBBF24',
+      shot: {
+        shotId: 'test-halo-rim-behind-head',
+        sceneType: 'custom',
+        background: 'minimal_studio',
+        characters: [
+          {
+            id: 'surya',
+            name: 'Surya Dev',
+            style: 'custom',
+            role: 'custom',
+            facing: v.facing,
+            pose: 'standing',
+            action: 'idle',
+            expression: 'neutral',
+            headTiltDeg: v.headTiltDeg,
+            x: 0.5,
+            y: 0.72,
+            scale: 1,
+            customShapes,
+          },
+        ],
+      } as unknown as Blueprint2dRenderParams['shot'],
+    });
+
+    const haloGlowIdx = drawOrder.findIndex((e) => e.op === 'fill' && e.color === '#FBBF24');
+    const haloRingIdx = drawOrder.findIndex((e) => e.op === 'stroke' && e.color === '#FFC83D');
+    const torsoIdx = drawOrder.findIndex((e) => e.op === 'fill' && e.color === '#F2751A');
+    const headIdx = drawOrder.findIndex((e) => e.op === 'fill' && e.color === '#EDB27A');
+
+    assert.ok(haloGlowIdx >= 0, `${v.facing}: expected halo glow draw`);
+    assert.ok(haloRingIdx >= 0, `${v.facing}: expected halo ring draw`);
+    assert.ok(torsoIdx >= 0, `${v.facing}: expected torso draw`);
+    assert.ok(headIdx >= 0, `${v.facing}: expected head draw`);
+    assert.ok(haloGlowIdx < torsoIdx, `${v.facing}: halo glow (${haloGlowIdx}) must draw before torso (${torsoIdx})`);
+    assert.ok(haloRingIdx < torsoIdx, `${v.facing}: halo ring (${haloRingIdx}) must draw before torso (${torsoIdx})`);
+    assert.ok(haloRingIdx < headIdx, `${v.facing}: halo ring (${haloRingIdx}) must draw before head (${headIdx})`);
+
+    if (v.facing !== 'back') {
+      const eyeIdx = drawOrder.findIndex((e) => e.op === 'fill' && e.color === '#2B1408');
+      const crownIdx = drawOrder.findIndex((e) => e.op === 'fill' && e.color === '#F6C453');
+      assert.ok(haloRingIdx < crownIdx, `${v.facing}: halo ring (${haloRingIdx}) must draw before crown (${crownIdx})`);
+      assert.ok(haloRingIdx < eyeIdx, `${v.facing}: halo ring (${haloRingIdx}) must draw before eyes (${eyeIdx})`);
+    }
+
+    // Verify halo ring stays concentric with tilted/bobbed head center
+    const headCenter = filledCenters.find((c) => c.fill === '#EDB27A');
+    const haloRingEvt = drawOrder[haloRingIdx];
+    assert.ok(headCenter && haloRingEvt.cx !== null && haloRingEvt.cy !== null);
+    assert.ok(
+      Math.abs(haloRingEvt.cx - headCenter.cx) < 1.5,
+      `${v.facing}: halo ring X (${haloRingEvt.cx.toFixed(2)}) should match head center X (${headCenter.cx.toFixed(2)})`,
+    );
+  }
+});
+

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { withAlpha } from './blueprintCinematicFx';
+import { deriveSkyLightPalette, withAlpha } from './blueprintCinematicFx';
 import { drawBlueprint2dScene, type Blueprint2dRenderParams } from './blueprint2dSceneEngine';
 import type { DriverFrameOutput } from './animationDriverRegistry';
 
@@ -174,3 +174,32 @@ test('drawBlueprint2dScene with divine_aura, rgb() rim/accent colors, and lumino
     assert.ok(stops.length > 0, `expected gradient stops recorded for ${background}`);
   }
 });
+
+test('deriveSkyLightPalette returns #RRGGBB hex for dominantLightColor instead of rgb(...)', () => {
+  const warm = deriveSkyLightPalette(
+    {
+      stops: [
+        { offset: 0, color: '#1A102F' },
+        { offset: 0.65, color: '#C9613B' },
+        { offset: 1, color: '#2B1420' },
+      ],
+    },
+    '#F59E0B',
+    false,
+  );
+  assert.match(warm.dominantLightColor, /^#[0-9a-f]{6}$/i);
+
+  const cool = deriveSkyLightPalette(
+    {
+      stops: [
+        { offset: 0, color: '#0F172A' },
+        { offset: 0.7, color: '#334155' },
+        { offset: 1, color: '#020617' },
+      ],
+    },
+    '#93C5FD',
+    false,
+  );
+  assert.match(cool.dominantLightColor, /^#[0-9a-f]{6}$/i);
+});
+

@@ -1339,7 +1339,7 @@ export function drawDynamicCustomEnvironment(params: {
   ctx.fillStyle = floor;
   ctx.fillRect(overscanX, horizonY, overscanW, height - horizonY);
 
-  ctx.strokeStyle = `${metallic}44`;
+  ctx.strokeStyle = withAlpha(metallic, 0x44 / 255);
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(overscanX, horizonY);
