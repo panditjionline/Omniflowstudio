@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { formatStorageBytesLabel } from './assetLibraryDb';
+import { countRecoverablePersistedClips, formatStorageBytesLabel } from './assetLibraryDb';
 import {
   ReelMediaClip,
   ReusableSceneTemplate,
@@ -272,6 +272,7 @@ export const AssetLibrarySection: React.FC<AssetLibrarySectionProps> = ({
                       (acc, c) => acc + (Number.isFinite(c.durationSec) ? c.durationSec : 0),
                       0,
                     );
+                    const clipStats = countRecoverablePersistedClips(proj.clips);
                     return (
                       <li
                         key={proj.id}
@@ -282,8 +283,10 @@ export const AssetLibrarySection: React.FC<AssetLibrarySectionProps> = ({
                             {proj.title}
                           </p>
                           <p className="mt-0.5 text-[11px] text-zinc-400 tabular-nums">
-                            {proj.clips.length} clips · {totalSec.toFixed(1)}s · {proj.aspectRatio} ·{' '}
-                            {proj.fps}fps
+                            {clipStats.sessionOnlyCount > 0
+                              ? `${clipStats.recoverableCount}/${proj.clips.length} clips (${clipStats.sessionOnlyCount} session-only)`
+                              : `${proj.clips.length} clips`}{' '}
+                            · {totalSec.toFixed(1)}s · {proj.aspectRatio} · {proj.fps}fps
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">

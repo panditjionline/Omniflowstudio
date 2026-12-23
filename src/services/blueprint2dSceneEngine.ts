@@ -14,7 +14,12 @@ import { DriverFrameOutput } from './animationDriverRegistry';
 import {
   isHeadRegionAttachment2D,
   shouldOverrideCustomMouthWithExpression,
+  shouldSuppressHeadAttachedPartKeyframe,
 } from './customFaceRigHelpers';
+import {
+  canCacheBackgroundBandShapes,
+  resolveMobileShadowBlurCap,
+} from './exportPipelineHelpers';
 import { mergeVaultIntoAssetLibrary } from './customAssetVaultService';
 import {
   applyCinematicCameraTransform,
@@ -5634,7 +5639,7 @@ interface StaticBgCacheEntry {
   key: string;
   canvas: HTMLCanvasElement;
 }
-const MAX_STATIC_BG_CACHE_ENTRIES = 4;
+const MAX_STATIC_BG_CACHE_ENTRIES = 6;
 const staticBgCanvasCache = new WeakMap<BlueprintCustomShape[], Map<string, HTMLCanvasElement>>();
 const staticBgCacheLru: Array<{ shapes: BlueprintCustomShape[]; entry: StaticBgCacheEntry }> = [];
 
@@ -18250,8 +18255,8 @@ function drawClampedCustomShapes(
       'rgba(0, 0, 0, 0.38)';
     if ((s.shadowBlur ?? 0) > 0) {
       ctx.shadowColor = safeShadowColor;
-      // Cap shadowBlur radius tightly (<= 18px) so mobile Canvas 2D renders stay smooth without frame drops
-      ctx.shadowBlur = Math.max(1, Math.min(18, (s.shadowBlur ?? 8) * Math.max(0.6, Math.min(1.6, dimScale))));
+      // Dynamically tighten shadowBlur cap on heavy 20+ shape layers so mobile Canvas 2D renders stay smooth at 60fps
+      ctx.shadowBlur = resolveMobileShadowBlurCap(s.shadowBlur ?? 8, dimScale, shapes.length);
       ctx.shadowOffsetX = (s.shadowOffsetX ?? 0) * dimScale;
       ctx.shadowOffsetY = (s.shadowOffsetY ?? 3) * dimScale;
     }
@@ -21900,11 +21905,10 @@ function drawArticulatedCustomCharacter2D(
     while (idx < list.length) {
       const granularRole = normalizeGranularPartRoleKey(list[idx].partRole);
       const canonicalRole = canonicalizeCustomPartRole(list[idx].partRole);
-      const kf =
-        suppressHeadRolePartKf && canonicalRole === 'head'
-          ? undefined
-          : (granularRole ? partKfMap.get(granularRole) : undefined) ??
-            (canonicalRole ? partKfMap.get(canonicalRole) : undefined);
+      const kf = shouldSuppressHeadAttachedPartKeyframe(canonicalRole, suppressHeadRolePartKf)
+        ? undefined
+        : (granularRole ? partKfMap.get(granularRole) : undefined) ??
+          (canonicalRole ? partKfMap.get(canonicalRole) : undefined);
       let end = idx + 1;
       while (end < list.length && normalizeGranularPartRoleKey(list[end].partRole) === granularRole) {
         end++;
@@ -22079,6 +22083,24 @@ function drawArticulatedCustomCharacter2D(
   const headFaceDecorShapes: BlueprintCustomShape[] = [];
   const headCrownDecorShapes: BlueprintCustomShape[] = [];
 
+  let detectedMouthCenter: { cx: number; cy: number } | null = null;
+  if (buckets.mouth.length > 0) {
+    let mSumX = 0;
+    let mSumY = 0;
+    let mCount = 0;
+    for (const ms of buckets.mouth) {
+      const mb = measureShapeBox(ms);
+      if (mb) {
+        mSumX += mb.cx;
+        mSumY += mb.cy;
+        mCount++;
+      }
+    }
+    if (mCount > 0) {
+      detectedMouthCenter = { cx: mSumX / mCount, cy: mSumY / mCount };
+    }
+  }
+
   const isHeadRegionAttachment = (
     box: { cx: number; cy: number; rx: number; ry: number } | null,
     fallbackY: number,
@@ -22094,6 +22116,7 @@ function drawArticulatedCustomCharacter2D(
       detectedHead,
       strictUntagged,
       shMeta ? { partRole: shMeta.partRole, id: shMeta.id, name: shMeta.name } : undefined,
+      detectedMouthCenter,
     );
   };
 
@@ -28654,9 +28677,36 @@ function drawBackgroundCustomShapes(
       (fgShapes.length > 0 ? 1 : 0);
 
     if (populatedBands >= 2) {
-      if (farShapes.length > 0) {
-        drawDecorAwareRuns(ctx, farShapes, drawOpts);
-      }
+      const drawBandCachedOrDirect = (bandName: string, bandShapes: BlueprintCustomShape[]) => {
+        if (bandShapes.length === 0) return;
+        if (
+          canCacheBackgroundBandShapes(
+            bandShapes,
+            parallaxBaseX,
+            parallaxBaseY,
+            parallaxZoomDelta,
+            8,
+          )
+        ) {
+          const bandCacheKey = `${Math.round(width)}x${Math.round(height)}:${accent}:${renderLayerFilter}:${bandName}:${_hasTopBadge ? 1 : 0}:${Math.round(foregroundOpacity * 100)}:v${volumetricOpts?.enabled ? Math.round(volumetricOpts.lightDir.angleDeg) : '2d'}:c${Math.round(rawClipDecorAboveY ?? 0)}`;
+          const cachedBand = getOrBuildStaticBackgroundCanvas(
+            shapes,
+            bandCacheKey,
+            width,
+            height,
+            (offCtx) => {
+              drawDecorAwareRuns(offCtx, bandShapes, drawOpts);
+            },
+          );
+          if (cachedBand) {
+            ctx.drawImage(cachedBand, 0, 0, width, height);
+            return;
+          }
+        }
+        drawDecorAwareRuns(ctx, bandShapes, drawOpts);
+      };
+
+      drawBandCachedOrDirect('far', farShapes);
       if (farShapes.length > 0 && (midShapes.length > 0 || fgShapes.length > 0)) {
         drawStudioAtmosphericDepthHaze(ctx, {
           width,
@@ -28668,9 +28718,7 @@ function drawBackgroundCustomShapes(
           horizonColor: parallaxHaze.horizonColor,
         });
       }
-      if (midShapes.length > 0) {
-        drawDecorAwareRuns(ctx, midShapes, drawOpts);
-      }
+      drawBandCachedOrDirect('mid', midShapes);
       if (midShapes.length > 0 && fgShapes.length > 0) {
         drawStudioAtmosphericDepthHaze(ctx, {
           width,
@@ -28682,9 +28730,7 @@ function drawBackgroundCustomShapes(
           horizonColor: parallaxHaze.horizonColor,
         });
       }
-      if (fgShapes.length > 0) {
-        drawDecorAwareRuns(ctx, fgShapes, drawOpts);
-      }
+      drawBandCachedOrDirect('fg', fgShapes);
       return;
     }
   }

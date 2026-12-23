@@ -4,6 +4,7 @@ import { AssetLibrarySection, LibraryTabId } from './AssetLibrarySection';
 import {
   clearAutoDraftSnapshot,
   clearUnusedLibraryCache,
+  countRecoverablePersistedClips,
   deleteBrandPreset,
   deleteReusableScene,
   deleteSavedProject,
@@ -21,6 +22,7 @@ import {
   saveBrandPreset,
   saveReelProject,
   saveReusableScene,
+  summarizeRestoredProjectAssets,
 } from './assetLibraryDb';
 import { AutoDirectorCaptionsSection } from './AutoDirectorCaptionsSection';
 import { MediaUploadSection } from './MediaUploadSection';
@@ -362,15 +364,28 @@ export const QuickReelStudioView: React.FC = () => {
   const [aiHooksNotice, setAiHooksNotice] = useState<string | null>(null);
 
   const createdUrlsRef = useRef<Set<string>>(new Set());
+  const voiceoverUrlRef = useRef<string | null>(null);
+  const bgmUrlRef = useRef<string | null>(null);
+  const watermarkUrlRef = useRef<string | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const hasMountedAutoSaveRef = useRef(false);
   const autoSaveAllowedRef = useRef(false);
   const aiAbortRef = useRef<AbortController | null>(null);
 
+  voiceoverUrlRef.current = voiceover?.objectUrl ?? null;
+  bgmUrlRef.current = bgm?.objectUrl ?? null;
+  watermarkUrlRef.current = watermark?.objectUrl ?? null;
+
   const registerUrl = (url: string) => {
     createdUrlsRef.current.add(url);
     return url;
   };
+  const revokeTrackedUrl = useCallback((url: string | undefined | null) => {
+    if (url && createdUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url);
+      createdUrlsRef.current.delete(url);
+    }
+  }, []);
   const revokeUrlIfUnused = useCallback((url: string | undefined | null, remainingClips: ReelMediaClip[]) => {
     if (!url) return;
     const stillReferenced = remainingClips.some((c) => c.objectUrl === url);
@@ -885,9 +900,10 @@ export const QuickReelStudioView: React.FC = () => {
       const autoDraftRes = await loadAutoDraftSnapshot();
       if (!active) return;
       const draft = autoDraftRes.data;
+      const draftStats = draft ? countRecoverablePersistedClips(draft.clips) : null;
       const isMeaningful =
         draft &&
-        (draft.clips.length > 0 ||
+        ((draftStats ? draftStats.recoverableCount > 0 : false) ||
           draft.scriptRawText.trim().length > 0 ||
           Boolean(draft.logoDataUrl) ||
           Boolean(draft.introTitleText.trim()));
@@ -1042,6 +1058,12 @@ export const QuickReelStudioView: React.FC = () => {
 
   const applySavedProjectToState = useCallback(
     (proj: SavedReelProject, labelPrefix: string) => {
+      revokeTrackedUrl(voiceoverUrlRef.current);
+      revokeTrackedUrl(bgmUrlRef.current);
+      revokeTrackedUrl(watermarkUrlRef.current);
+      setVoiceover(null);
+      setBgm(null);
+
       const hydrated = hydratePersistedClips(proj.clips);
       setClips(hydrated);
       setSelectedClipId(hydrated[0]?.id ?? null);
@@ -1080,9 +1102,18 @@ export const QuickReelStudioView: React.FC = () => {
       }
       setScriptRawText(proj.scriptRawText || '');
       setCaptionStyle({ ...DEFAULT_CAPTION_STYLE, ...(proj.captionStyle || {}) });
-      setTimelineStatusNote(`${labelPrefix} "${proj.title}" (${hydrated.length} clips restored).`);
+
+      const restoration = summarizeRestoredProjectAssets({
+        persistedClips: proj.clips,
+        restoredCount: hydrated.length,
+        voiceoverName: proj.voiceoverName,
+        bgmName: proj.bgmName,
+      });
+      setTimelineStatusNote(
+        `${labelPrefix} "${proj.title}" (${hydrated.length} clips restored).${restoration.noticeSuffix}`,
+      );
     },
-    [],
+    [revokeTrackedUrl],
   );
 
   const handleRestoreAutoDraft = useCallback(() => {
@@ -1095,7 +1126,15 @@ export const QuickReelStudioView: React.FC = () => {
   const handleStartFresh = useCallback(async () => {
     setPendingAutoDraft(null);
     autoSaveAllowedRef.current = true;
-    setClips([]);
+    revokeTrackedUrl(voiceoverUrlRef.current);
+    revokeTrackedUrl(bgmUrlRef.current);
+    revokeTrackedUrl(watermarkUrlRef.current);
+    setClips((prev) => {
+      prev.forEach((c) => revokeTrackedUrl(c.objectUrl));
+      return [];
+    });
+    setVoiceover(null);
+    setBgm(null);
     setSelectedClipId(null);
     setScriptRawText('');
     setWatermark(null);
@@ -1111,7 +1150,7 @@ export const QuickReelStudioView: React.FC = () => {
     await clearAutoDraftSnapshot();
     await refreshLibraryState();
     setTimelineStatusNote('Started a clean Quick Reel workspace.');
-  }, [refreshLibraryState]);
+  }, [refreshLibraryState, revokeTrackedUrl]);
 
   const handleSaveProject = useCallback(
     async (title: string) => {
@@ -1546,7 +1585,12 @@ export const QuickReelStudioView: React.FC = () => {
             <div className="min-w-0">
               <p className="text-sm font-semibold text-emerald-100">Resume last draft?</p>
               <p className="truncate text-xs text-emerald-200/80 tabular-nums">
-                {pendingAutoDraft.clips.length} clips saved ·{' '}
+                {(() => {
+                  const stats = countRecoverablePersistedClips(pendingAutoDraft.clips);
+                  return stats.sessionOnlyCount > 0
+                    ? `${stats.recoverableCount} recoverable clips (${stats.sessionOnlyCount} session-only) · `
+                    : `${stats.recoverableCount} clips saved · `;
+                })()}
                 {new Date(pendingAutoDraft.updatedAt).toLocaleTimeString([], {
                   hour: '2-digit',
                   minute: '2-digit',

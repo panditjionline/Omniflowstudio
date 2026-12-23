@@ -25,10 +25,16 @@ import {
   formatExportErrorMessage,
   formatFileSizeMB,
   getExportQualityPreset,
+  resolveActiveExporterPipeline,
 } from './exportEngine';
+import {
+  runOfflineWebCodecsMp4Export,
+  selectSupportedWebCodecsVideoConfig,
+} from './offlineMp4Exporter';
 import {
   CanvasDrawableMedia,
   computeAudioMixSchedule,
+  computeClipAudioSegmentsSchedule,
   formatTimeMMSS,
   getCanvasDimensions,
   renderQuickReelFrame,
@@ -143,6 +149,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
   const blurCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const watermarkCacheRef = useRef<{ url: string; media: CanvasDrawableMedia } | null>(null);
   const decodedAudioRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const failedAudioUrlsRef = useRef<Set<string>>(new Set());
   const exportedBlobUrlRef = useRef<string | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
@@ -151,7 +158,8 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
     sources: AudioBufferSourceNode[];
     voiceGain: GainNode | null;
     bgmGain: GainNode | null;
-  }>({ sources: [], voiceGain: null, bgmGain: null });
+    bgmMasterGain: GainNode | null;
+  }>({ sources: [], voiceGain: null, bgmGain: null, bgmMasterGain: null });
 
   const rafIdRef = useRef<number | null>(null);
   const playbackStateRef = useRef<{ lastTickMs: number; cursorSec: number }>({
@@ -161,6 +169,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
 
   const exporterRef = useRef<{
     cancelled: boolean;
+    abortController: AbortController | null;
     recorder: MediaRecorder | null;
     rafId: number | null;
     timerId: number | null;
@@ -174,6 +183,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [mediaRevision, setMediaRevision] = useState(0);
+  const [webCodecsMp4Supported, setWebCodecsMp4Supported] = useState(false);
 
   const [exportStatus, setExportStatus] = useState<'idle' | 'exporting' | 'done' | 'error'>('idle');
   const [exportProgressPct, setExportProgressPct] = useState(0);
@@ -188,12 +198,34 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
     () => getExportQualityPreset(exportQualityPreset),
     [exportQualityPreset],
   );
+  const pipelineDecision = useMemo(
+    () => resolveActiveExporterPipeline({ webCodecsMp4Supported, capability }),
+    [webCodecsMp4Supported, capability],
+  );
   const estimatedBytes = useMemo(
     () => estimateExportSizeBytes(totalDurationSec, activeQualityConfig),
     [totalDurationSec, activeQualityConfig],
   );
   const canUseNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const cfg = await selectSupportedWebCodecsVideoConfig(
+        dims.width,
+        dims.height,
+        activeQualityConfig.fps,
+        activeQualityConfig.videoBitsPerSecond,
+      );
+      if (active) {
+        setWebCodecsMp4Supported(Boolean(cfg));
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [dims.width, dims.height, activeQualityConfig.fps, activeQualityConfig.videoBitsPerSecond]);
 
   // Load Image / Video HTML elements into cache for instant 30fps canvas drawing
   useEffect(() => {
@@ -312,6 +344,26 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
     };
   }, [watermark]);
 
+  // Evict removed audio/video track AudioBuffers to keep RAM usage low on mobile
+  useEffect(() => {
+    const activeAudioUrls = new Set<string>();
+    if (voiceover?.objectUrl) activeAudioUrls.add(voiceover.objectUrl);
+    if (bgm?.objectUrl) activeAudioUrls.add(bgm.objectUrl);
+    clips.forEach((c) => {
+      if (c.kind === 'video' && c.objectUrl) activeAudioUrls.add(c.objectUrl);
+    });
+    for (const url of decodedAudioRef.current.keys()) {
+      if (!activeAudioUrls.has(url)) {
+        decodedAudioRef.current.delete(url);
+      }
+    }
+    for (const url of failedAudioUrlsRef.current.values()) {
+      if (!activeAudioUrls.has(url)) {
+        failedAudioUrlsRef.current.delete(url);
+      }
+    }
+  }, [clips, voiceover, bgm]);
+
   const stopPreviewAudio = useCallback(() => {
     activeAudioNodesRef.current.sources.forEach((src) => {
       try {
@@ -324,9 +376,10 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
     activeAudioNodesRef.current.sources = [];
     activeAudioNodesRef.current.voiceGain = null;
     activeAudioNodesRef.current.bgmGain = null;
+    activeAudioNodesRef.current.bgmMasterGain = null;
   }, []);
 
-  // Update live voiceover volume cleanly without interrupting scheduled BGM GainNode envelopes
+  // Update live voiceover and BGM volumes cleanly during preview playback without interrupting scheduled fade/ducking ramps
   useEffect(() => {
     if (activeAudioNodesRef.current.voiceGain && audioCtxRef.current) {
       activeAudioNodesRef.current.voiceGain.gain.setValueAtTime(
@@ -336,17 +389,28 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
     }
   }, [voiceoverVolume]);
 
+  useEffect(() => {
+    if (activeAudioNodesRef.current.bgmMasterGain && audioCtxRef.current) {
+      activeAudioNodesRef.current.bgmMasterGain.gain.setValueAtTime(
+        bgmVolume / 100,
+        audioCtxRef.current.currentTime,
+      );
+    }
+  }, [bgmVolume]);
+
   const getOrDecodeAudioBuffer = useCallback(
-    async (ctx: AudioContext, track: ReelAudioTrack): Promise<AudioBuffer | null> => {
-      const cached = decodedAudioRef.current.get(track.objectUrl);
+    async (ctx: BaseAudioContext, objectUrl: string): Promise<AudioBuffer | null> => {
+      if (!objectUrl || failedAudioUrlsRef.current.has(objectUrl)) return null;
+      const cached = decodedAudioRef.current.get(objectUrl);
       if (cached) return cached;
       try {
-        const res = await fetch(track.objectUrl);
+        const res = await fetch(objectUrl);
         const buf = await res.arrayBuffer();
         const decoded = await ctx.decodeAudioData(buf);
-        decodedAudioRef.current.set(track.objectUrl, decoded);
+        decodedAudioRef.current.set(objectUrl, decoded);
         return decoded;
       } catch {
+        failedAudioUrlsRef.current.add(objectUrl);
         return null;
       }
     },
@@ -446,32 +510,72 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
 
   const startMixedAudioForTarget = useCallback(
     async (
-      ctx: AudioContext,
+      ctx: BaseAudioContext,
       destination: AudioNode,
       offsetSec: number,
       durationLimitSec: number,
-    ): Promise<{ sources: AudioBufferSourceNode[]; voiceGain: GainNode; bgmGain: GainNode }> => {
+    ): Promise<{
+      sources: AudioBufferSourceNode[];
+      voiceGain: GainNode;
+      bgmGain: GainNode;
+      bgmMasterGain: GainNode;
+    }> => {
       const voiceGain = ctx.createGain();
       voiceGain.gain.value = voiceoverVolume / 100;
       voiceGain.connect(destination);
 
+      const bgmMasterGain = ctx.createGain();
+      bgmMasterGain.gain.value = bgmVolume / 100;
+      bgmMasterGain.connect(destination);
+
       const bgmGain = ctx.createGain();
-      bgmGain.gain.value = bgmVolume / 100;
-      bgmGain.connect(destination);
+      bgmGain.gain.value = 1;
+      bgmGain.connect(bgmMasterGain);
+
+      const clipAudioMasterGain = ctx.createGain();
+      clipAudioMasterGain.gain.value = 1;
+      clipAudioMasterGain.connect(destination);
+
+      const videoSegments = segments.filter(
+        (s) => s.clip.kind === 'video' && Boolean(s.clip.objectUrl),
+      );
+      const uniqueVideoUrls = Array.from(new Set(videoSegments.map((s) => s.clip.objectUrl)));
 
       const sources: AudioBufferSourceNode[] = [];
-      const [voBuffer, bgmBuffer] = await Promise.all([
-        voiceover ? getOrDecodeAudioBuffer(ctx, voiceover) : Promise.resolve(null),
-        bgm ? getOrDecodeAudioBuffer(ctx, bgm) : Promise.resolve(null),
+      const [voBuffer, bgmBuffer, decodedVideoPairs] = await Promise.all([
+        voiceover ? getOrDecodeAudioBuffer(ctx, voiceover.objectUrl) : Promise.resolve(null),
+        bgm ? getOrDecodeAudioBuffer(ctx, bgm.objectUrl) : Promise.resolve(null),
+        Promise.all(
+          uniqueVideoUrls.map(async (url) => ({
+            url,
+            buffer: await getOrDecodeAudioBuffer(ctx, url),
+          })),
+        ),
       ]);
 
+      const videoBufferByUrl = new Map<string, AudioBuffer>();
+      decodedVideoPairs.forEach((pair) => {
+        if (pair.buffer && pair.buffer.duration > 0.05) {
+          videoBufferByUrl.set(pair.url, pair.buffer);
+        }
+      });
+
+      const clipAudioDurations = new Map<string, number>();
+      videoSegments.forEach((s) => {
+        const buf = videoBufferByUrl.get(s.clip.objectUrl);
+        if (buf) {
+          clipAudioDurations.set(s.clip.id, buf.duration);
+        }
+      });
+
+      // Use normalized base gain (100%) on bgmGain envelope keyframes so bgmMasterGain scales volume live
       const plan = computeAudioMixSchedule({
         offsetSec,
         totalDurationSec: durationLimitSec,
         voiceoverDurationSec: voBuffer ? voBuffer.duration : voiceover?.durationSec ?? null,
         bgmDurationSec: bgmBuffer ? bgmBuffer.duration : bgm?.durationSec ?? null,
         voiceoverVolume,
-        bgmVolume,
+        bgmVolume: 100,
         audioMix,
       });
 
@@ -510,10 +614,40 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
         sources.push(src);
       }
 
-      return { sources, voiceGain, bgmGain };
+      const clipAudioSchedule = computeClipAudioSegmentsSchedule({
+        segments,
+        offsetSec,
+        totalDurationSec: durationLimitSec,
+        clipAudioDurations,
+      });
+      for (const item of clipAudioSchedule) {
+        const buf = videoBufferByUrl.get(item.objectUrl);
+        if (!buf) continue;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        src.connect(clipAudioMasterGain);
+        src.start(baseNow + item.delayFromNowSec, item.bufferOffsetSec);
+        src.stop(baseNow + item.delayFromNowSec + item.playDurationSec);
+        sources.push(src);
+      }
+
+      return { sources, voiceGain, bgmGain, bgmMasterGain };
     },
-    [voiceover, bgm, voiceoverVolume, bgmVolume, audioMix, getOrDecodeAudioBuffer],
+    [segments, voiceover, bgm, voiceoverVolume, bgmVolume, audioMix, getOrDecodeAudioBuffer],
   );
+
+  // Refs prevent stale closures during live playback when filters/captions/watermark change mid-play
+  const drawFrameRef = useRef(drawFrameAt);
+  const syncVideoRef = useRef(syncVideoElementsToTime);
+  const fpsRef = useRef(activeQualityConfig.fps);
+  const totalDurationRef = useRef(totalDurationSec);
+  const stopPreviewRef = useRef(stopPreview);
+  drawFrameRef.current = drawFrameAt;
+  syncVideoRef.current = syncVideoElementsToTime;
+  fpsRef.current = activeQualityConfig.fps;
+  totalDurationRef.current = totalDurationSec;
+  stopPreviewRef.current = stopPreview;
 
   const handleTogglePlayPause = useCallback(async () => {
     if (segments.length === 0 || totalDurationSec <= 0 || exportStatus === 'exporting') return;
@@ -526,7 +660,10 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
     const startOffset = currentTimeSec >= totalDurationSec - 0.05 ? 0 : currentTimeSec;
     setCurrentTimeSec(startOffset);
 
-    if (typeof AudioContext !== 'undefined' && (voiceover || bgm)) {
+    const hasVideoClip = segments.some(
+      (s) => s.clip.kind === 'video' && Boolean(s.clip.objectUrl),
+    );
+    if (typeof AudioContext !== 'undefined' && (voiceover || bgm || hasVideoClip)) {
       if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
         audioCtxRef.current = new AudioContext();
       }
@@ -557,25 +694,25 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
       playbackStateRef.current.lastTickMs = nowMs;
       playbackStateRef.current.cursorSec += clampedDeltaSec;
 
+      const latestTotal = totalDurationRef.current;
+      const latestFps = fpsRef.current;
       const nextTime = playbackStateRef.current.cursorSec;
-      if (nextTime >= totalDurationSec) {
-        setCurrentTimeSec(totalDurationSec);
-        syncVideoElementsToTime(totalDurationSec, false);
-        drawFrameAt(totalDurationSec);
-        stopPreview();
+      if (nextTime >= latestTotal) {
+        setCurrentTimeSec(latestTotal);
+        syncVideoRef.current(latestTotal, false);
+        drawFrameRef.current(latestTotal);
+        stopPreviewRef.current();
         return;
       }
 
       // Render canvas preview smoothly at active FPS (60 FPS default)
       const previewIntervalMs =
-        activeQualityConfig.fps >= 60
-          ? 14
-          : Math.max(16, Math.floor(1000 / activeQualityConfig.fps) - 2);
+        latestFps >= 60 ? 14 : Math.max(16, Math.floor(1000 / latestFps) - 2);
       if (nowMs - lastDrawMs >= previewIntervalMs) {
         lastDrawMs = nowMs;
         setCurrentTimeSec(nextTime);
-        syncVideoElementsToTime(nextTime, true);
-        drawFrameAt(nextTime);
+        syncVideoRef.current(nextTime, true);
+        drawFrameRef.current(nextTime);
       }
 
       rafIdRef.current = requestAnimationFrame(tick);
@@ -583,19 +720,16 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
 
     rafIdRef.current = requestAnimationFrame(tick);
   }, [
-    segments.length,
+    segments,
     totalDurationSec,
     exportStatus,
     isPlaying,
     currentTimeSec,
-    activeQualityConfig.fps,
     voiceover,
     bgm,
     stopPreview,
     stopPreviewAudio,
     startMixedAudioForTarget,
-    syncVideoElementsToTime,
-    drawFrameAt,
   ]);
 
   const handleSeek = useCallback(
@@ -677,6 +811,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
   const handleCancelExport = useCallback(() => {
     if (exporterRef.current) {
       exporterRef.current.cancelled = true;
+      exporterRef.current.abortController?.abort();
       if (exporterRef.current.recorder && exporterRef.current.recorder.state !== 'inactive') {
         try {
           exporterRef.current.recorder.stop();
@@ -737,7 +872,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
 
     const canvas = canvasRef.current;
     const cap = detectExportCapabilities();
-    if (!cap.hasCanvasCaptureStream || !cap.hasMediaRecorder) {
+    if (pipelineDecision.pipeline === 'unavailable') {
       setExportStatus('error');
       setExportError(
         'Is browser mein live canvas video recording support nahi hai. Chrome ya Safari par open karein.',
@@ -756,6 +891,114 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
       }
     }
 
+    const exportDims = getCanvasDimensions(aspectRatio, activeQualityConfig.resolution);
+    const abortController = new AbortController();
+    const exportStartMs = performance.now();
+    const elapsedTimerId = window.setInterval(() => {
+      setExportElapsedSec(Math.floor((performance.now() - exportStartMs) / 1000));
+    }, 250);
+
+    const sessionState = {
+      cancelled: false,
+      abortController,
+      recorder: null as MediaRecorder | null,
+      rafId: null as number | null,
+      timerId: elapsedTimerId as number | null,
+      audioCtx: null as AudioContext | null,
+      sources: [] as AudioBufferSourceNode[],
+      oscillator: null as OscillatorNode | null,
+      stream: null as MediaStream | null,
+      canvasStream: null as MediaStream | null,
+    };
+    exporterRef.current = sessionState;
+
+    const hasPotentialAudio = Boolean(
+      voiceover ||
+        bgm ||
+        segments.some((s) => s.clip.kind === 'video' && Boolean(s.clip.objectUrl)),
+    );
+
+    // 1. Primary Path: Deterministic frame-by-frame WebCodecs H.264 + AAC/Opus MP4 muxer
+    if (pipelineDecision.pipeline === 'webcodecs_mp4' || cap.hasWebCodecs) {
+      try {
+        const offlineRes = await runOfflineWebCodecsMp4Export({
+          canvas,
+          width: exportDims.width,
+          height: exportDims.height,
+          fps: activeQualityConfig.fps,
+          videoBitsPerSecond: activeQualityConfig.videoBitsPerSecond,
+          audioBitsPerSecond: activeQualityConfig.audioBitsPerSecond,
+          totalDurationSec,
+          segments,
+          mediaMap: mediaCacheRef.current,
+          renderFrameAtTime: drawFrameAt,
+          hasPotentialAudio,
+          scheduleAudioOnContext: startMixedAudioForTarget,
+          onProgress: (pct, sec) => {
+            setExportProgressPct(pct);
+            setCurrentTimeSec(sec);
+          },
+          signal: abortController.signal,
+        });
+
+        if (offlineRes.ok) {
+          if (sessionState.cancelled) {
+            cleanupExporter();
+            return;
+          }
+          cleanupExporter();
+          const url = URL.createObjectURL(offlineRes.blob);
+          exportedBlobUrlRef.current = url;
+          setExportedVideo({
+            url,
+            blob: offlineRes.blob,
+            filename: buildTimestampedReelFilename('mp4'),
+            mimeType: 'video/mp4',
+            formatLabel: 'MP4',
+            extension: 'mp4',
+            sizeBytes: offlineRes.blob.size,
+            durationSec: totalDurationSec,
+            width: offlineRes.width,
+            height: offlineRes.height,
+          });
+          setExportProgressPct(100);
+          setExportStatus('done');
+          return;
+        }
+
+        if (offlineRes.cancelled || sessionState.cancelled) {
+          cleanupExporter();
+          return;
+        }
+
+        if (!offlineRes.fallbackRecommended) {
+          throw offlineRes.error || new Error('WebCodecs offline export failed');
+        }
+      } catch (webCodecsErr) {
+        if (sessionState.cancelled) {
+          cleanupExporter();
+          return;
+        }
+        // If MediaRecorder is unavailable, surface the WebCodecs failure directly
+        if (!cap.hasMediaRecorder || !cap.hasCanvasCaptureStream) {
+          cleanupExporter();
+          setExportStatus('error');
+          setExportError(formatExportErrorMessage(webCodecsErr));
+          return;
+        }
+      }
+    }
+
+    // 2. Safe Fallback Path: Real-time Canvas.captureStream + MediaRecorder
+    if (!cap.hasMediaRecorder || !cap.hasCanvasCaptureStream) {
+      cleanupExporter();
+      setExportStatus('error');
+      setExportError(
+        'Is browser mein video export support unavailable hai. Chrome ya Safari par retry karein.',
+      );
+      return;
+    }
+
     let canvasStream: MediaStream | null = null;
     let exportAudioCtx: AudioContext | null = null;
     let audioSources: AudioBufferSourceNode[] = [];
@@ -766,13 +1009,14 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
       const targetFps = activeQualityConfig.fps;
       const frameStepMs =
         targetFps >= 60 ? 14 : Math.max(16, Math.floor(1000 / targetFps) - 2);
-      const exportDims = getCanvasDimensions(aspectRatio, activeQualityConfig.resolution);
 
       canvasStream = canvas.captureStream(targetFps);
+      sessionState.canvasStream = canvasStream;
       const tracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
       if (typeof AudioContext !== 'undefined') {
         exportAudioCtx = new AudioContext();
+        sessionState.audioCtx = exportAudioCtx;
         if (exportAudioCtx.state === 'suspended') {
           await exportAudioCtx.resume().catch(() => {});
         }
@@ -785,13 +1029,17 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
         silentOsc.connect(silentGain);
         silentGain.connect(audioDest);
         silentOsc.start();
+        sessionState.oscillator = silentOsc;
 
         const mixed = await startMixedAudioForTarget(exportAudioCtx, audioDest, 0, totalDurationSec);
         audioSources = mixed.sources;
+        sessionState.sources = audioSources;
         tracks.push(...audioDest.stream.getAudioTracks());
       }
 
       combinedStream = new MediaStream(tracks);
+      sessionState.stream = combinedStream;
+
       let recorder: MediaRecorder;
       try {
         recorder = cap.mimeType
@@ -816,19 +1064,8 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
         }
       }
 
+      sessionState.recorder = recorder;
       const chunks: BlobPart[] = [];
-      const sessionState = {
-        cancelled: false,
-        recorder,
-        rafId: null as number | null,
-        timerId: null as number | null,
-        audioCtx: exportAudioCtx,
-        sources: audioSources,
-        oscillator: silentOsc,
-        stream: combinedStream,
-        canvasStream,
-      };
-      exporterRef.current = sessionState;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -884,16 +1121,12 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
       drawFrameAt(0);
       recorder.start(250);
 
-      const exportStartMs = performance.now();
-      sessionState.timerId = window.setInterval(() => {
-        const elapsed = Math.floor((performance.now() - exportStartMs) / 1000);
-        setExportElapsedSec(elapsed);
-      }, 250);
-
+      const recStartMs = performance.now();
       let lastRenderMs = 0;
+      let lastUiUpdateMs = 0;
       const step = (nowMs: number) => {
         if (sessionState.cancelled) return;
-        const elapsedSec = (nowMs - exportStartMs) / 1000;
+        const elapsedSec = (nowMs - recStartMs) / 1000;
 
         if (elapsedSec >= totalDurationSec) {
           syncVideoElementsToTime(totalDurationSec, false);
@@ -910,6 +1143,10 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
           lastRenderMs = nowMs;
           syncVideoElementsToTime(elapsedSec, true);
           drawFrameAt(elapsedSec);
+        }
+
+        if (nowMs - lastUiUpdateMs >= 200) {
+          lastUiUpdateMs = nowMs;
           setCurrentTimeSec(elapsedSec);
           setExportProgressPct(Math.min(99, Math.round((elapsedSec / totalDurationSec) * 100)));
         }
@@ -933,12 +1170,15 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
       setExportError(formatExportErrorMessage(err));
     }
   }, [
-    segments.length,
+    segments,
     totalDurationSec,
     stopPreview,
     releaseExportedBlob,
+    pipelineDecision,
     activeQualityConfig,
     aspectRatio,
+    voiceover,
+    bgm,
     startMixedAudioForTarget,
     cleanupExporter,
     drawFrameAt,
@@ -1023,7 +1263,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
             3. Preview & Export
           </h2>
           <p className="text-xs text-zinc-400 tabular-nums">
-            {activeQualityConfig.fps} FPS · {capability.modeBadge}
+            {activeQualityConfig.fps} FPS · {pipelineDecision.badgeLabel}
           </p>
         </div>
         {isOpen ? (
@@ -1210,20 +1450,20 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
                   </span>
                   <span className="text-[11px] text-zinc-400 tabular-nums">
                     {dims.width}×{dims.height} · {activeQualityConfig.fps}fps
-                    {capability.hasWebCodecs ? ' · WebCodecs Ready' : ''}
+                    {webCodecsMp4Supported ? ' · WebCodecs Offline MP4' : ''}
                   </span>
                 </div>
                 <span
                   data-testid="export-capability-badge"
                   className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
-                    capability.isMp4Native
+                    pipelineDecision.extension === 'mp4'
                       ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
-                      : capability.modeBadge === 'Recorder Unavailable'
+                      : pipelineDecision.pipeline === 'unavailable'
                         ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
                         : 'border-amber-400/50 bg-amber-500/15 text-amber-200'
                   }`}
                 >
-                  {capability.modeBadge}
+                  {pipelineDecision.badgeLabel}
                 </span>
               </div>
 
@@ -1308,7 +1548,7 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
                   className="font-mono font-semibold text-zinc-100 tabular-nums"
                 >
                   {totalDurationSec > 0
-                    ? `~${formatFileSizeMB(estimatedBytes)} (${formatTimeMMSS(totalDurationSec)} • .${capability.extension})`
+                    ? `~${formatFileSizeMB(estimatedBytes)} (${formatTimeMMSS(totalDurationSec)} • .${pipelineDecision.extension})`
                     : 'Add clips to estimate'}
                 </span>
               </div>
@@ -1320,13 +1560,12 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
               disabled={
                 segments.length === 0 ||
                 exportStatus === 'exporting' ||
-                !capability.hasMediaRecorder ||
-                !capability.hasCanvasCaptureStream
+                pipelineDecision.pipeline === 'unavailable'
               }
               className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500 touch-manipulation"
             >
               <Video className="h-4 w-4 shrink-0" />
-              <span>Export {capability.extension.toUpperCase()} Video</span>
+              <span>Export {pipelineDecision.extension.toUpperCase()} Video</span>
             </button>
 
             {exportError && (
@@ -1566,14 +1805,14 @@ export const PreviewExportSection: React.FC<PreviewExportSectionProps> = ({
                   id="quick-reel-export-modal-title"
                   className="text-base font-semibold text-zinc-100"
                 >
-                  Exporting Reel ({capability.extension.toUpperCase()})
+                  Exporting Reel ({pipelineDecision.extension.toUpperCase()})
                 </h3>
                 <p className="text-xs text-zinc-400 tabular-nums">
                   {activeQualityConfig.label} · {activeQualityConfig.shortTag}
                 </p>
               </div>
               <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200">
-                {capability.modeBadge}
+                {pipelineDecision.badgeLabel}
               </span>
             </div>
 

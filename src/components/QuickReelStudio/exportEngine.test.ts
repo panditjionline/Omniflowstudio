@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildH264CodecCandidates,
   buildTimestampedReelFilename,
+  buildWebCodecsAudioCandidates,
   DEFAULT_EXPORT_QUALITY_PRESET,
   detectBestRecorderMimeType,
   detectExportCapabilities,
+  ensureEvenCanvasDimension,
   estimateExportSizeBytes,
   estimateRemainingExportSeconds,
   EXPORT_QUALITY_PRESETS,
@@ -12,6 +15,7 @@ import {
   formatFileSizeMB,
   getExportQualityPreset,
   reconcilePresetWithResolution,
+  resolveActiveExporterPipeline,
 } from './exportEngine';
 
 test('detectBestRecorderMimeType enforces exact MP4 -> VP9 -> VP8 -> WebM priority order', () => {
@@ -127,3 +131,41 @@ test('buildTimestampedReelFilename, remaining time estimator, and Hinglish OOM r
   const genericMsg = formatExportErrorMessage('Unknown error');
   assert.ok(genericMsg.includes('Low-RAM 24fps (720p)'));
 });
+
+test('WebCodecs codec builders & exporter pipeline prioritize offline MP4 and safely fall back to MediaRecorder', () => {
+  assert.equal(ensureEvenCanvasDimension(1081), 1080);
+  assert.equal(ensureEvenCanvasDimension(720), 720);
+
+  const fhd60Codecs = buildH264CodecCandidates(1080, 1920, 60);
+  assert.ok(fhd60Codecs[0].startsWith('avc1.640032'));
+
+  const hd30Codecs = buildH264CodecCandidates(720, 1280, 30);
+  assert.ok(hd30Codecs.includes('avc1.42001f'));
+
+  const audioCandidates = buildWebCodecsAudioCandidates(48_000, 2);
+  assert.equal(audioCandidates[0].muxerCodec, 'aac');
+  assert.equal(audioCandidates[audioCandidates.length - 1].muxerCodec, 'opus');
+
+  const webCodecsCap = detectExportCapabilities({
+    hasWebCodecs: true,
+    hasMediaRecorder: true,
+    hasCanvasCaptureStream: true,
+    isTypeSupported: () => false,
+  });
+  const offlinePipeline = resolveActiveExporterPipeline({
+    webCodecsMp4Supported: true,
+    capability: webCodecsCap,
+  });
+  assert.equal(offlinePipeline.pipeline, 'webcodecs_mp4');
+  assert.equal(offlinePipeline.extension, 'mp4');
+  assert.equal(offlinePipeline.badgeLabel, 'WebCodecs MP4 (Offline)');
+
+  const fallbackPipeline = resolveActiveExporterPipeline({
+    webCodecsMp4Supported: false,
+    capability: webCodecsCap,
+  });
+  assert.equal(fallbackPipeline.pipeline, 'mediarecorder');
+  assert.equal(fallbackPipeline.extension, 'webm');
+  assert.equal(fallbackPipeline.badgeLabel, 'Safe WebM Fallback');
+});
+

@@ -608,7 +608,7 @@ export const MediaUploadSection: React.FC<MediaUploadSectionProps> = ({
               <input
                 ref={bgmInputRef}
                 type="file"
-                accept="audio/mpeg,audio/wav,.mp3,.wav"
+                accept="audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,.mp3,.wav,.m4a"
                 className="sr-only"
                 aria-label="Upload background music"
                 onChange={(e) => {
@@ -629,7 +629,7 @@ export const MediaUploadSection: React.FC<MediaUploadSectionProps> = ({
                 <span className="truncate">
                   {bgm
                     ? `${bgm.name} (${formatTimeMMSS(bgm.durationSec)})`
-                    : 'Optional MP3 or WAV'}
+                    : 'Optional MP3, WAV, or M4A'}
                 </span>
               </button>
 
@@ -649,27 +649,37 @@ export const MediaUploadSection: React.FC<MediaUploadSectionProps> = ({
                 />
               </label>
 
-              <label className="block space-y-1">
-                <div className="flex justify-between text-xs text-zinc-400 tabular-nums">
-                  <span>Music Trim Start</span>
-                  <span>{audioMix.bgmTrimStartSec.toFixed(1)}s</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(10, Math.floor((bgm?.durationSec ?? 30) - 0.5))}
-                  step={0.5}
-                  value={Math.min(
-                    audioMix.bgmTrimStartSec,
-                    Math.max(10, Math.floor((bgm?.durationSec ?? 30) - 0.5)),
-                  )}
-                  onChange={(e) =>
-                    onChangeAudioMix({ bgmTrimStartSec: Number(e.target.value) })
-                  }
-                  aria-label="Background music trim start seconds"
-                  className="h-2 w-full accent-sky-400"
-                />
-              </label>
+              {(() => {
+                const bgmMaxTrimSec =
+                  bgm && bgm.durationSec > 0.5
+                    ? Math.max(0.5, Math.floor((bgm.durationSec - 0.5) * 2) / 2)
+                    : 0;
+                const clampedTrim =
+                  bgm && bgmMaxTrimSec > 0
+                    ? Math.min(audioMix.bgmTrimStartSec, bgmMaxTrimSec)
+                    : 0;
+                return (
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-xs text-zinc-400 tabular-nums">
+                      <span>Music Trim Start</span>
+                      <span>{clampedTrim.toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0.5, bgmMaxTrimSec)}
+                      step={0.5}
+                      disabled={!bgm || bgmMaxTrimSec <= 0}
+                      value={clampedTrim}
+                      onChange={(e) =>
+                        onChangeAudioMix({ bgmTrimStartSec: Number(e.target.value) })
+                      }
+                      aria-label="Background music trim start seconds"
+                      className="h-2 w-full accent-sky-400 disabled:opacity-45"
+                    />
+                  </label>
+                );
+              })()}
 
               {/* Music Fades & Auto-Ducking Toggles */}
               <div className="space-y-1.5 pt-1">

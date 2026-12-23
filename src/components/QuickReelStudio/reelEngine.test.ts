@@ -5,7 +5,9 @@ import {
   buildTimelineSegments,
   computeAudioMixSchedule,
   computeBgmGainEnvelopeAt,
+  computeClipAudioSegmentsSchedule,
   computeClipTransform,
+  computeCornerWatermarkAlphaMultiplier,
   computeTimelineStripLayout,
   DEFAULT_AUDIO_MIX_CONFIG,
   detectBestRecorderMimeType,
@@ -291,3 +293,76 @@ test('detectBestRecorderMimeType prefers MP4 if supported and gracefully falls b
   assert.equal(webmOnlyBrowser.extension, 'webm');
   assert.equal(webmOnlyBrowser.mimeType, 'video/webm;codecs=vp8,opus');
 });
+
+test('computeClipAudioSegmentsSchedule schedules video clip audio windows with scrub offsets and duration clamping', () => {
+  const clips = makeDummyClips(2);
+  clips[0].kind = 'video';
+  clips[0].durationSec = 4;
+  clips[1].kind = 'video';
+  clips[1].durationSec = 5;
+  const { segments } = buildTimelineSegments(clips);
+  const durations = new Map<string, number>([
+    ['clip-1', 2.5],
+    ['clip-2', 8],
+  ]);
+
+  const fromStart = computeClipAudioSegmentsSchedule({
+    segments,
+    offsetSec: 0,
+    totalDurationSec: 9,
+    clipAudioDurations: durations,
+  });
+  assert.equal(fromStart.length, 2);
+  assert.deepEqual(fromStart[0], {
+    clipId: 'clip-1',
+    objectUrl: 'blob:dummy-1',
+    delayFromNowSec: 0,
+    bufferOffsetSec: 0,
+    playDurationSec: 4,
+  });
+  assert.deepEqual(fromStart[1], {
+    clipId: 'clip-2',
+    objectUrl: 'blob:dummy-2',
+    delayFromNowSec: 4,
+    bufferOffsetSec: 0,
+    playDurationSec: 5,
+  });
+
+  // Scrubbing to t = 3.0s inside clip-1 (which loops modulo 2.5s -> bufferOffset 0.5s)
+  const scrubbed = computeClipAudioSegmentsSchedule({
+    segments,
+    offsetSec: 3,
+    totalDurationSec: 9,
+    clipAudioDurations: durations,
+  });
+  assert.equal(scrubbed.length, 2);
+  assert.equal(scrubbed[0].delayFromNowSec, 0);
+  assert.equal(scrubbed[0].bufferOffsetSec, 0.5);
+  assert.equal(scrubbed[0].playDurationSec, 1);
+  assert.equal(scrubbed[1].delayFromNowSec, 1);
+});
+
+test('computeCornerWatermarkAlphaMultiplier hides corner watermark during intro_card and restores it on normal/outro clips', () => {
+  const clips = makeDummyClips(3);
+  clips[0].kind = 'intro_card';
+  clips[0].durationSec = 2;
+  clips[1].kind = 'image';
+  clips[1].durationSec = 3;
+  clips[2].kind = 'outro_card';
+  clips[2].durationSec = 2;
+  const { segments } = buildTimelineSegments(clips);
+
+  const onIntro = resolveActiveClipStatesAtTime(segments, 0.5);
+  assert.equal(computeCornerWatermarkAlphaMultiplier(onIntro), 0);
+
+  // Mid-crossfade from intro_card (alpha 0.5) -> image (alpha 0.5)
+  const onTransition = resolveActiveClipStatesAtTime(segments, 2.25);
+  assert.equal(computeCornerWatermarkAlphaMultiplier(onTransition), 0.5);
+
+  const onImage = resolveActiveClipStatesAtTime(segments, 3.5);
+  assert.equal(computeCornerWatermarkAlphaMultiplier(onImage), 1);
+
+  const onOutro = resolveActiveClipStatesAtTime(segments, 6.2);
+  assert.equal(computeCornerWatermarkAlphaMultiplier(onOutro), 1);
+});
+

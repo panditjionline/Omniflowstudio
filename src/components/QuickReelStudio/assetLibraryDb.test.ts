@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clearAutoDraftSnapshot,
   clearUnusedLibraryCache,
+  countRecoverablePersistedClips,
   deleteBrandPreset,
   deleteReusableScene,
   deleteSavedProject,
@@ -23,6 +24,7 @@ import {
   STORE_BRAND_PRESETS,
   STORE_PROJECTS,
   STORE_REUSABLE_SCENES,
+  summarizeRestoredProjectAssets,
 } from './assetLibraryDb';
 import { ReusableSceneTemplate, SavedBrandPreset, SavedReelProject } from './types';
 
@@ -309,3 +311,55 @@ test('clearUnusedLibraryCache removes auto-draft and updates storage byte label 
   assert.equal(formatStorageBytesLabel(0), '0 KB');
   assert.equal(formatStorageBytesLabel(4.2 * 1024 * 1024), '4.2 MB');
 });
+
+test('countRecoverablePersistedClips and summarizeRestoredProjectAssets accurately flag session-only video/audio assets', () => {
+  const sample = makeSampleProject({
+    voiceoverName: 'narrator.mp3',
+    bgmName: 'lofi-beat.mp3',
+    clips: [
+      ...makeSampleProject().clips,
+      {
+        id: 'vid_1',
+        name: 'clip-video.mp4',
+        kind: 'video',
+        mimeType: 'video/mp4',
+        nativeDurationSec: 5,
+        durationSec: 5,
+        framingMode: 'cover',
+        motionPreset: 'none',
+        transitionToNext: 'crossfade',
+        caption: '',
+      },
+      {
+        id: 'img_1',
+        name: 'photo.jpg',
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        nativeDurationSec: null,
+        durationSec: 3,
+        framingMode: 'cover',
+        motionPreset: 'slow_zoom_in',
+        transitionToNext: 'crossfade',
+        caption: '',
+        mediaDataUrl: 'data:image/jpeg;base64,ABC',
+      },
+    ],
+  });
+
+  const stats = countRecoverablePersistedClips(sample.clips);
+  assert.equal(stats.recoverableCount, 2);
+  assert.equal(stats.sessionOnlyCount, 1);
+  assert.deepEqual(stats.droppedClipNames, ['clip-video.mp4']);
+
+  const summary = summarizeRestoredProjectAssets({
+    persistedClips: sample.clips,
+    restoredCount: 2,
+    voiceoverName: sample.voiceoverName,
+    bgmName: sample.bgmName,
+  });
+  assert.equal(summary.missingAudioNames.length, 2);
+  assert.ok(summary.noticeSuffix.includes('1 video/large media clip'));
+  assert.ok(summary.noticeSuffix.includes('narrator.mp3'));
+  assert.ok(summary.noticeSuffix.includes('lofi-beat.mp3'));
+});
+

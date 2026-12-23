@@ -235,3 +235,89 @@ export function formatExportErrorMessage(err: unknown): string {
 
   return "Export beech mein ruk gaya (RAM ya device tab limit ki wajah se). 'Balanced 720p (60fps)' ya 'Low-RAM 24fps (720p)' select karke dobara try karein.";
 }
+
+export function ensureEvenCanvasDimension(value: number, fallback = 720): number {
+  const safe = Number.isFinite(value) && value >= 16 ? Math.round(value) : fallback;
+  return safe % 2 === 0 ? safe : safe - 1;
+}
+
+export function buildH264CodecCandidates(
+  width: number,
+  height: number,
+  fps: number,
+): string[] {
+  const isHighThroughput = width * height * fps > 921_600 * 30;
+  return isHighThroughput
+    ? [
+        'avc1.640032', // High Profile Level 5.0 (1080p60)
+        'avc1.4d0032', // Main Profile Level 5.0
+        'avc1.64002a', // High Profile Level 4.2
+        'avc1.4d002a', // Main Profile Level 4.2
+        'avc1.42e032', // Constrained Baseline Level 5.0
+        'avc1.42002a', // Baseline Level 4.2
+        'avc1.640028', // High Profile Level 4.0
+      ]
+    : [
+        'avc1.64002a',
+        'avc1.4d002a',
+        'avc1.42002a',
+        'avc1.640028',
+        'avc1.42001f',
+      ];
+}
+
+export interface WebCodecsAudioCandidate {
+  codec: 'mp4a.40.2' | 'mp4a.40.02' | 'opus';
+  muxerCodec: 'aac' | 'opus';
+  sampleRate: number;
+  channels: number;
+}
+
+export function buildWebCodecsAudioCandidates(
+  preferredSampleRate = 48_000,
+  channels = 2,
+): WebCodecsAudioCandidate[] {
+  const rates = Array.from(new Set([preferredSampleRate, 48_000, 44_100])).filter(
+    (r) => Number.isFinite(r) && r >= 8000 && r <= 96_000,
+  );
+  const candidates: WebCodecsAudioCandidate[] = [];
+  for (const sampleRate of rates) {
+    candidates.push({ codec: 'mp4a.40.2', muxerCodec: 'aac', sampleRate, channels });
+    candidates.push({ codec: 'mp4a.40.02', muxerCodec: 'aac', sampleRate, channels });
+  }
+  candidates.push({ codec: 'opus', muxerCodec: 'opus', sampleRate: 48_000, channels });
+  return candidates;
+}
+
+export interface ExporterPipelineDecision {
+  pipeline: 'webcodecs_mp4' | 'mediarecorder' | 'unavailable';
+  extension: 'mp4' | 'webm';
+  badgeLabel: string;
+}
+
+export function resolveActiveExporterPipeline(params: {
+  webCodecsMp4Supported: boolean;
+  capability: ExportCapabilityReport;
+}): ExporterPipelineDecision {
+  const { webCodecsMp4Supported, capability } = params;
+  if (webCodecsMp4Supported) {
+    return {
+      pipeline: 'webcodecs_mp4',
+      extension: 'mp4',
+      badgeLabel: 'WebCodecs MP4 (Offline)',
+    };
+  }
+  if (capability.hasMediaRecorder && capability.hasCanvasCaptureStream) {
+    return {
+      pipeline: 'mediarecorder',
+      extension: capability.extension,
+      badgeLabel: capability.modeBadge,
+    };
+  }
+  return {
+    pipeline: 'unavailable',
+    extension: capability.extension,
+    badgeLabel: 'Recorder Unavailable',
+  };
+}
+

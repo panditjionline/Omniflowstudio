@@ -2,6 +2,11 @@ import { ArrayBufferTarget, Muxer, StreamTarget } from 'mp4-muxer';
 import { CreatorBrandProfile, VisualPresetId } from '../data/creatorPresets';
 import { ChunkedStreamMp4Buffer, computeExportSegments } from './segmentedMp4Concat';
 import {
+  analyzeBackgroundShapesComplexity,
+  computeSmoothMediaRecorderClockSec,
+  selectPreferredMediaRecorderMime,
+} from './exportPipelineHelpers';
+import {
   BROWSER_MOTION_THEMES,
   BrowserMotionThemeId,
   BrowserMotionThemeMeta,
@@ -385,11 +390,24 @@ export function detectSafariOrIosLowMemoryHeuristic(env?: SafariIosMemoryEnv): {
  * and only falls back to 30fps on critically constrained RAM devices, iOS/Safari WebKit,
  * or saturated JS heap.
  */
+export function isStoryboardHeavyForMobile(storyboard?: NormalizedStoryboardDoc | null): boolean {
+  const scenes = storyboard?.scenes;
+  if (!Array.isArray(scenes) || scenes.length === 0) return false;
+  for (const sc of scenes) {
+    const bgShapes = sc?.customAnim?.blueprintShot?.backgroundShapes;
+    if (analyzeBackgroundShapesComplexity(bgShapes).isHeavyScene) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function detectCriticalMemoryPressure(
   durationSec: number,
   width: number,
   height: number,
   envOverride?: SafariIosMemoryEnv,
+  heavySceneComplexity = false,
 ): { isCritical: boolean; reason?: string } {
   const is1080p = Math.max(width, height) >= 1800;
   const isAbove720p = Math.min(width, height) > 720 || Math.max(width, height) >= 1350;
@@ -406,16 +424,21 @@ export function detectCriticalMemoryPressure(
       ? deviceMemoryRaw
       : null;
 
-  if (deviceMemoryGb !== null && deviceMemoryGb <= 2 && (is1080p || durationSec > 90)) {
+  if (deviceMemoryGb !== null && deviceMemoryGb <= 2 && (is1080p || durationSec > 90 || heavySceneComplexity)) {
     return { isCritical: true, reason: `low device RAM (${deviceMemoryGb} GB)` };
   }
-  if (deviceMemoryGb !== null && deviceMemoryGb <= 4 && is1080p && durationSec > 210) {
-    return { isCritical: true, reason: `long 1080p export on ${deviceMemoryGb} GB RAM` };
+  if (deviceMemoryGb !== null && deviceMemoryGb <= 4 && ((is1080p && durationSec > 210) || (heavySceneComplexity && (is1080p || durationSec > 45)))) {
+    return {
+      isCritical: true,
+      reason: heavySceneComplexity
+        ? `heavy vector scene on ${deviceMemoryGb} GB RAM`
+        : `long 1080p export on ${deviceMemoryGb} GB RAM`,
+    };
   }
 
   // 2. Safari / iOS fallback heuristic when navigator.deviceMemory is undefined
   const safariGuard = detectSafariOrIosLowMemoryHeuristic(envOverride);
-  if (safariGuard.isLowMemoryHeuristic && (isAbove720p || durationSec > 45)) {
+  if (safariGuard.isLowMemoryHeuristic && (isAbove720p || durationSec > 45 || heavySceneComplexity)) {
     return {
       isCritical: true,
       reason: safariGuard.reason || 'iOS/Safari WebKit low-memory guard',
@@ -444,7 +467,7 @@ export function detectCriticalMemoryPressure(
 
 /**
  * Auto-Memory Guard: keeps 60fps crisp by default, dynamically caps H.264 bitrate for longer videos,
- * and drops 1080p -> 720p / 60fps -> 30fps on constrained RAM or Safari/iOS WebKit heuristics.
+ * and drops 1080p -> 720p / 60fps -> 30fps on constrained RAM, Safari/iOS WebKit, or heavy scenes on <=4GB RAM.
  */
 export function estimateBrowserExportMemory(
   durationSec: number,
@@ -454,14 +477,34 @@ export function estimateBrowserExportMemory(
   hasAudio: boolean,
   customBitrateBps?: number,
   envOverride?: SafariIosMemoryEnv,
+  heavySceneComplexity = false,
 ): BrowserMemoryGuardInfo {
   const safeDuration = Math.max(4, durationSec || 15);
   const safariGuard = detectSafariOrIosLowMemoryHeuristic(envOverride);
-  const ramPressure = detectCriticalMemoryPressure(safeDuration, width, height, envOverride);
+  const ramPressure = detectCriticalMemoryPressure(
+    safeDuration,
+    width,
+    height,
+    envOverride,
+    heavySceneComplexity,
+  );
 
-  // Gracefully step down >720p exports to 720p on Safari/iOS low-memory heuristic
+  // Gracefully step down >720p exports to 720p on Safari/iOS or heavy scenes on constrained <=4 GB RAM
   const minEdge = Math.min(width, height);
-  const shouldStepDownResolution = safariGuard.isLowMemoryHeuristic && minEdge > 720;
+  const navMemForRes =
+    envOverride && 'deviceMemory' in envOverride
+      ? envOverride.deviceMemory
+      : typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+        : undefined;
+  const shouldStepDownForHeavyMobile =
+    heavySceneComplexity &&
+    typeof navMemForRes === 'number' &&
+    Number.isFinite(navMemForRes) &&
+    navMemForRes <= 4 &&
+    minEdge > 720;
+  const shouldStepDownResolution =
+    (safariGuard.isLowMemoryHeuristic || shouldStepDownForHeavyMobile) && minEdge > 720;
   const resScale = shouldStepDownResolution ? 720 / minEdge : 1;
   const effectiveWidth = shouldStepDownResolution
     ? clampEvenDimension(width * resScale, width)
@@ -2795,21 +2838,22 @@ async function selectSupportedH264Config(
   if (typeof VideoEncoder === 'undefined') return null;
 
   const isHighThroughput = width * height * fps > 921_600 * 30;
-  // Level 5.0 (0x32) & Level 4.2 (0x2a) are required for 1080x1920 @ 60fps H.264 compliance
+  // Prefer Main / Constrained Baseline ahead of High Profile to avoid Android/mobile B-frame DTS reordering stalls
+  // Level 5.0 (0x32) & Level 4.2 (0x2a) support 1080x1920 @ 60fps H.264 compliance
   const codecCandidates = isHighThroughput
     ? [
-        'avc1.640032', // High Profile Level 5.0
         'avc1.4d0032', // Main Profile Level 5.0
-        'avc1.64002a', // High Profile Level 4.2
-        'avc1.4d002a', // Main Profile Level 4.2
         'avc1.42e032', // Constrained Baseline Level 5.0
+        'avc1.640032', // High Profile Level 5.0
+        'avc1.4d002a', // Main Profile Level 4.2
+        'avc1.64002a', // High Profile Level 4.2
         'avc1.42002a', // Baseline Level 4.2
         'avc1.640028', // High Profile Level 4.0
       ]
     : [
-        'avc1.64002a',
         'avc1.4d002a',
         'avc1.42002a',
+        'avc1.64002a',
         'avc1.640028',
         'avc1.42001f',
       ];
@@ -4112,6 +4156,7 @@ export async function exportBrowserNativeMp4(
 
     if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
 
+    const heavySceneComplexity = isStoryboardHeavyForMobile(storyboard);
     const memoryGuard = estimateBrowserExportMemory(
       totalDurationSec,
       dims.width,
@@ -4119,6 +4164,8 @@ export async function exportBrowserNativeMp4(
       dims.fps,
       Boolean(masteredAudioBuffer),
       customBitrateBps,
+      undefined,
+      heavySceneComplexity,
     );
     const activeFps: BrowserExportFps = memoryGuard.effectiveFps;
     const activeWidth =
@@ -4300,10 +4347,12 @@ export async function exportBrowserNativeMp4(
             sceneCount: scenes.length,
             segmentDurationSec: 36,
           });
-          const chunkedBuffer = segPlan.useSegmentedMode
+          const useStreamBufferTarget =
+            segPlan.useSegmentedMode && memoryGuard.estimatedSizeMb > 42;
+          const chunkedBuffer = useStreamBufferTarget
             ? new ChunkedStreamMp4Buffer(4 * 1024 * 1024)
             : null;
-          const arrayTarget = segPlan.useSegmentedMode ? null : new ArrayBufferTarget();
+          const arrayTarget = useStreamBufferTarget ? null : new ArrayBufferTarget();
           const muxerTarget = chunkedBuffer
             ? new StreamTarget({
                 onData: (data, position) => chunkedBuffer.writeAt(data, position),
@@ -4328,7 +4377,7 @@ export async function exportBrowserNativeMp4(
                       sampleRate: selectedAudioConfig.sampleRate,
                     }
                   : undefined,
-              fastStart: segPlan.useSegmentedMode ? false : 'in-memory',
+              fastStart: useStreamBufferTarget ? false : 'in-memory',
               firstTimestampBehavior: 'offset',
             });
 
@@ -4741,16 +4790,8 @@ export async function exportBrowserNativeMp4(
       }
 
       const combinedStream = new MediaStream(tracks);
-      // Prefer hardware MP4 H.264 -> fast VP8 BEFORE heavy software VP9 to eliminate mobile CPU stutter
-      const preferredMimes = [
-        'video/mp4;codecs=avc1,mp4a.40.2',
-        'video/mp4',
-        'video/webm;codecs=vp8,opus',
-        'video/webm;codecs=vp8',
-        'video/webm;codecs=vp9,opus',
-        'video/webm',
-      ];
-      const mimeType = preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+      // Prioritize battle-tested VP8/VP9 WebM before Chromium's flaky MediaRecorder MP4
+      const mimeType = selectPreferredMediaRecorderMime((m) => MediaRecorder.isTypeSupported(m));
       const recorderBitrate =
         recorderFps < activeFps
           ? Math.max(1_600_000, Math.round(memoryGuard.targetVideoBitrateBps * 0.8))
@@ -4796,6 +4837,7 @@ export async function exportBrowserNativeMp4(
       let lastDrawnWall = -frameIntervalMs;
       let lastPreviewWall = 0;
       let lastProgressWall = 0;
+      let prevRecorderElapsedSec = 0;
 
       // Capture Frame 0 immediately for paced manual stream
       pacedVideoTrack?.requestFrame?.();
@@ -4809,15 +4851,17 @@ export async function exportBrowserNativeMp4(
             }
             const nowWall = performance.now();
             const wallElapsedSec = (nowWall - startWall) / 1000;
-            // Lock video timeline directly to the live Web Audio hardware clock when active (zero A/V drift!)
+            // Smooth monotonic audio-clock lock (eliminates abrupt 2s jump on drift)
             const audioClockSec =
               liveAudioCtx && audioStartCtxTime !== null && liveAudioCtx.state === 'running'
                 ? Math.max(0, liveAudioCtx.currentTime - audioStartCtxTime)
                 : null;
-            const elapsedSec =
-              audioClockSec !== null && Math.abs(audioClockSec - wallElapsedSec) < 2.0
-                ? audioClockSec
-                : wallElapsedSec;
+            const elapsedSec = computeSmoothMediaRecorderClockSec({
+              audioClockSec,
+              wallElapsedSec,
+              prevElapsedSec: prevRecorderElapsedSec,
+            });
+            prevRecorderElapsedSec = elapsedSec;
             const clamped = Math.min(totalDurationSec, elapsedSec);
 
             const isFinalFrame = elapsedSec >= totalDurationSec;

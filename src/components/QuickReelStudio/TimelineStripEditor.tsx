@@ -322,11 +322,15 @@ export const TimelineStripEditor: React.FC<TimelineStripEditorProps> = ({
                 aria-label="Selected clip transition to next clip"
                 className="min-h-[44px] w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-sm text-zinc-100 disabled:opacity-50 focus:border-emerald-500 focus:outline-none"
               >
-                {ALL_TRANSITION_PRESETS.map((tr) => (
-                  <option key={tr} value={tr}>
-                    {isLastClip ? 'End of Reel' : TRANSITION_PRESET_LABELS[tr]}
-                  </option>
-                ))}
+                {isLastClip ? (
+                  <option value={selectedClip.transitionToNext}>End of Reel</option>
+                ) : (
+                  ALL_TRANSITION_PRESETS.map((tr) => (
+                    <option key={tr} value={tr}>
+                      {TRANSITION_PRESET_LABELS[tr]}
+                    </option>
+                  ))
+                )}
               </select>
             </label>
 

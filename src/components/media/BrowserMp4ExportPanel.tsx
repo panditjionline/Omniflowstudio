@@ -40,8 +40,10 @@ import {
   ensureStudioFontsReady,
   estimateBrowserExportMemory,
   exportHighContrastCoverPng,
+  isStoryboardHeavyForMobile,
   loadImageSafe,
   OUTRO_DURATION_SEC,
+  reconcileShotAudioDurations,
   resolveBrowserExportDimensions,
   resolveStoryboardTimelineLeadTrail,
   SceneContextKind,
@@ -417,36 +419,98 @@ export function BrowserMp4ExportPanel({
     };
   }, [hasAudioSelected, voiceAudioBlob, effectivePreviewLeadIn]);
 
+  const previewSpeechCadence = useMemo(() => {
+    const raw = storyboard.audio?.speechCadence;
+    return typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw - 1.0) > 0.015
+      ? Math.max(0.85, Math.min(1.2, raw))
+      : 1.0;
+  }, [storyboard.audio?.speechCadence]);
+
+  const effectivePreviewVoiceDurSec = useMemo(() => {
+    const baseDur =
+      previewVoiceBuffer?.duration ??
+      (typeof syncedAudioDurationSec === 'number' && Number.isFinite(syncedAudioDurationSec)
+        ? syncedAudioDurationSec
+        : null);
+    return baseDur !== null ? baseDur / previewSpeechCadence : null;
+  }, [previewVoiceBuffer, syncedAudioDurationSec, previewSpeechCadence]);
+
+  const previewCadenceShotDurationsSec = useMemo(() => {
+    if (!shotAudioDurationsSec || shotAudioDurationsSec.length === 0) return null;
+    const inv = 1 / previewSpeechCadence;
+    return shotAudioDurationsSec.map((d) => (Number.isFinite(d) ? d * inv : d));
+  }, [shotAudioDurationsSec, previewSpeechCadence]);
+
+  const previewCadenceTurnTimingsSec = useMemo(() => {
+    if (!shotTurnTimingsSec || previewSpeechCadence === 1.0) return shotTurnTimingsSec;
+    const inv = 1 / previewSpeechCadence;
+    return shotTurnTimingsSec.map((turns) =>
+      turns.map((t) => ({
+        ...t,
+        startSec: t.startSec * inv,
+        endSec: t.endSec * inv,
+      })),
+    );
+  }, [shotTurnTimingsSec, previewSpeechCadence]);
+
   const effectivePreviewInterShotPause = useMemo(
-    () => detectEffectiveInterShotPauseSec(shotAudioDurationsSec, syncedAudioDurationSec),
-    [shotAudioDurationsSec, syncedAudioDurationSec],
+    () =>
+      detectEffectiveInterShotPauseSec(
+        previewCadenceShotDurationsSec,
+        effectivePreviewVoiceDurSec ?? undefined,
+      ),
+    [previewCadenceShotDurationsSec, effectivePreviewVoiceDurSec],
   );
+
+  const reconciledPreviewShotDurations = useMemo(() => {
+    if (!previewCadenceShotDurationsSec || previewCadenceShotDurationsSec.length === 0) return null;
+    return reconcileShotAudioDurations(
+      previewCadenceShotDurationsSec,
+      storyboard.scenes.length,
+      effectivePreviewVoiceDurSec ?? undefined,
+      effectivePreviewInterShotPause,
+    );
+  }, [
+    previewCadenceShotDurationsSec,
+    storyboard.scenes.length,
+    effectivePreviewVoiceDurSec,
+    effectivePreviewInterShotPause,
+  ]);
+
   const compiledPreview = useMemo(
     () =>
       compileTimedStoryboard(
         storyboard,
-        shotAudioDurationsSec && shotAudioDurationsSec.length > 0
+        reconciledPreviewShotDurations && reconciledPreviewShotDurations.length > 0
           ? null
-          : syncedAudioDurationSec,
+          : effectivePreviewVoiceDurSec,
         brand.visualPreset,
         previewTimelineCfg.leadInSec,
         previewTimelineCfg.trailOutSec,
-        shotAudioDurationsSec,
+        reconciledPreviewShotDurations,
         effectivePreviewInterShotPause,
         previewVoiceBuffer,
-        shotTurnTimingsSec,
+        previewCadenceTurnTimingsSec,
         previewTimelineCfg.shouldPreserveAuthoredDurations,
+        null,
+        isExternalUploadedAudio,
       ),
     [
       storyboard,
-      syncedAudioDurationSec,
+      reconciledPreviewShotDurations,
+      effectivePreviewVoiceDurSec,
       brand.visualPreset,
       previewTimelineCfg,
-      shotAudioDurationsSec,
       effectivePreviewInterShotPause,
       previewVoiceBuffer,
-      shotTurnTimingsSec,
+      previewCadenceTurnTimingsSec,
+      isExternalUploadedAudio,
     ],
+  );
+
+  const heavyPreviewComplexity = useMemo(
+    () => isStoryboardHeavyForMobile(storyboard),
+    [storyboard],
   );
 
   const memoryGuard = useMemo(
@@ -460,6 +524,8 @@ export function BrowserMp4ExportPanel({
         activeCustomPreset && activeCustomPreset.mode === 'mp4'
           ? Math.round(activeCustomPreset.bitrateMbps * 1_000_000)
           : undefined,
+        undefined,
+        heavyPreviewComplexity,
       ),
     [
       compiledPreview.totalDurationSec,
@@ -468,6 +534,7 @@ export function BrowserMp4ExportPanel({
       dims.fps,
       hasAudioSelected,
       activeCustomPreset,
+      heavyPreviewComplexity,
     ],
   );
 

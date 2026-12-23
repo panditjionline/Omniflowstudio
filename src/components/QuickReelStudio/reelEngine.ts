@@ -914,6 +914,48 @@ export function computeAudioMixSchedule(params: {
   };
 }
 
+export interface ScheduledClipAudioSegment {
+  clipId: string;
+  objectUrl: string;
+  delayFromNowSec: number;
+  bufferOffsetSec: number;
+  playDurationSec: number;
+}
+
+export function computeClipAudioSegmentsSchedule(params: {
+  segments: TimelineSegment[];
+  offsetSec: number;
+  totalDurationSec: number;
+  clipAudioDurations: Map<string, number>;
+}): ScheduledClipAudioSegment[] {
+  const { segments, offsetSec, totalDurationSec, clipAudioDurations } = params;
+  if (segments.length === 0 || totalDurationSec <= 0) return [];
+  const safeOffset = clampNumber(offsetSec, 0, Math.max(0, totalDurationSec));
+  const scheduled: ScheduledClipAudioSegment[] = [];
+
+  for (const seg of segments) {
+    if (seg.clip.kind !== 'video' || !seg.clip.objectUrl) continue;
+    const srcDur = clipAudioDurations.get(seg.clip.id);
+    if (typeof srcDur !== 'number' || !Number.isFinite(srcDur) || srcDur <= 0.05) continue;
+
+    const winStart = Math.max(safeOffset, seg.startSec);
+    const winEnd = Math.min(totalDurationSec, seg.endSec);
+    const playDur = winEnd - winStart;
+    if (playDur <= 0.05) continue;
+
+    const segLocalOffset = Math.max(0, winStart - seg.startSec);
+    scheduled.push({
+      clipId: seg.clip.id,
+      objectUrl: seg.clip.objectUrl,
+      delayFromNowSec: roundTimestampSec(winStart - safeOffset),
+      bufferOffsetSec: roundTimestampSec(segLocalOffset % srcDur),
+      playDurationSec: roundTimestampSec(playDur),
+    });
+  }
+
+  return scheduled;
+}
+
 export interface ActiveClipRenderState {
   segment: TimelineSegment;
   alpha: number;
@@ -1398,7 +1440,12 @@ export function drawVirtualTitleCard(
   if (clip.cardSubtitle) {
     ctx.fillStyle = '#34d399';
     ctx.font = `600 ${subFontPx}px system-ui, -apple-system, sans-serif`;
-    ctx.fillText(clip.cardSubtitle, 0, startY + lines.length * lineHeight + 16 * titleScale);
+    const subLines = wrapTextLines(ctx, clip.cardSubtitle, canvasWidth * 0.8);
+    const subLineHeight = Math.round(subFontPx * 1.28);
+    const subStartY = startY + lines.length * lineHeight + 16 * titleScale;
+    subLines.forEach((subLine, sIdx) => {
+      ctx.fillText(subLine, 0, subStartY + sIdx * subLineHeight);
+    });
   }
 
   ctx.restore();
@@ -1451,6 +1498,18 @@ export function drawWatermarkOverlay(
   ctx.globalAlpha = clampNumber(opacityPercent, 0, 100) / 100;
   ctx.drawImage(logo.element, x, y, targetWidth, targetHeight);
   ctx.restore();
+}
+
+export function computeCornerWatermarkAlphaMultiplier(
+  activeStates: ActiveClipRenderState[],
+): number {
+  let introAlpha = 0;
+  for (const state of activeStates) {
+    if (state.segment.clip.kind === 'intro_card') {
+      introAlpha = Math.max(introAlpha, clampNumber(state.alpha, 0, 1));
+    }
+  }
+  return clampNumber(1 - introAlpha, 0, 1);
 }
 
 function wrapTextLines(
@@ -1791,15 +1850,18 @@ export function renderQuickReelFrame(params: {
   }
 
   if (watermarkMedia) {
-    drawWatermarkOverlay(
-      ctx,
-      watermarkMedia,
-      canvasWidth,
-      canvasHeight,
-      watermarkPosition,
-      watermarkOpacity,
-      watermarkSizePercent,
-    );
+    const cornerOpacityMult = computeCornerWatermarkAlphaMultiplier(activeStates);
+    if (cornerOpacityMult > 0.01) {
+      drawWatermarkOverlay(
+        ctx,
+        watermarkMedia,
+        canvasWidth,
+        canvasHeight,
+        watermarkPosition,
+        watermarkOpacity * cornerOpacityMult,
+        watermarkSizePercent,
+      );
+    }
   }
 
   if (activeCaptionState) {

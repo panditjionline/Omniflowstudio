@@ -31,6 +31,7 @@ export function isHeadRegionAttachment2D(
   detectedHead: HeadRegionBox2D | null,
   strictUntagged = false,
   shapeHint?: HeadAttachmentShapeHint,
+  detectedMouth?: { cx: number; cy: number } | null,
 ): boolean {
   if (!detectedHead) return false;
   if (!box) return fallbackY < detectedHead.cy + detectedHead.ry * 1.15;
@@ -43,16 +44,29 @@ export function isHeadRegionAttachment2D(
     box.cy - box.ry <= detectedHead.cy + detectedHead.ry * 1.15 &&
     box.cy <= detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.12 : 1.32);
 
+  // Explicit mouth-proximity facial hair lock: mustaches/goatees authored just below mouth
+  // (e.g. cy=-40 under mouth cy=-45) stay parented to the head even without a beard/mustache id.
+  const isNearDetectedMouth = Boolean(
+    !strictUntagged &&
+      detectedMouth &&
+      Math.abs(box.cx - detectedMouth.cx) <= Math.max(18, detectedHead.rx * 1.18) &&
+      box.cy - box.ry <= detectedMouth.cy + 16 &&
+      box.cy + box.ry >= detectedMouth.cy - 14 &&
+      box.cy + box.ry <= detectedHead.cy + detectedHead.ry * 2.55 &&
+      box.rx <= detectedHead.rx * 1.18,
+  );
+
   // Chin beards & lower-face facial hair (e.g. triangular polygon beard starting at lower face cy=-40 down to -18)
-  const withinChinX = Math.abs(box.cx - detectedHead.cx) <= detectedHead.rx * (strictUntagged ? 0.78 : 0.98);
+  const withinChinX = Math.abs(box.cx - detectedHead.cx) <= detectedHead.rx * (strictUntagged ? 0.78 : 1.05);
   const startsAtLowerFace =
-    box.cy - box.ry <= detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.18 : 1.38);
+    box.cy - box.ry <= detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.18 : 1.52);
   const endsWithinChinZone =
-    box.cy <= detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.75 : isNamedFacialHair ? 2.45 : 2.15) &&
+    box.cy <= detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.75 : isNamedFacialHair ? 2.45 : 2.25) &&
     box.cy + box.ry <= detectedHead.cy + detectedHead.ry * (isNamedFacialHair ? 3.1 : 2.85);
-  const narrowerThanShoulders = box.rx <= detectedHead.rx * (strictUntagged ? 0.92 : 1.15);
+  const narrowerThanShoulders = box.rx <= detectedHead.rx * (strictUntagged ? 0.92 : 1.18);
   const isChinOrFacialHairSpan =
     isNamedFacialHair ||
+    isNearDetectedMouth ||
     (!strictUntagged && withinChinX && startsAtLowerFace && endsWithinChinZone && narrowerThanShoulders);
 
   const extendsDeepIntoChest =
@@ -67,6 +81,19 @@ export function isHeadRegionAttachment2D(
 
   if (strictUntagged && box.rx > detectedHead.rx * 1.38 && !isTopHeadgearSpan) return false;
   return withinHeadX && (overlapsHeadY || isChinOrFacialHairSpan) && !extendsDeepIntoChest;
+}
+
+/**
+ * Inside the articulated head matrix (`suppressHeadRolePartKf = true`), head-parented
+ * `decor` shapes (mustaches, beards, tilaks, crowns) already inherit head nod/tilt/turn
+ * and must NOT apply a second `partKeyframes` transform around their own bounding center.
+ */
+export function shouldSuppressHeadAttachedPartKeyframe(
+  canonicalRole: string | undefined,
+  suppressHeadRolePartKf: boolean,
+): boolean {
+  if (!suppressHeadRolePartKf || !canonicalRole) return false;
+  return canonicalRole === 'head' || canonicalRole === 'decor';
 }
 
 const OVERRIDE_MOUTH_EXPRESSIONS = new Set([

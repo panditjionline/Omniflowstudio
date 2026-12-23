@@ -1,4 +1,5 @@
 import { VisualPresetId } from '../data/creatorPresets';
+import { computeScaledSpeechEndSec } from './exportPipelineHelpers';
 
 export type ProceduralBgmMood =
   | 'vedic_tanpura'
@@ -1657,16 +1658,17 @@ export async function buildMasterStudioAudioMix(
   masterLimiter.connect(masterOutGain);
   masterOutGain.connect(offline.destination);
 
+  const safeCadence =
+    typeof speechCadence === 'number' && Number.isFinite(speechCadence) && Math.abs(speechCadence - 1.0) > 0.015
+      ? Math.max(0.85, Math.min(1.20, speechCadence))
+      : 1.0;
+
   // 1. Voice track: Clean, natural 1.0x pitch pass-through with transparent -14 LUFS broadcast leveling
   //    (ZERO pitch-shifting, ZERO detune, ZERO metallic comb/flanger EQ, ZERO formant warping)
   if (voiceBuffer) {
     void voiceGender;
     const voiceSrc = offline.createBufferSource();
     voiceSrc.buffer = voiceBuffer;
-    const safeCadence =
-      typeof speechCadence === 'number' && Number.isFinite(speechCadence) && Math.abs(speechCadence - 1.0) > 0.015
-        ? Math.max(0.85, Math.min(1.20, speechCadence))
-        : 1.0;
     voiceSrc.playbackRate.value = safeCadence;
     if (voiceSrc.detune) {
       voiceSrc.detune.value = 0;
@@ -1747,7 +1749,9 @@ export async function buildMasterStudioAudioMix(
       Math.min(0.15, safeTotalDur * 0.12),
     );
 
-    const speechEnd = voiceBuffer ? safeLeadInSec + voiceBuffer.duration : 0;
+    const speechEnd = voiceBuffer
+      ? computeScaledSpeechEndSec(safeLeadInSec, voiceBuffer.duration, safeCadence)
+      : 0;
     let lastBgmGainTarget = swellLevel;
 
     if (voiceBuffer) {
@@ -1763,7 +1767,7 @@ export async function buildMasterStudioAudioMix(
         }
         const rms = Math.sqrt(sumSq / Math.max(1, end - s));
         const isSpeaking = rms > 0.018;
-        const t = safeLeadInSec + s / voiceBuffer.sampleRate;
+        const t = safeLeadInSec + s / (voiceBuffer.sampleRate * safeCadence);
 
         if (
           t > 0.16 &&
@@ -1788,9 +1792,16 @@ export async function buildMasterStudioAudioMix(
       }
     }
 
-    // Smooth linear BGM fade-out to exact silence right at the end of the final shot (zero overhang)
-    bgmBus.gain.cancelScheduledValues(fadeOutStart);
-    bgmBus.gain.setValueAtTime(lastBgmGainTarget, fadeOutStart);
+    // Smooth linear BGM fade-out to exact silence right at the end of the final shot (zero click / overhang)
+    const gainParam = bgmBus.gain as AudioParam & {
+      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+    };
+    if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+      gainParam.cancelAndHoldAtTime(fadeOutStart);
+    } else {
+      bgmBus.gain.cancelScheduledValues(fadeOutStart);
+      bgmBus.gain.setValueAtTime(lastBgmGainTarget, fadeOutStart);
+    }
     bgmBus.gain.linearRampToValueAtTime(0.0001, fadeOutEnd);
     bgmBus.connect(masterLeveler);
 
@@ -1811,7 +1822,7 @@ export async function buildMasterStudioAudioMix(
     if (voiceBuffer) {
       const ch0 = voiceBuffer.getChannelData(0);
       const windowSamples = Math.max(256, Math.round(voiceBuffer.sampleRate * 0.05));
-      const speechEnd = safeLeadInSec + voiceBuffer.duration;
+      const speechEnd = computeScaledSpeechEndSec(safeLeadInSec, voiceBuffer.duration, safeCadence);
       let prevSpeaking = false;
 
       for (let s = 0; s < ch0.length; s += windowSamples) {
@@ -1822,7 +1833,7 @@ export async function buildMasterStudioAudioMix(
         }
         const rms = Math.sqrt(sumSq / Math.max(1, end - s));
         const isSpeaking = rms > 0.018;
-        const t = safeLeadInSec + s / voiceBuffer.sampleRate;
+        const t = safeLeadInSec + s / (voiceBuffer.sampleRate * safeCadence);
 
         if (t < Math.min(speechEnd, safeTotalDur - 0.05) && isSpeaking !== prevSpeaking) {
           sfxBus.gain.setTargetAtTime(

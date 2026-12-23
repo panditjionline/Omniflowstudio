@@ -203,6 +203,80 @@ export function sanitizeClipsForPersistence(
   }));
 }
 
+export function countRecoverablePersistedClips(records: PersistedReelClipRecord[]): {
+  recoverableCount: number;
+  sessionOnlyCount: number;
+  droppedClipNames: string[];
+} {
+  let recoverableCount = 0;
+  const droppedClipNames: string[] = [];
+
+  for (const rec of records) {
+    const isRecoverable =
+      rec.kind === 'intro_card' ||
+      rec.kind === 'outro_card' ||
+      (rec.kind === 'json_scene' && Boolean(rec.jsonScene)) ||
+      ((rec.kind === 'image' || rec.kind === 'video') && Boolean(rec.mediaDataUrl));
+
+    if (isRecoverable) {
+      recoverableCount += 1;
+    } else {
+      droppedClipNames.push(rec.name);
+    }
+  }
+
+  return {
+    recoverableCount,
+    sessionOnlyCount: droppedClipNames.length,
+    droppedClipNames,
+  };
+}
+
+export function summarizeRestoredProjectAssets(params: {
+  persistedClips: PersistedReelClipRecord[];
+  restoredCount: number;
+  voiceoverName?: string;
+  bgmName?: string;
+}): {
+  droppedClipNames: string[];
+  missingAudioNames: string[];
+  noticeSuffix: string;
+} {
+  const { recoverableCount, droppedClipNames } = countRecoverablePersistedClips(
+    params.persistedClips,
+  );
+  const missingAudioNames: string[] = [];
+  if (params.voiceoverName?.trim()) {
+    missingAudioNames.push(`Voiceover (${params.voiceoverName.trim()})`);
+  }
+  if (params.bgmName?.trim()) {
+    missingAudioNames.push(`Music (${params.bgmName.trim()})`);
+  }
+
+  const parts: string[] = [];
+  const droppedCount = Math.max(
+    droppedClipNames.length,
+    Math.max(0, recoverableCount - params.restoredCount),
+  );
+  if (droppedCount > 0) {
+    parts.push(`${droppedCount} video/large media clip${droppedCount > 1 ? 's' : ''}`);
+  }
+  if (missingAudioNames.length > 0) {
+    parts.push(missingAudioNames.join(' & '));
+  }
+
+  const noticeSuffix =
+    parts.length > 0
+      ? ` Note: ${parts.join(' aur ')} session-only the — dubara upload karein.`
+      : '';
+
+  return {
+    droppedClipNames,
+    missingAudioNames,
+    noticeSuffix,
+  };
+}
+
 export function serializeRecordApproxBytes(value: unknown): number {
   try {
     const str = JSON.stringify(value);
