@@ -1682,25 +1682,25 @@ export function computeCinematicCameraFrame(params: {
   if (move === 'static_crisp' || move === 'static') {
     moveScale = 1.0;
   } else if (move === 'zoom_out' || move === 'zoom_out_reveal') {
-    moveScale = 1.12 - eased * 0.10;
+    moveScale = 1.18 - eased * 0.16;
   } else if (move === 'zoom_in' || move === 'dolly_in' || move === 'push_in') {
-    moveScale = 1.0 + eased * 0.12;
+    moveScale = 1.0 + eased * 0.18;
   } else if (move === 'pan_left') {
-    moveScale = 1.09;
-    moveOffsetX = (0.5 - eased) * width * 0.068 * depthMetrics.stageParallax;
+    moveScale = 1.14;
+    moveOffsetX = (0.5 - eased) * width * 0.105 * depthMetrics.stageParallax;
   } else if (move === 'pan_right' || move === 'executive_pan') {
-    moveScale = 1.09;
-    moveOffsetX = (eased - 0.5) * width * 0.068 * depthMetrics.stageParallax;
+    moveScale = 1.14;
+    moveOffsetX = (eased - 0.5) * width * 0.105 * depthMetrics.stageParallax;
   } else if (move === 'parallax_glide') {
-    moveScale = 1.07 + eased * 0.04;
-    moveOffsetX = (eased - 0.5) * width * 0.044 * depthMetrics.stageParallax;
-    moveOffsetY = (0.5 - eased) * height * 0.036 * depthMetrics.stageParallax;
+    moveScale = 1.10 + eased * 0.06;
+    moveOffsetX = (eased - 0.5) * width * 0.068 * depthMetrics.stageParallax;
+    moveOffsetY = (0.5 - eased) * height * 0.048 * depthMetrics.stageParallax;
   } else if (move === 'beat_pulse' || move === 'kinetic_push') {
-    moveScale = 1.02 + eased * 0.08 + pulse * 0.022;
+    moveScale = 1.03 + eased * 0.11 + pulse * 0.036;
   } else if (move === 'orbit360' || move === 'orbit_360' || move === '360_orbit') {
-    moveScale = 1.06 + Math.sin(eased * Math.PI) * 0.04;
+    moveScale = 1.08 + Math.sin(eased * Math.PI) * 0.055;
   } else {
-    moveScale = 1.0 + eased * 0.085;
+    moveScale = 1.0 + eased * 0.135;
   }
 
   // 2. Angle preset modifiers
@@ -5527,17 +5527,17 @@ export function drawStudioOpticalVignette(
 ): void {
   const { width, height, isDaylight, isLightBlankCanvas } = opts;
   ctx.save();
-  const outerAlpha = isLightBlankCanvas ? 0.08 : isDaylight ? 0.16 : 0.24;
+  const outerAlpha = isLightBlankCanvas ? 0.08 : isDaylight ? 0.22 : 0.36;
   const vig = ctx.createRadialGradient(
     width * 0.5,
-    height * 0.47,
-    Math.min(width, height) * 0.34,
+    height * 0.46,
+    Math.min(width, height) * 0.29,
     width * 0.5,
-    height * 0.47,
-    Math.max(width, height) * 0.78,
+    height * 0.46,
+    Math.max(width, height) * 0.74,
   );
   vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(0.72, 'rgba(4, 8, 20, 0.03)');
+  vig.addColorStop(0.68, isLightBlankCanvas ? 'rgba(4, 8, 20, 0.02)' : 'rgba(4, 8, 20, 0.08)');
   vig.addColorStop(1, `rgba(4, 8, 20, ${outerAlpha.toFixed(3)})`);
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);

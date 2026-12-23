@@ -7,10 +7,17 @@ import {
 import {
   analyzeBackgroundShapesComplexity,
   canCacheBackgroundBandShapes,
+  computeCalmedAmbientMotionDelta,
   computeScaledSpeechEndSec,
   computeSmoothMediaRecorderClockSec,
+  resolveCinemaDefaultLightingMood,
+  resolveCinemaDefaultVolumetricLayers,
+  resolveDefaultShotTransition,
   resolveMobileShadowBlurCap,
+  resolvePairedChildParallaxSpeed,
   selectPreferredMediaRecorderMime,
+  shouldLockTextLabelToWorldParent,
+  isPairableLabelBackdropKind,
 } from './exportPipelineHelpers';
 
 test('mouth-adjacent beard/mustache decor stays attached to head even without facial hair id', () => {
@@ -97,3 +104,88 @@ test('speechCadence scales voice end timestamp accurately for BGM/SFX envelopes'
   assert.equal(computeScaledSpeechEndSec(0.25, 12.0, 1.2), 10.25);
   assert.equal(computeScaledSpeechEndSec(0.25, 12.0, 1.0), 12.25);
 });
+
+test('Cinema Look defaults enable volumetric depth & mood safely while preserving explicit overrides', () => {
+  assert.equal(resolveCinemaDefaultVolumetricLayers(undefined, false), 2);
+  assert.equal(resolveCinemaDefaultVolumetricLayers(undefined, true), 0);
+  assert.equal(resolveCinemaDefaultVolumetricLayers(0, false), 0);
+  assert.equal(resolveCinemaDefaultVolumetricLayers(9, false), 6);
+
+  assert.equal(resolveCinemaDefaultLightingMood(undefined, false, false), 'dramatic_night');
+  assert.equal(resolveCinemaDefaultLightingMood('auto', true, false), 'daylight');
+  assert.equal(resolveCinemaDefaultLightingMood(undefined, true, true), undefined);
+  assert.equal(resolveCinemaDefaultLightingMood('golden_hour', false, false), 'golden_hour');
+});
+
+test('calmed ambient pulse/flicker keeps background contrast gentle and readable labels stable', () => {
+  for (let i = 0; i < 40; i++) {
+    const t = i * 0.17;
+    const pBg = computeCalmedAmbientMotionDelta('pulse', 'star', t, 2.0, 1.0);
+    assert.ok(pBg.alphaMul >= 0.56 && pBg.alphaMul <= 1.0);
+    assert.ok(pBg.scale >= 0.96 && pBg.scale <= 1.04);
+
+    const fBg = computeCalmedAmbientMotionDelta('flicker', 'circle', t, 2.0, 1.0);
+    assert.ok(fBg.alphaMul >= 0.62 && fBg.alphaMul <= 1.0);
+
+    const fText = computeCalmedAmbientMotionDelta('flicker', 'text', t, 2.0, 1.0);
+    assert.ok(fText.alphaMul >= 0.84 && fText.alphaMul <= 1.0);
+  }
+});
+
+test('default shot transitions alternate smoothly after shot 0 while respecting explicit cut', () => {
+  assert.equal(resolveDefaultShotTransition(undefined, 0), 'cut');
+  assert.equal(resolveDefaultShotTransition(undefined, 1), 'smooth_fade');
+  assert.equal(resolveDefaultShotTransition(undefined, 2), 'zoom_through');
+  assert.equal(resolveDefaultShotTransition('cut', 1), 'cut');
+  assert.equal(resolveDefaultShotTransition('flash_impact', 2), 'flash_impact');
+});
+
+test('background text labels pair with planets/rings/cards and stay locked in world space', () => {
+  assert.equal(isPairableLabelBackdropKind('circle'), true);
+  assert.equal(isPairableLabelBackdropKind('ring'), true);
+  assert.equal(isPairableLabelBackdropKind('star'), true);
+  assert.equal(isPairableLabelBackdropKind('polygon'), true);
+  assert.equal(isPairableLabelBackdropKind('rounded_rect'), true);
+  assert.equal(isPairableLabelBackdropKind('line'), false);
+
+  // Planet label inside a circle stays in back_mid world space
+  assert.equal(
+    shouldLockTextLabelToWorldParent({
+      textHasHudName: false,
+      parentIsInHudOverlay: false,
+      hasExplicitParentId: false,
+      parentKind: 'circle',
+      parentIsStageBoardOrBackdrop: false,
+    }),
+    true,
+  );
+  // Explicit parentId locks any non-HUD label to its parent
+  assert.equal(
+    shouldLockTextLabelToWorldParent({
+      textHasHudName: false,
+      parentIsInHudOverlay: false,
+      hasExplicitParentId: true,
+      parentKind: 'rounded_rect',
+      parentIsStageBoardOrBackdrop: false,
+    }),
+    true,
+  );
+  // Explicit HUD overlay text remains screen-space pinned
+  assert.equal(
+    shouldLockTextLabelToWorldParent({
+      textLayer: 'hud_overlay',
+      textHasHudName: false,
+      parentIsInHudOverlay: false,
+      hasExplicitParentId: true,
+      parentKind: 'circle',
+      parentIsStageBoardOrBackdrop: false,
+    }),
+    false,
+  );
+  // Child inherits parent's parallax speed so zoom/pan never detaches them
+  assert.equal(resolvePairedChildParallaxSpeed(undefined, 0.45), 0.45);
+  assert.equal(resolvePairedChildParallaxSpeed(0, 0.8), 0.8);
+  assert.equal(resolvePairedChildParallaxSpeed(0.2, undefined), 0.2);
+});
+
+

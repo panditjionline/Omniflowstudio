@@ -7190,9 +7190,9 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
   const isHardCut = !explicitBpTransition || explicitBpTransition === 'cut';
   const maxTransitionCapSec =
     explicitBpTransition === 'flash_impact'
-      ? 0.25
+      ? 0.26
       : activeHasBlueprintShot
-        ? 0.32
+        ? 0.42
         : SCENE_TRANSITION_DURATION_SEC;
   const effectiveTransitionSec =
     prevScene && !isHardCut

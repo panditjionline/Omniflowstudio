@@ -18,7 +18,13 @@ import {
 } from './customFaceRigHelpers';
 import {
   canCacheBackgroundBandShapes,
+  computeCalmedAmbientMotionDelta,
+  isPairableLabelBackdropKind,
+  resolveCinemaDefaultLightingMood,
+  resolveCinemaDefaultVolumetricLayers,
   resolveMobileShadowBlurCap,
+  resolvePairedChildParallaxSpeed,
+  shouldLockTextLabelToWorldParent,
 } from './exportPipelineHelpers';
 import { mergeVaultIntoAssetLibrary } from './customAssetVaultService';
 import {
@@ -17383,20 +17389,15 @@ function evaluateCustomShapeMotion(
         : globalSec * speed * 0.55 * amp;
     return { ...zero, rotAddRad };
   }
-  if (m.type === 'pulse') {
-    const isReadableUiLabel = shapeKind === 'badge' || shapeKind === 'text';
-    const sc = 1 + Math.sin(globalSec * speed) * (isReadableUiLabel ? 0.02 : 0.08) * amp;
-    const al = Math.max(isReadableUiLabel ? 0.78 : 0.25, Math.min(1, 0.86 + Math.sin(globalSec * speed) * 0.14));
-    return { ...zero, scale: sc, alphaMul: al };
-  }
-  if (m.type === 'flicker') {
-    const isReadableUiLabel = shapeKind === 'badge' || shapeKind === 'text';
-    if (isReadableUiLabel) {
-      const f = 0.89 + Math.sin(globalSec * (speed * 4.5)) * 0.07 + Math.cos(globalSec * (speed * 7.3)) * 0.04;
-      return { ...zero, scale: 0.99 + f * 0.015, alphaMul: Math.max(0.78, Math.min(1, f)) };
-    }
-    const f = 0.78 + Math.sin(globalSec * (speed * 4.5)) * 0.14 + Math.cos(globalSec * (speed * 7.3)) * 0.08;
-    return { ...zero, scale: 0.96 + f * 0.08, alphaMul: Math.max(0.45, Math.min(1, f)) };
+  if (m.type === 'pulse' || m.type === 'flicker') {
+    const calmed = computeCalmedAmbientMotionDelta(
+      m.type,
+      shapeKind,
+      globalSec,
+      speed,
+      amp,
+    );
+    return { ...zero, scale: calmed.scale, alphaMul: calmed.alphaMul };
   }
   return zero;
 }
@@ -27332,6 +27333,15 @@ function drawBackgroundCustomShapes(
     return fill === 'black';
   };
 
+  const shapeIndexById = new Map<string, number>();
+  for (let ii = 0; ii < drawSpaceShapes.length; ii++) {
+    const rawId = drawSpaceShapes[ii]?.id;
+    if (typeof rawId === 'string' && rawId.trim()) {
+      shapeIndexById.set(rawId.trim(), ii);
+    }
+  }
+  const explicitParentPairedTextIndices = new Set<number>();
+
   for (let ti = 0; ti < drawSpaceShapes.length; ti++) {
     const sh = drawSpaceShapes[ti];
     const kind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
@@ -27341,24 +27351,42 @@ function drawBackgroundCustomShapes(
       standaloneTextOrBadgeIndices.push(ti);
       continue;
     }
+    const explicitParentId = typeof sh.parentId === 'string' ? sh.parentId.trim() : '';
+    if (explicitParentId && shapeIndexById.has(explicitParentId)) {
+      const pIdx = shapeIndexById.get(explicitParentId)!;
+      if (pIdx !== ti) {
+        explicitParentPairedTextIndices.add(ti);
+        textToPillBackdrop.set(ti, pIdx);
+        const arr = pillBackdropToTexts.get(pIdx) || [];
+        arr.push(ti);
+        pillBackdropToTexts.set(pIdx, arr);
+        continue;
+      }
+    }
     const tBox = shapePixelBoxes[ti];
     const tParallax = typeof sh.parallaxSpeed === 'number' && Number.isFinite(sh.parallaxSpeed) ? sh.parallaxSpeed : 0;
+    const tGroupId = typeof sh.groupId === 'string' ? sh.groupId.trim() : '';
     let bestBackdropIdx = -1;
     let bestBackdropArea = Infinity;
     let bestBackdropIsShadow = true;
+    let bestMatchesGroup = false;
     for (let bi = 0; bi < drawSpaceShapes.length; bi++) {
       if (bi === ti) continue;
       const bSh = drawSpaceShapes[bi];
       const bKind = bSh.kind || bSh.type || (bSh.d ? 'path' : undefined);
-      if (bKind !== 'rect' && bKind !== 'rounded_rect' && bKind !== 'path') continue;
+      if (!isPairableLabelBackdropKind(bKind)) continue;
       if (bSh.surfaceDeform === 'liquid' || bSh.surfaceDeform === 'cloth') continue;
+      const bGroupId = typeof bSh.groupId === 'string' ? bSh.groupId.trim() : '';
+      const matchesGroup = Boolean(tGroupId && bGroupId && tGroupId === bGroupId);
       const bParallax = typeof bSh.parallaxSpeed === 'number' && Number.isFinite(bSh.parallaxSpeed) ? bSh.parallaxSpeed : 0;
-      if (Math.abs(bParallax - tParallax) > 0.15) continue;
+      const isRadialOrEmblem =
+        bKind === 'circle' || bKind === 'ellipse' || bKind === 'ring' || bKind === 'star' || bKind === 'polygon';
+      if (!matchesGroup && !isRadialOrEmblem && Math.abs(bParallax - tParallax) > 0.15) continue;
       const bBox = shapePixelBoxes[bi];
       const bNw = bBox.w / Math.max(1, width);
       const bNh = bBox.h / Math.max(1, height);
       // Never pair text with full-canvas backdrops, skies, or floor slabs!
-      if (bNw > 0.88 || bNh > 0.28 || bBox.w < 20 || bBox.h < 14) continue;
+      if (bNw > 0.88 || bNh > 0.65 || bBox.w < 20 || bBox.h < 14) continue;
       const padTol = 12;
       const containsTextCenter =
         tBox.cx >= bBox.x - padTol &&
@@ -27370,12 +27398,15 @@ function drawBackgroundCustomShapes(
       const candIsShadow = isDarkLowOpacityShadowShape(bSh);
       const isBetterCandidate =
         bestBackdropIdx < 0 ||
-        (!candIsShadow && bestBackdropIsShadow && area <= bestBackdropArea * 1.25) ||
-        (candIsShadow === bestBackdropIsShadow && area < bestBackdropArea);
+        (matchesGroup && !bestMatchesGroup) ||
+        (matchesGroup === bestMatchesGroup &&
+          ((!candIsShadow && bestBackdropIsShadow && area <= bestBackdropArea * 1.25) ||
+            (candIsShadow === bestBackdropIsShadow && area < bestBackdropArea)));
       if (isBetterCandidate) {
         bestBackdropArea = area;
         bestBackdropIdx = bi;
         bestBackdropIsShadow = candIsShadow;
+        bestMatchesGroup = matchesGroup;
       }
     }
     if (bestBackdropIdx >= 0) {
@@ -27588,13 +27619,37 @@ function drawBackgroundCustomShapes(
     const pairedBackdrop = textToPillBackdrop.get(i);
     if (pairedBackdrop !== undefined) {
       const backdropSh = drawSpaceShapes[pairedBackdrop];
-      const backdropLockedBehindChars =
-        sh.layer !== 'hud_overlay' &&
-        backdropSh.layer !== 'hud_overlay' &&
-        (isBackgroundStagePropShape(backdropSh) ||
-          isUnnamedMidStageBoardBackdrop(backdropSh) ||
-          (typeof backdropSh.zIndex === 'number' && Number.isFinite(backdropSh.zIndex) && backdropSh.zIndex < 0));
-      if (backdropLockedBehindChars) {
+      const backdropKind = backdropSh.kind || backdropSh.type || (backdropSh.d ? 'path' : undefined);
+      const backdropIsBoard =
+        isBackgroundStagePropShape(backdropSh) ||
+        isUnnamedMidStageBoardBackdrop(backdropSh);
+      const lockToWorldParent = shouldLockTextLabelToWorldParent({
+        textLayer: sh.layer,
+        textHasHudName: hasHudShapeName(sh),
+        parentLayer: backdropSh.layer,
+        parentIsInHudOverlay: hudIndexSet.has(pairedBackdrop),
+        hasExplicitParentId: explicitParentPairedTextIndices.has(i),
+        parentKind: backdropKind,
+        parentIsStageBoardOrBackdrop: backdropIsBoard,
+        parentZIndex: backdropSh.zIndex,
+        parentParallaxSpeed: backdropSh.parallaxSpeed,
+      });
+      if (lockToWorldParent) {
+        // Inherit parent parallax & non-rotational motion so labels stay locked 1:1 in back_mid world-space
+        const inheritedParallax = resolvePairedChildParallaxSpeed(
+          sh.parallaxSpeed,
+          backdropSh.parallaxSpeed,
+        );
+        if (inheritedParallax !== undefined && sh.parallaxSpeed !== inheritedParallax) {
+          drawSpaceShapes[i] = { ...drawSpaceShapes[i], parallaxSpeed: inheritedParallax };
+        }
+        if (!sh.motion && backdropSh.motion) {
+          const parentMotionType =
+            typeof backdropSh.motion === 'string' ? backdropSh.motion : backdropSh.motion.type;
+          if (parentMotionType && parentMotionType !== 'rotate') {
+            drawSpaceShapes[i] = { ...drawSpaceShapes[i], motion: backdropSh.motion };
+          }
+        }
         continue;
       }
       hudIndexSet.add(i);
@@ -28618,7 +28673,7 @@ function drawBackgroundCustomShapes(
     const backMidShapeObstacles: Array<{ x: number; y: number; w: number; h: number }> = [];
     const hudIdxSet = new Set(layerIndices);
     for (let si = 0; si < drawSpaceShapes.length; si++) {
-      if (hudIdxSet.has(si) || skippedTopBadgeIndices.has(si)) continue;
+      if (hudIdxSet.has(si) || skippedTopBadgeIndices.has(si) || pillBackdropToTexts.has(si)) continue;
       const sh = drawSpaceShapes[si];
       const shKind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
       if (!shKind || shKind === 'text' || shKind === 'badge' || shKind === 'line') continue;
@@ -37877,9 +37932,14 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     bgLighting.rimColor,
     bgLighting.isDaylight,
   );
-  const effectiveVolumetricLayers = Math.max(
-    0,
-    Math.min(6, Math.round(shot.lighting?.volumetricLayers ?? volumetricLayers ?? 0)),
+  const effectiveVolumetricLayers = resolveCinemaDefaultVolumetricLayers(
+    shot.lighting?.volumetricLayers ?? volumetricLayers,
+    isPureWhiteBlankCanvas,
+  );
+  const effectiveLightingMood = resolveCinemaDefaultLightingMood(
+    shot.lightingMood,
+    bgLighting.isDaylight,
+    isPureWhiteBlankCanvas,
   );
   const effectiveLighting =
     effectiveVolumetricLayers > 0 &&
@@ -38016,7 +38076,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     ctx,
     width,
     height,
-    mood: shot.lightingMood,
+    mood: effectiveLightingMood,
     globalSec,
     accent: accentColor,
     metallic: metallicAccent,
@@ -38029,8 +38089,25 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       globalSec,
       lightColor: skyLightPalette.dominantLightColor,
       isWarmSky: skyLightPalette.isWarmSky,
-      hasExplicitMoodShafts: Boolean(shot.lightingMood && shot.lightingMood !== 'auto'),
+      hasExplicitMoodShafts: Boolean(effectiveLightingMood && effectiveLightingMood !== 'auto'),
     });
+  }
+  // Subtle subject-separation contrast ducking behind active characters on non-white stages
+  if (!isPureWhiteBlankCanvas && shot.characters && shot.characters.length > 0) {
+    ctx.save();
+    const sepGrad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.52,
+      Math.min(width, height) * 0.16,
+      width * 0.5,
+      height * 0.52,
+      Math.max(width, height) * 0.72,
+    );
+    sepGrad.addColorStop(0, 'rgba(2, 6, 23, 0)');
+    sepGrad.addColorStop(1, bgLighting.isDaylight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(2, 6, 23, 0.22)');
+    ctx.fillStyle = sepGrad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
   }
   const topHeaderClearY =
     _insideSplitPanel && _splitPanelSafeBounds
@@ -44426,12 +44503,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     ctx.restore();
   }
   // Lightweight post-stage directional rim/mood wash unifying subjects & backdrop under `lightingMood`
-  if (shot.lightingMood && shot.lightingMood !== 'auto') {
+  if (effectiveLightingMood && effectiveLightingMood !== 'auto') {
     drawPostStageLightingMoodWash({
       ctx,
       width,
       height,
-      mood: shot.lightingMood,
+      mood: effectiveLightingMood,
       globalSec,
     });
   }

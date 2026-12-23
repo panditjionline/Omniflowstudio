@@ -17,6 +17,7 @@ import {
   DEFAULT_BRAND_PROFILE,
 } from '../data/creatorPresets';
 import type { BgmMode } from './browserNativeMp4Engine';
+import { resolveDefaultShotTransition } from './exportPipelineHelpers';
 import type {
   BlueprintCameraAngle,
   BlueprintCharacterSpec,
@@ -609,7 +610,7 @@ export function compileScriptToV5BlueprintJson(params: {
     const finalBp: BlueprintShotSpec = {
       ...inferredBp,
       ...depthPatch,
-      transition: inferredBp.transition || 'cut',
+      transition: resolveDefaultShotTransition(inferredBp.transition, idx),
       durationSec: seg.durationSec,
       captionAutoShrink: config.devanagariAutoShrink,
       customOverride: {

@@ -737,6 +737,10 @@ export interface BlueprintShapeMotion {
 
 export interface BlueprintCustomShape {
   id?: string;
+  /** Optional parent shape `id` in `backgroundShapes[]` so labels/sub-shapes inherit layer, parallax & motion lock. */
+  parentId?: string;
+  /** Optional group identifier for keeping related background shapes & labels in the same coordinate/layer pass. */
+  groupId?: string;
   kind?: BlueprintCustomShapeKind;
   /** Alias for `kind` so blueprints using `"type": "path" | "bezier" | "circle"` render seamlessly */
   type?: BlueprintCustomShapeKind;

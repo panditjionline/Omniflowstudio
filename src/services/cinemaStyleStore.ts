@@ -887,15 +887,18 @@ export function saveRich2dSceneEngineEnabled(enabled: boolean): void {
 
 export function loadSavedVolumetricRenderMode(): BlueprintRenderMode {
   try {
-    if (typeof window === 'undefined') return '2d';
+    if (typeof window === 'undefined') return 'volumetric_25d';
     const raw = window.localStorage.getItem(VOLUMETRIC_RENDER_MODE_KEY);
+    if (raw === '2d' || raw === 'false' || raw === '0') {
+      return '2d';
+    }
     if (raw === 'volumetric_25d' || raw === 'true' || raw === '1') {
       return 'volumetric_25d';
     }
   } catch {
     // ignore
   }
-  return '2d';
+  return 'volumetric_25d';
 }
 
 export function saveVolumetricRenderMode(mode: BlueprintRenderMode): void {
