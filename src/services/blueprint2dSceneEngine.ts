@@ -19,12 +19,19 @@ import {
 import {
   canCacheBackgroundBandShapes,
   computeCalmedAmbientMotionDelta,
+  computeProportionalBgStrokeScale,
+  hasExplicitAuthoredShapeCoords,
+  isAmbientGlowBackdropShape,
   isPairableLabelBackdropKind,
   resolveCinemaDefaultLightingMood,
   resolveCinemaDefaultVolumetricLayers,
   resolveMobileShadowBlurCap,
   resolvePairedChildParallaxSpeed,
+  resolvePropTrajectoryRotationDeg,
+  resolveUprightTextTransformCorrection,
   shouldLockTextLabelToWorldParent,
+  shouldPreserveBgArrayOrderForBands,
+  shouldPromoteTextShapeToHudOverlay,
 } from './exportPipelineHelpers';
 import { mergeVaultIntoAssetLibrary } from './customAssetVaultService';
 import {
@@ -17787,6 +17794,8 @@ function drawClampedCustomShapes(
     softenHairArcBottom?: boolean;
     /** Optional scale factor for rounded_rect borderRadius (defaults to dimScale for entity-local shapes) */
     cornerRadiusScale?: number;
+    /** Optional resolution-independent scale factor for strokeWidth, lineDash, and shadow offsets/blur */
+    strokeScale?: number;
   } = {},
 ): void {
   const {
@@ -17815,6 +17824,7 @@ function drawClampedCustomShapes(
     cameraPitchDeg,
     softenHairArcBottom = false,
     cornerRadiusScale,
+    strokeScale,
   } = opts;
   if (clipDepth > BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) return;
   const dimScale = Math.min(Math.abs(scaleX), Math.abs(scaleY));
@@ -18254,12 +18264,21 @@ function drawClampedCustomShapes(
       sanitizeUniversalBlueprintColor(s.fill, false) ||
       sanitizeUniversalBlueprintColor(defaultFill, false) ||
       'rgba(0, 0, 0, 0.38)';
+    const effShadowScale =
+      typeof strokeScale === 'number' && Number.isFinite(strokeScale) && strokeScale > 0
+        ? strokeScale
+        : undefined;
     if ((s.shadowBlur ?? 0) > 0) {
       ctx.shadowColor = safeShadowColor;
-      // Dynamically tighten shadowBlur cap on heavy 20+ shape layers so mobile Canvas 2D renders stay smooth at 60fps
-      ctx.shadowBlur = resolveMobileShadowBlurCap(s.shadowBlur ?? 8, dimScale, shapes.length);
-      ctx.shadowOffsetX = (s.shadowOffsetX ?? 0) * dimScale;
-      ctx.shadowOffsetY = (s.shadowOffsetY ?? 3) * dimScale;
+      // Dynamically tighten shadowBlur cap on heavy 20+ shape layers while keeping glow proportional across 270p..1080p
+      ctx.shadowBlur = resolveMobileShadowBlurCap(
+        s.shadowBlur ?? 8,
+        effShadowScale ?? dimScale,
+        shapes.length,
+        effShadowScale ?? 1,
+      );
+      ctx.shadowOffsetX = (s.shadowOffsetX ?? 0) * (effShadowScale ?? dimScale);
+      ctx.shadowOffsetY = (s.shadowOffsetY ?? 3) * (effShadowScale ?? dimScale);
     }
 
     // Container-only `clipMask: true` shapes without an explicit visible fill must ONLY clip their children
@@ -18345,9 +18364,17 @@ function drawClampedCustomShapes(
       (typeof rawStrokeOpacity === 'number' && rawStrokeOpacity <= 0.01) ||
       (typeof s.stroke === 'string' && /^(none|transparent)$/i.test(s.stroke.trim()));
     const strokeCol = strokeExplicitlyDisabled ? undefined : sanitizeUniversalBlueprintColor(s.stroke, false);
+    const effStrokeScale =
+      typeof strokeScale === 'number' && Number.isFinite(strokeScale) && strokeScale > 0
+        ? strokeScale
+        : Math.max(0.75, Math.min(2.2, dimScale));
+    const effDashScale =
+      typeof strokeScale === 'number' && Number.isFinite(strokeScale) && strokeScale > 0
+        ? strokeScale
+        : Math.max(0.6, Math.min(2.2, dimScale));
     const lw = strokeExplicitlyDisabled
       ? 0
-      : Math.max(0.6, (rawStrokeW ?? 1.8) * Math.max(0.75, Math.min(2.2, dimScale)));
+      : Math.max(0.5, (rawStrokeW ?? 1.8) * effStrokeScale);
     if (fillStyle) ctx.fillStyle = fillStyle;
     if (strokeCol && lw > 0) {
       ctx.strokeStyle = strokeCol;
@@ -18356,7 +18383,7 @@ function drawClampedCustomShapes(
       ctx.lineJoin = 'round';
     }
     if (Array.isArray(s.lineDash) && s.lineDash.length > 0) {
-      ctx.setLineDash(s.lineDash.map((d) => d * Math.max(0.6, Math.min(2.2, dimScale))));
+      ctx.setLineDash(s.lineDash.map((d) => Math.max(0.5, d * effDashScale)));
     } else if (mot.strokeReveal < 0.999) {
       const dashLen = Math.max(40, (Math.abs(wPx) + Math.abs(hPx) + rPx * 6) * 1.4);
       ctx.setLineDash([dashLen * mot.strokeReveal, dashLen]);
@@ -18685,10 +18712,13 @@ function drawClampedCustomShapes(
             textOutline: s.textOutline,
           });
           const curBadgeTf = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
-          const isBadgeMirroredX = Boolean(curBadgeTf && curBadgeTf.a < 0);
-          if (isBadgeMirroredX) {
+          const badgeCorr = resolveUprightTextTransformCorrection(curBadgeTf, totalRot);
+          const needsBadgeCorrection =
+            badgeCorr.flipX < 0 || Math.abs(badgeCorr.counterRotateRad) > 0.0005;
+          if (needsBadgeCorrection) {
             ctx.save();
-            ctx.scale(-1, 1);
+            if (badgeCorr.flipX < 0) ctx.scale(-1, 1);
+            if (Math.abs(badgeCorr.counterRotateRad) > 0.0005) ctx.rotate(badgeCorr.counterRotateRad);
           }
           const badgeAlign = s.align || 'center';
           const badgePadX = Math.max(isFullCanvasSpace ? 2 : 6, fontPx * 0.45);
@@ -18707,7 +18737,7 @@ function drawClampedCustomShapes(
             Math.max(8, bw - badgePadX * (badgeAlign === 'center' ? 1.5 : 2)),
             badgeStroke,
           );
-          if (isBadgeMirroredX) {
+          if (needsBadgeCorrection) {
             ctx.restore();
           }
         } else {
@@ -18724,12 +18754,16 @@ function drawClampedCustomShapes(
             isFullCanvasSpace ? Math.round(clipRect[2] * 0.08) : 48,
             s.w !== undefined ? Math.min(Math.abs(wPx), clipRect[2] * 0.90) : clipRect[2] * 0.86,
           );
-          // Keep embedded prop/vehicle text strictly unmirrored even when parent vehicle/bird auto-flips left (`scaleX = -1`)!
+          // Keep embedded prop/vehicle/diagram text strictly upright and unmirrored even when parent
+          // rotates (trajectory/prop rotationDeg/clipChildren/chunk spin) or auto-flips left (`scaleX = -1`).
           const curTf = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
-          const isMirroredX = Boolean(curTf && curTf.a < 0);
-          if (isMirroredX) {
+          const textCorr = resolveUprightTextTransformCorrection(curTf, totalRot);
+          const needsTextCorrection =
+            textCorr.flipX < 0 || Math.abs(textCorr.counterRotateRad) > 0.0005;
+          if (needsTextCorrection) {
             ctx.save();
-            ctx.scale(-1, 1);
+            if (textCorr.flipX < 0) ctx.scale(-1, 1);
+            if (Math.abs(textCorr.counterRotateRad) > 0.0005) ctx.rotate(textCorr.counterRotateRad);
           }
           const measuredW = ctx.measureText(label).width;
           if (measuredW > maxTextW && label.includes(' ')) {
@@ -18742,7 +18776,7 @@ function drawClampedCustomShapes(
           } else {
             drawCrispTextWithStroke(ctx, label, 0, indicMetrics.middleBaselineOffsetY, maxTextW, textStroke);
           }
-          if (isMirroredX) {
+          if (needsTextCorrection) {
             ctx.restore();
           }
         }
@@ -27157,6 +27191,7 @@ function drawBackgroundCustomShapes(
       !usesCenteredCoords && !usesNormalizedUnitCoords
         ? Math.max(0.5, Math.min(2.2, Math.min(width, height) / 720))
         : undefined,
+    strokeScale: computeProportionalBgStrokeScale(width, height),
   };
   const dimScale = Math.min(Math.abs(drawOpts.scaleX), Math.abs(drawOpts.scaleY));
 
@@ -27369,6 +27404,7 @@ function drawBackgroundCustomShapes(
     let bestBackdropIdx = -1;
     let bestBackdropArea = Infinity;
     let bestBackdropIsShadow = true;
+    let bestBackdropIsStar = true;
     let bestMatchesGroup = false;
     for (let bi = 0; bi < drawSpaceShapes.length; bi++) {
       if (bi === ti) continue;
@@ -27376,6 +27412,7 @@ function drawBackgroundCustomShapes(
       const bKind = bSh.kind || bSh.type || (bSh.d ? 'path' : undefined);
       if (!isPairableLabelBackdropKind(bKind)) continue;
       if (bSh.surfaceDeform === 'liquid' || bSh.surfaceDeform === 'cloth') continue;
+      if (isAmbientGlowBackdropShape(bSh)) continue;
       const bGroupId = typeof bSh.groupId === 'string' ? bSh.groupId.trim() : '';
       const matchesGroup = Boolean(tGroupId && bGroupId && tGroupId === bGroupId);
       const bParallax = typeof bSh.parallaxSpeed === 'number' && Number.isFinite(bSh.parallaxSpeed) ? bSh.parallaxSpeed : 0;
@@ -27396,16 +27433,22 @@ function drawBackgroundCustomShapes(
       if (!containsTextCenter) continue;
       const area = bBox.w * bBox.h;
       const candIsShadow = isDarkLowOpacityShadowShape(bSh);
+      const candIsStar = String(bKind || '').toLowerCase() === 'star';
+      // Prefer solid containers (circle, ellipse, rect, rounded_rect, polygon) over decorative
+      // `star` sparkles so a tiny 4-point twinkle inside a Sun/Rahu disc never steals its label.
       const isBetterCandidate =
         bestBackdropIdx < 0 ||
         (matchesGroup && !bestMatchesGroup) ||
         (matchesGroup === bestMatchesGroup &&
-          ((!candIsShadow && bestBackdropIsShadow && area <= bestBackdropArea * 1.25) ||
-            (candIsShadow === bestBackdropIsShadow && area < bestBackdropArea)));
+          ((!candIsStar && bestBackdropIsStar) ||
+            (candIsStar === bestBackdropIsStar &&
+              ((!candIsShadow && bestBackdropIsShadow && area <= bestBackdropArea * 1.25) ||
+                (candIsShadow === bestBackdropIsShadow && area < bestBackdropArea)))));
       if (isBetterCandidate) {
         bestBackdropArea = area;
         bestBackdropIdx = bi;
         bestBackdropIsShadow = candIsShadow;
+        bestBackdropIsStar = candIsStar;
         bestMatchesGroup = matchesGroup;
       }
     }
@@ -27556,7 +27599,7 @@ function drawBackgroundCustomShapes(
     );
   };
 
-  const isSingleShapeHudOverlay = (sh: BlueprintCustomShape): boolean => {
+  const isSingleShapeHudOverlay = (sh: BlueprintCustomShape, shapeIdx?: number): boolean => {
     if (sh.layer === 'hud_overlay') return true;
     // Negative zIndex shapes (e.g. -100) and explicit background / stage-prop shapes must ALWAYS stay behind characters/props.
     if (typeof sh.zIndex === 'number' && Number.isFinite(sh.zIndex) && sh.zIndex < 0) return false;
@@ -27592,7 +27635,36 @@ function drawBackgroundCustomShapes(
     if (bounds.nh > 0.22) return false;
     if (hasHudName) return true;
     const isTextOrBadge = (kind === 'text' || kind === 'badge') && Boolean((sh.text || '').trim());
-    if (isTextOrBadge) return true;
+    if (isTextOrBadge) {
+      const pairedBackdropIdx = shapeIdx !== undefined ? textToPillBackdrop.get(shapeIdx) : undefined;
+      let pairedBackdropIsHud = false;
+      let pairedBackdropIsCompactTopPill = false;
+      if (pairedBackdropIdx !== undefined) {
+        const bSh = drawSpaceShapes[pairedBackdropIdx];
+        const bKind = String(bSh.kind || bSh.type || '').toLowerCase();
+        const bBounds = getShapeNormBounds(bSh);
+        pairedBackdropIsHud =
+          bSh.layer === 'hud_overlay' ||
+          hasHudShapeName(bSh) ||
+          (bKind !== 'text' && bKind !== 'badge' && isSingleShapeHudOverlay(bSh, pairedBackdropIdx));
+        pairedBackdropIsCompactTopPill =
+          (bKind === 'rect' || bKind === 'rounded_rect') &&
+          !isBackgroundStagePropShape(bSh) &&
+          !isUnnamedMidStageBoardBackdrop(bSh) &&
+          bSh.layer !== 'background' &&
+          bBounds.cy <= 0.24 &&
+          bBounds.nw >= 0.14 &&
+          bBounds.nw <= 0.90 &&
+          bBounds.nh <= 0.12;
+      }
+      return shouldPromoteTextShapeToHudOverlay({
+        kind: kindStr,
+        layer: sh.layer,
+        hasHudName,
+        pairedBackdropIsHud,
+        pairedBackdropIsCompactTopPill,
+      });
+    }
     // Only promote untexted shapes to screen-space HUD overlay if they are genuinely wide top/bottom bars
     // OR thin segmented top/bottom progress bars (narrow architectural pillar caps/bases stay in back_mid
     // so they scale & pan in lockstep with their pillars!).
@@ -27615,7 +27687,7 @@ function drawBackgroundCustomShapes(
   const hudIndexSet = new Set<number>();
   for (let i = 0; i < drawSpaceShapes.length; i++) {
     const sh = drawSpaceShapes[i];
-    if (!isSingleShapeHudOverlay(sh)) continue;
+    if (!isSingleShapeHudOverlay(sh, i)) continue;
     const pairedBackdrop = textToPillBackdrop.get(i);
     if (pairedBackdrop !== undefined) {
       const backdropSh = drawSpaceShapes[pairedBackdrop];
@@ -27990,8 +28062,12 @@ function drawBackgroundCustomShapes(
           const cKind = String(cSh.kind || cSh.type || (cSh.d ? 'path' : '')).toLowerCase();
           if (!cardInteriorKinds.has(cKind)) continue;
           if ((cKind === 'rect' || cKind === 'rounded_rect') && pillBackdropToTexts.has(origCandidateIdx)) continue;
+          if (isAmbientGlowBackdropShape(cSh)) continue;
+          const bGroupId = typeof drawSpaceShapes[bIdx]?.groupId === 'string' ? drawSpaceShapes[bIdx].groupId!.trim() : '';
+          const cGroupId = typeof cSh.groupId === 'string' ? cSh.groupId.trim() : '';
+          if (bGroupId && cGroupId && bGroupId !== cGroupId) continue;
           const cIdStr = String((cSh as BlueprintCustomShape & { id?: string; name?: string }).id || (cSh as BlueprintCustomShape & { name?: string }).name || '');
-          if (/(?:moon|sun|star|cloud|planet|aurora|nebula|bg_decor|sky|backdrop|ground|floor)/i.test(cIdStr)) continue;
+          if (/(?:moon|sun|star|cloud|planet|aurora|nebula|glow|halo|corona|atmo|bg_decor|sky|backdrop|ground|floor)/i.test(cIdStr)) continue;
           const cBox = shapePixelBoxes[origCandidateIdx];
           if (!cBox || cBox.w > bBoxForRadials.w * 0.96 || cBox.h > bBoxForRadials.h * 0.96) continue;
           if (
@@ -28145,13 +28221,7 @@ function drawBackgroundCustomShapes(
       const hasExplicitAuthoredCoords = grp.memberOrigIndices.every((origIdx) => {
         const p = indexToPos.get(origIdx);
         if (p === undefined) return false;
-        const sh = working[p];
-        return (
-          typeof sh.x === 'number' &&
-          Number.isFinite(sh.x) &&
-          typeof sh.y === 'number' &&
-          Number.isFinite(sh.y)
-        );
+        return hasExplicitAuthoredShapeCoords(working[p]);
       });
 
       // Persistent footer URL/brand pills (e.g. `www.panditjionline.online`) ALWAYS anchor cleanly at
@@ -28535,6 +28605,15 @@ function drawBackgroundCustomShapes(
     ) {
       return false;
     }
+    // Never slice explicitly grouped diagram parts, celestial shadow cones, rays, crowns, or speech-bubble tails
+    if (sh.parentId || sh.groupId) return false;
+    if (
+      /\b(shadow|cone|umbra|penumbra|ray|rays|beam|beams|spark|sparkle|flare|halo|corona|sun|moon|earth|planet|crown|arrow|tail|bubble|chart|kundali|zodiac|orbit|eclipse)\b/.test(
+        roleTag,
+      )
+    ) {
+      return false;
+    }
     const bbox = (() => {
       const hasNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
       const sx = hasNum(sh.x) ? sh.x : hasNum(sh.cx) ? sh.cx : 0;
@@ -28731,7 +28810,8 @@ function drawBackgroundCustomShapes(
       (midShapes.length > 0 ? 1 : 0) +
       (fgShapes.length > 0 ? 1 : 0);
 
-    if (populatedBands >= 2) {
+    const preserveArrayOrder = shouldPreserveBgArrayOrderForBands(layerShapes, defaultParallaxSpeed);
+    if (populatedBands >= 2 && !preserveArrayOrder) {
       const drawBandCachedOrDirect = (bandName: string, bandShapes: BlueprintCustomShape[]) => {
         if (bandShapes.length === 0) return;
         if (
@@ -42786,23 +42866,25 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           if (Math.abs(spanDx) > 4) {
             rp.travelDir = spanDx < 0 ? -1 : 1;
           }
-          if (typeof traj.spinDegPerSec === 'number' && Number.isFinite(traj.spinDegPerSec) && Math.abs(traj.spinDegPerSec) > 0.1) {
-            rp.runtimeRotationDeg = (rp.prop.rotationDeg ?? 0) + localSec * traj.spinDegPerSec;
-          } else if (trajKind === 'arc' || trajKind === 'homing') {
-            const dHomingDt =
-              trajKind === 'homing'
-                ? (Math.PI * 1.6 * Math.cos(easedT * Math.PI * 1.6) * (1 - easedT) -
-                    Math.sin(easedT * Math.PI * 1.6)) *
-                  homingSwayAmp
-                : 0;
-            const dx = spanDx + perpNx * dHomingDt;
-            const dy = spanDy - 4 * (1 - 2 * easedT) * arcLiftPx + perpNy * dHomingDt;
-            if (Math.hypot(dx, dy) > 8) {
-              rp.runtimeRotationDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
-            }
-          } else if (trajKind === 'linear' && Math.hypot(spanDx, spanDy) > 8) {
-            rp.runtimeRotationDeg = rp.prop.rotationDeg ?? (Math.atan2(spanDy, spanDx) * 180) / Math.PI;
-          }
+          const dHomingDt =
+            trajKind === 'homing'
+              ? (Math.PI * 1.6 * Math.cos(easedT * Math.PI * 1.6) * (1 - easedT) -
+                  Math.sin(easedT * Math.PI * 1.6)) *
+                homingSwayAmp
+              : 0;
+          const dx = spanDx + perpNx * dHomingDt;
+          const dy = spanDy - 4 * (1 - 2 * easedT) * arcLiftPx + perpNy * dHomingDt;
+          rp.runtimeRotationDeg = resolvePropTrajectoryRotationDeg({
+            trajKind,
+            spinDegPerSec: traj.spinDegPerSec,
+            baseRotationDeg: rp.prop.rotationDeg,
+            localSec,
+            dx,
+            dy,
+            spanDx,
+            spanDy,
+            fallbackRotationDeg: rp.runtimeRotationDeg,
+          });
         }
       }
     }

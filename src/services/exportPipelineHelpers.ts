@@ -78,10 +78,74 @@ export function resolveMobileShadowBlurCap(
   baseShadowBlur: number,
   dimScale: number,
   layerShapeCount: number,
+  maxCapScale = 1,
 ): number {
-  const scaled = (baseShadowBlur || 8) * Math.max(0.6, Math.min(1.6, dimScale));
-  const maxAllowed = layerShapeCount >= 24 ? 6 : layerShapeCount >= 14 ? 10 : 18;
+  const safeCapScale =
+    typeof maxCapScale === 'number' && Number.isFinite(maxCapScale) && maxCapScale > 0
+      ? Math.max(0.45, Math.min(2.5, maxCapScale))
+      : 1;
+  const scaleFactor =
+    maxCapScale !== 1
+      ? Math.max(0.45, Math.min(2.5, dimScale))
+      : Math.max(0.6, Math.min(1.6, dimScale));
+  const scaled = (baseShadowBlur || 8) * scaleFactor;
+  const baseMaxAllowed = layerShapeCount >= 24 ? 6 : layerShapeCount >= 14 ? 10 : 18;
+  const maxAllowed = Math.min(32, baseMaxAllowed * safeCapScale);
   return Math.max(1, Math.min(maxAllowed, scaled));
+}
+
+/**
+ * Resolution-independent stroke, dash, and shadow scale factor for backgroundShapes[]
+ * normalized against a 480px reference short edge so tiny 270x480 modal previews,
+ * 720x1280 live previews, and 1080x1920 MP4 exports render with 1:1 visual proportions.
+ */
+export function computeProportionalBgStrokeScale(width: number, height: number): number {
+  const shortEdge = Math.min(Math.max(1, Number(width) || 1), Math.max(1, Number(height) || 1));
+  return Math.max(0.4, Math.min(2.5, shortEdge / 480));
+}
+
+/**
+ * Detects whether splitting `backgroundShapes[]` into far/mid/fg parallax buckets
+ * would break the author's intended Z-order (interleaved bands or a shared groupId/parentId
+ * spanning multiple parallax bands).
+ */
+export function shouldPreserveBgArrayOrderForBands(
+  shapes: Array<BackgroundShapeLike & { id?: string; parentId?: string; groupId?: string }>,
+  defaultParallaxSpeed = 0,
+): boolean {
+  if (!Array.isArray(shapes) || shapes.length < 2) return false;
+  const getBand = (sh: BackgroundShapeLike): number => {
+    const p =
+      typeof sh.parallaxSpeed === 'number' && Number.isFinite(sh.parallaxSpeed)
+        ? sh.parallaxSpeed
+        : defaultParallaxSpeed;
+    return p <= 0.3 ? 0 : p < 0.8 ? 1 : 2;
+  };
+  let maxBandSeen = -1;
+  const groupBand = new Map<string, number>();
+  const idBand = new Map<string, number>();
+  for (let i = 0; i < shapes.length; i++) {
+    const sh = shapes[i];
+    const band = getBand(sh);
+    if (band < maxBandSeen) return true;
+    maxBandSeen = band;
+    const id = typeof sh.id === 'string' ? sh.id.trim() : '';
+    if (id) idBand.set(id, band);
+    const gid = typeof sh.groupId === 'string' ? sh.groupId.trim() : '';
+    if (gid) {
+      const prev = groupBand.get(gid);
+      if (prev !== undefined && prev !== band) return true;
+      groupBand.set(gid, band);
+    }
+  }
+  for (let i = 0; i < shapes.length; i++) {
+    const sh = shapes[i];
+    const pid = typeof sh.parentId === 'string' ? sh.parentId.trim() : '';
+    if (pid && idBand.has(pid) && idBand.get(pid) !== getBand(sh)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function canCacheBackgroundBandShapes(
@@ -353,6 +417,174 @@ export function resolvePairedChildParallaxSpeed(
     return parentParallaxSpeed;
   }
   return childParallaxSpeed;
+}
+
+/**
+ * Checks whether a shape carries explicit authored stage coordinates across all
+ * supported coordinate representations (`x`/`y`, `cx`/`cy`, `x1`/`y1`, or `points[]`).
+ * Prevents layout collision avoidance from pushing circles, rings, stars, lines,
+ * or polygons away from their authored diagram positions.
+ */
+export function hasExplicitAuthoredShapeCoords(sh: {
+  x?: number;
+  y?: number;
+  cx?: number;
+  cy?: number;
+  x1?: number;
+  y1?: number;
+  points?: unknown[];
+} | null | undefined): boolean {
+  if (!sh) return false;
+  const hasNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  if (hasNum(sh.x) && hasNum(sh.y)) return true;
+  if (hasNum(sh.cx) && hasNum(sh.cy)) return true;
+  if (hasNum(sh.x1) && hasNum(sh.y1)) return true;
+  if (Array.isArray(sh.points) && sh.points.length >= 2) return true;
+  return false;
+}
+
+/**
+ * Identifies soft ambient glow/nebula/corona/halo shapes (transparent radial gradients
+ * or glow-named IDs) so heuristic text-to-backdrop pairing and card-interior grouping
+ * never accidentally kidnap standalone headings or neighboring planets.
+ */
+export function isAmbientGlowBackdropShape(sh: {
+  id?: string;
+  name?: string;
+  opacity?: number;
+  fill?: unknown;
+  fillGradient?: unknown;
+} | null | undefined): boolean {
+  if (!sh) return false;
+  const tag = `${sh.id || ''} ${sh.name || ''}`.toLowerCase().trim();
+  if (/(?:^|[\s_-])(glow|halo|corona|atmo|atmosphere|aura|neb|nebula|mist|fog)(?:$|[\s_-])/i.test(tag)) {
+    return true;
+  }
+  if (typeof sh.opacity === 'number' && Number.isFinite(sh.opacity) && sh.opacity <= 0.12) {
+    return true;
+  }
+  const grad = sh.fillGradient;
+  if (grad && typeof grad === 'object' && !Array.isArray(grad)) {
+    const g = grad as { type?: string; stops?: Array<{ color?: string }> };
+    if (String(g.type || '').toLowerCase() === 'radial' && Array.isArray(g.stops) && g.stops.length >= 2) {
+      const lastColor = String(g.stops[g.stops.length - 1]?.color || '').trim().toLowerCase();
+      if (lastColor === 'transparent' || /rgba\([^,]+,[^,]+,[^,]+,\s*0(?:\.0+)?\s*\)/.test(lastColor)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Decides whether a `kind: "text"` or `kind: "badge"` shape should be promoted to
+ * screen-space `hud_overlay` (frozen against camera pan/zoom).
+ *
+ * Only explicit HUD text, `kind: "badge"` pills, and text paired with a HUD/top-header
+ * pill backdrop belong in `hud_overlay`. Bare unpaired `kind: "text"` diagram labels
+ * (e.g. zodiac signs, house numbers, chart annotations, flowchart nodes/arrows) must stay
+ * in world-space `back_mid` so they scale and pan 1:1 with the camera and shapes even
+ * when the JSON omits `parentId`/`groupId`.
+ */
+export function shouldPromoteTextShapeToHudOverlay(params: {
+  kind?: string;
+  layer?: string;
+  hasHudName: boolean;
+  pairedBackdropIsHud: boolean;
+  pairedBackdropIsCompactTopPill: boolean;
+}): boolean {
+  const k = (params.kind || '').trim().toLowerCase();
+  if (params.layer === 'hud_overlay' || params.hasHudName) return true;
+  if (k === 'badge') return true;
+  if (k !== 'text') return false;
+  if (params.pairedBackdropIsHud) return true;
+  if (params.pairedBackdropIsCompactTopPill) return true;
+  return false;
+}
+
+export interface CanvasTransformLike {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+}
+
+/**
+ * Computes the post-multiply correction (`scale(flipX, 1)` FIRST, then `rotate(counterRotateRad)`)
+ * to keep embedded `kind: "text"` / `kind: "badge"` labels strictly upright and unmirrored inside
+ * rotated, orbiting, or horizontally flipped parent containers.
+ *
+ * Uses matrix determinant (`a * d - b * c < 0`) to detect true horizontal reflection instead of
+ * checking `a < 0`, which falsely flips text whenever a prop is rotated between 90° and 270°.
+ */
+export function resolveUprightTextTransformCorrection(
+  tf: CanvasTransformLike | null | undefined,
+  desiredWorldRotRad = 0,
+): { flipX: 1 | -1; counterRotateRad: number } {
+  if (
+    !tf ||
+    !Number.isFinite(tf.a) ||
+    !Number.isFinite(tf.b) ||
+    !Number.isFinite(tf.c) ||
+    !Number.isFinite(tf.d)
+  ) {
+    return { flipX: 1, counterRotateRad: 0 };
+  }
+  const det = tf.a * tf.d - tf.b * tf.c;
+  const flipX: 1 | -1 = det < 0 ? -1 : 1;
+  // Apply horizontal un-flip FIRST so (a', b') represents the true unmirrored X-axis vector
+  const aPrime = tf.a * flipX;
+  const bPrime = tf.b * flipX;
+  const currentAngleRad = Math.atan2(bPrime, aPrime);
+  const targetRad = Number.isFinite(desiredWorldRotRad) ? desiredWorldRotRad : 0;
+  let delta = targetRad - currentAngleRad;
+  // Normalize delta to [-PI, PI]
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  return {
+    flipX,
+    counterRotateRad: Math.abs(delta) > 0.0005 ? delta : 0,
+  };
+}
+
+/**
+ * Computes a prop's runtime rotation angle (deg) along a `trajectory`.
+ * Explicitly respects `spinDegPerSec: 0` (keeps `prop.rotationDeg ?? 0` upright instead of
+ * falling through to `atan2(dy, dx)` heading rotation which tilts/inverts props moving left).
+ */
+export function resolvePropTrajectoryRotationDeg(params: {
+  trajKind: string;
+  spinDegPerSec?: number;
+  baseRotationDeg?: number;
+  localSec: number;
+  dx: number;
+  dy: number;
+  spanDx: number;
+  spanDy: number;
+  fallbackRotationDeg?: number;
+}): number | undefined {
+  const { trajKind, spinDegPerSec, baseRotationDeg, localSec, dx, dy, spanDx, spanDy, fallbackRotationDeg } = params;
+  const hasExplicitBase = typeof baseRotationDeg === 'number' && Number.isFinite(baseRotationDeg);
+  const baseDeg = hasExplicitBase ? baseRotationDeg : 0;
+
+  if (typeof spinDegPerSec === 'number' && Number.isFinite(spinDegPerSec)) {
+    if (Math.abs(spinDegPerSec) > 0.1) {
+      return baseDeg + localSec * spinDegPerSec;
+    }
+    // Explicit spinDegPerSec: 0 locks the prop upright — never fall through to atan2 heading rotation!
+    return baseDeg;
+  }
+
+  if (trajKind === 'arc' || trajKind === 'homing') {
+    if (Math.hypot(dx, dy) > 8) {
+      return (Math.atan2(dy, dx) * 180) / Math.PI;
+    }
+    return fallbackRotationDeg;
+  }
+  if (trajKind === 'linear' && Math.hypot(spanDx, spanDy) > 8) {
+    return hasExplicitBase ? baseRotationDeg : (Math.atan2(spanDy, spanDx) * 180) / Math.PI;
+  }
+  return fallbackRotationDeg;
 }
 
 

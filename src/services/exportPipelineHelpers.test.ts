@@ -8,15 +8,22 @@ import {
   analyzeBackgroundShapesComplexity,
   canCacheBackgroundBandShapes,
   computeCalmedAmbientMotionDelta,
+  computeProportionalBgStrokeScale,
   computeScaledSpeechEndSec,
   computeSmoothMediaRecorderClockSec,
+  hasExplicitAuthoredShapeCoords,
+  isAmbientGlowBackdropShape,
   resolveCinemaDefaultLightingMood,
   resolveCinemaDefaultVolumetricLayers,
   resolveDefaultShotTransition,
   resolveMobileShadowBlurCap,
   resolvePairedChildParallaxSpeed,
+  resolvePropTrajectoryRotationDeg,
+  resolveUprightTextTransformCorrection,
   selectPreferredMediaRecorderMime,
   shouldLockTextLabelToWorldParent,
+  shouldPreserveBgArrayOrderForBands,
+  shouldPromoteTextShapeToHudOverlay,
   isPairableLabelBackdropKind,
 } from './exportPipelineHelpers';
 
@@ -187,5 +194,250 @@ test('background text labels pair with planets/rings/cards and stay locked in wo
   assert.equal(resolvePairedChildParallaxSpeed(0, 0.8), 0.8);
   assert.equal(resolvePairedChildParallaxSpeed(0.2, undefined), 0.2);
 });
+
+test('hasExplicitAuthoredShapeCoords recognizes x/y, cx/cy, x1/y1, and polygon points', () => {
+  assert.equal(hasExplicitAuthoredShapeCoords({ x: 50, y: 20 }), true);
+  assert.equal(hasExplicitAuthoredShapeCoords({ cx: 50, cy: 40 }), true);
+  assert.equal(hasExplicitAuthoredShapeCoords({ x1: 10, y1: 15 }), true);
+  assert.equal(hasExplicitAuthoredShapeCoords({ points: [[10, 20], [30, 40]] }), true);
+  assert.equal(hasExplicitAuthoredShapeCoords({}), false);
+  assert.equal(hasExplicitAuthoredShapeCoords({ x: 50 }), false);
+  assert.equal(hasExplicitAuthoredShapeCoords({ points: [[10, 20]] }), false);
+});
+
+test('isAmbientGlowBackdropShape detects glow/corona IDs, low opacity, and transparent radial gradients', () => {
+  assert.equal(isAmbientGlowBackdropShape({ id: 'shot_5_s1_corona' }), true);
+  assert.equal(isAmbientGlowBackdropShape({ name: 'Soft sun halo' }), true);
+  assert.equal(isAmbientGlowBackdropShape({ id: 'bg_orb', opacity: 0.08 }), true);
+  assert.equal(
+    isAmbientGlowBackdropShape({
+      id: 'shot_5_radial',
+      fillGradient: {
+        type: 'radial',
+        stops: [
+          { offset: 0, color: 'rgba(255,190,60,0.5)' },
+          { offset: 1, color: 'rgba(255,190,60,0)' },
+        ],
+      },
+    }),
+    true,
+  );
+  assert.equal(isAmbientGlowBackdropShape({ id: 'shot_5_s1_disc', fill: '#F59E0B', opacity: 1 }), false);
+  assert.equal(isAmbientGlowBackdropShape({ id: 'shot_1_card', fill: '#1E293B', opacity: 0.92 }), false);
+});
+
+test('proportional background stroke and shadowBlur scale identically from 270p modal to 1080p export', () => {
+  const s270 = computeProportionalBgStrokeScale(270, 480);
+  const s720 = computeProportionalBgStrokeScale(720, 1280);
+  const s1080 = computeProportionalBgStrokeScale(1080, 1920);
+  assert.equal(s270, 0.5625);
+  assert.equal(s720, 1.5);
+  assert.equal(s1080, 2.25);
+  // 2px stroke occupies identical % of canvas width across every resolution
+  assert.ok(Math.abs((2 * s270) / 270 - (2 * s1080) / 1080) < 0.0001);
+  // Scaled shadowBlur preserves proportional glow on heavy 24+ shape layers at 1080p (capped mobile-safely)
+  assert.equal(resolveMobileShadowBlurCap(18, s1080, 24, s1080), 13.5);
+  assert.equal(resolveMobileShadowBlurCap(18, s270, 24, s270), 3.375);
+});
+
+test('shouldPreserveBgArrayOrderForBands protects interleaved and cross-band grouped shapes', () => {
+  assert.equal(
+    shouldPreserveBgArrayOrderForBands([
+      { kind: 'circle', parallaxSpeed: 0.1 },
+      { kind: 'rect', parallaxSpeed: 0.5 },
+      { kind: 'circle', parallaxSpeed: 0.9 },
+    ]),
+    false,
+  );
+  // Interleaved back-to-front ordering must preserve exact array order
+  assert.equal(
+    shouldPreserveBgArrayOrderForBands([
+      { kind: 'circle', parallaxSpeed: 0.9 },
+      { kind: 'text', parallaxSpeed: 0.2 },
+    ]),
+    true,
+  );
+  // Shared groupId spanning two parallax bands must preserve exact array order
+  assert.equal(
+    shouldPreserveBgArrayOrderForBands([
+      { kind: 'circle', groupId: 'sun', parallaxSpeed: 0.2 },
+      { kind: 'text', groupId: 'sun', parallaxSpeed: 0.6 },
+    ]),
+    true,
+  );
+  // parentId spanning two parallax bands must preserve exact array order
+  assert.equal(
+    shouldPreserveBgArrayOrderForBands([
+      { kind: 'circle', id: 'p1', parallaxSpeed: 0.2 },
+      { kind: 'text', parentId: 'p1', parallaxSpeed: 0.85 },
+    ]),
+    true,
+  );
+});
+
+test('shouldPromoteTextShapeToHudOverlay keeps bare diagram labels in back_mid world-space', () => {
+  // Bare unpaired zodiac/chart/diagram text stays in world-space so it zooms & pans with shapes
+  assert.equal(
+    shouldPromoteTextShapeToHudOverlay({
+      kind: 'text',
+      hasHudName: false,
+      pairedBackdropIsHud: false,
+      pairedBackdropIsCompactTopPill: false,
+    }),
+    false,
+  );
+  // Explicit layer:"hud_overlay" stays pinned in screen-space
+  assert.equal(
+    shouldPromoteTextShapeToHudOverlay({
+      kind: 'text',
+      layer: 'hud_overlay',
+      hasHudName: false,
+      pairedBackdropIsHud: false,
+      pairedBackdropIsCompactTopPill: false,
+    }),
+    true,
+  );
+  // HUD-named text stays pinned in screen-space
+  assert.equal(
+    shouldPromoteTextShapeToHudOverlay({
+      kind: 'text',
+      hasHudName: true,
+      pairedBackdropIsHud: false,
+      pairedBackdropIsCompactTopPill: false,
+    }),
+    true,
+  );
+  // Badges always stay in screen-space HUD overlay
+  assert.equal(
+    shouldPromoteTextShapeToHudOverlay({
+      kind: 'badge',
+      hasHudName: false,
+      pairedBackdropIsHud: false,
+      pairedBackdropIsCompactTopPill: false,
+    }),
+    true,
+  );
+  // Text inside a compact top header pill stays paired in hud_overlay
+  assert.equal(
+    shouldPromoteTextShapeToHudOverlay({
+      kind: 'text',
+      hasHudName: false,
+      pairedBackdropIsHud: false,
+      pairedBackdropIsCompactTopPill: true,
+    }),
+    true,
+  );
+  // Text inside an explicit HUD card stays in hud_overlay
+  assert.equal(
+    shouldPromoteTextShapeToHudOverlay({
+      kind: 'text',
+      hasHudName: false,
+      pairedBackdropIsHud: true,
+      pairedBackdropIsCompactTopPill: false,
+    }),
+    true,
+  );
+});
+
+test('resolveUprightTextTransformCorrection counter-rotates rotated parents and only un-flips true mirrors', () => {
+  const deg = (d: number) => (d * Math.PI) / 180;
+  const makeMat = (angleDeg: number, flipX = 1, sx = 2, sy = 2) => {
+    const r = deg(angleDeg);
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    // R(angleDeg) * S(flipX * sx, sy)
+    return { a: c * flipX * sx, b: s * flipX * sx, c: -s * sy, d: c * sy };
+  };
+  const applyCorrection = (m: ReturnType<typeof makeMat>, corr: ReturnType<typeof resolveUprightTextTransformCorrection>) => {
+    const a1 = m.a * corr.flipX;
+    const b1 = m.b * corr.flipX;
+    const c1 = m.c;
+    const d1 = m.d;
+    const cr = Math.cos(corr.counterRotateRad);
+    const sr = Math.sin(corr.counterRotateRad);
+    return {
+      a: a1 * cr + c1 * sr,
+      b: b1 * cr + d1 * sr,
+      c: -a1 * sr + c1 * cr,
+      d: -b1 * sr + d1 * cr,
+    };
+  };
+
+  for (const angleDeg of [0, 45, 90, 135, 180, -45, -135]) {
+    for (const flipX of [1, -1] as const) {
+      const m = makeMat(angleDeg, flipX, 2, 2);
+      const corr = resolveUprightTextTransformCorrection(m, 0);
+      assert.equal(corr.flipX, flipX, `flipX mismatch at ${angleDeg}° flip=${flipX}`);
+      const res = applyCorrection(m, corr);
+      assert.ok(Math.abs(res.a - 2) < 1e-6, `res.a=${res.a} at ${angleDeg}° flip=${flipX}`);
+      assert.ok(Math.abs(res.b) < 1e-6, `res.b=${res.b} at ${angleDeg}° flip=${flipX}`);
+      assert.ok(Math.abs(res.c) < 1e-6, `res.c=${res.c} at ${angleDeg}° flip=${flipX}`);
+      assert.ok(Math.abs(res.d - 2) < 1e-6, `res.d=${res.d} at ${angleDeg}° flip=${flipX}`);
+    }
+  }
+  // Intentional text rotation (e.g. 15deg) preserved even when parent rotates 180deg
+  const m180 = makeMat(180, 1, 1, 1);
+  const corr15 = resolveUprightTextTransformCorrection(m180, deg(15));
+  const res15 = applyCorrection(m180, corr15);
+  assert.ok(Math.abs(Math.atan2(res15.b, res15.a) - deg(15)) < 1e-6);
+});
+
+test('resolvePropTrajectoryRotationDeg honors explicit spinDegPerSec: 0 without falling through to atan2', () => {
+  // Explicit spinDegPerSec: 0 on leftward arc keeps prop upright at 0deg
+  assert.equal(
+    resolvePropTrajectoryRotationDeg({
+      trajKind: 'arc',
+      spinDegPerSec: 0,
+      baseRotationDeg: 0,
+      localSec: 2.5,
+      dx: -200,
+      dy: 30,
+      spanDx: -200,
+      spanDy: 0,
+    }),
+    0,
+  );
+  // Explicit spinDegPerSec: 0 with authored baseRotationDeg preserves baseRotationDeg
+  assert.equal(
+    resolvePropTrajectoryRotationDeg({
+      trajKind: 'linear',
+      spinDegPerSec: 0,
+      baseRotationDeg: 12,
+      localSec: 1.5,
+      dx: -180,
+      dy: -40,
+      spanDx: -180,
+      spanDy: -40,
+    }),
+    12,
+  );
+  // Explicit non-zero spinDegPerSec spins continuously
+  assert.equal(
+    resolvePropTrajectoryRotationDeg({
+      trajKind: 'arc',
+      spinDegPerSec: 90,
+      baseRotationDeg: 10,
+      localSec: 2,
+      dx: 100,
+      dy: 0,
+      spanDx: 100,
+      spanDy: 0,
+    }),
+    190,
+  );
+  // Omitted spinDegPerSec on arc still orients along velocity tangent (atan2)
+  const heading = resolvePropTrajectoryRotationDeg({
+    trajKind: 'arc',
+    spinDegPerSec: undefined,
+    baseRotationDeg: undefined,
+    localSec: 1,
+    dx: -100,
+    dy: 0,
+    spanDx: -100,
+    spanDy: 0,
+  });
+  assert.ok(typeof heading === 'number' && Math.abs(heading - 180) < 1e-6);
+});
+
 
 

@@ -1554,13 +1554,13 @@ const KNOWN_SHOT_KEYS = new Set([
 ]);
 
 const KNOWN_SHAPE_KEYS = new Set([
-  'id', 'kind', 'type', 'anchor', 'x', 'y', 'w', 'h', 'cx', 'cy', 'r', 'rx', 'ry', 'borderRadius', 'outerRadius', 'innerRadius',
+  'id', 'parentId', 'groupId', 'kind', 'type', 'anchor', 'x', 'y', 'w', 'h', 'cx', 'cy', 'r', 'rx', 'ry', 'borderRadius', 'outerRadius', 'innerRadius',
   'spikes', 'starPoints', 'x1', 'y1', 'x2', 'y2',
   'd', 'points', 'closed', 'startAngle', 'endAngle', 'startDeg', 'endDeg', 'anticlockwise',
   'text', 'textColor', 'fontSize', 'fontFamily', 'fontWeight', 'align', 'maxWidth', 'src', 'fit', 'assetRef',
   'fill', 'fillGradient', 'gradient', 'stroke', 'strokeColor', 'strokeWidth', 'lineWidth', 'textOutline',
   'lineCap', 'lineJoin', 'dash', 'lineDash', 'opacity',
-  'rotationDeg', 'scale', 'scaleX', 'scaleY', 'shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY',
+  'rotation', 'rotationDeg', 'scale', 'scaleX', 'scaleY', 'shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY',
   'partRole', 'colorRole', 'color_role', 'pivotX', 'pivotY', 'motion', 'motionSpeed', 'motionAmp', 'parallaxSpeed',
   'surfaceDeform', 'deformAmp', 'deformSpeed', 'jitterAmp', 'clipMask', 'clipChildren', 'clipToPrevious', 'fromId', 'toId', 'connectorStyle', 'zIndex',
   'coordMode', 'vectorAnim', 'label', 'blendMode', 'extrudeDepth',
