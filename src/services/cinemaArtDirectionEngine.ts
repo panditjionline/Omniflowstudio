@@ -18,6 +18,7 @@
  */
 
 import { VisualPresetId } from '../data/creatorPresets';
+import { withAlpha } from './blueprintCinematicFx';
 import { SelfCodedPalette } from './selfCodingCanvasEngine';
 
 export interface CinemaCategoryArtDirection {
@@ -243,8 +244,8 @@ export function drawCategoryCinemaAtmosphereBackdrop(params: {
     cy,
     keyR,
   );
-  keyGrad.addColorStop(0, `${accent}30`);
-  keyGrad.addColorStop(0.45, `${secondary}16`);
+  keyGrad.addColorStop(0, withAlpha(accent, 0.188));
+  keyGrad.addColorStop(0.45, withAlpha(secondary, 0.086));
   keyGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = keyGrad;
   ctx.fillRect(0, 0, width, height);

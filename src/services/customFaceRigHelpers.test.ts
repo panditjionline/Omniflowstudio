@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeProceduralFaceCenterX,
+  isForeheadBindiOrTilakShape,
   isHeadRegionAttachment2D,
+  isLikelyForeheadCenterMark,
+  resolveCustomBindiShiftX,
   shouldOverrideCustomMouthWithExpression,
 } from './customFaceRigHelpers';
 import { drawBlueprint2dScene, type Blueprint2dRenderParams } from './blueprint2dSceneEngine';
@@ -492,3 +496,363 @@ test('tall turban tagged partRole="head" still anchors detectedHead to face skin
     `beard detached from tilted turban head: beardRot=${beardPoly!.rotDeg.toFixed(2)} vs mouthRot=${mouthArc!.rotDeg.toFixed(2)}`,
   );
 });
+
+test('isForeheadBindiOrTilakShape and isLikelyForeheadCenterMark classify bindi/tilak accurately without touching crowns, eyes, or nose', () => {
+  const head = { cx: 0, cy: -56.5, rx: 21, ry: 25.5 };
+  assert.equal(isForeheadBindiOrTilakShape({ partRole: 'bindi' }), true);
+  assert.equal(isForeheadBindiOrTilakShape({ partRole: 'decor', id: 'maa_bindi' }), true);
+  assert.equal(isForeheadBindiOrTilakShape({ partRole: 'head', name: 'Kumkum Tilak' }), true);
+  assert.equal(isForeheadBindiOrTilakShape({ partRole: 'decor', id: 'earring_left' }), false);
+  assert.equal(isForeheadBindiOrTilakShape({ partRole: 'decor', id: 'crown_gold' }), false);
+
+  // Unnamed small red dot sitting in the forehead band between/above eyebrows
+  assert.equal(isLikelyForeheadCenterMark({ cx: 0, cy: -68, rx: 3, ry: 3 }, head, true), true);
+  assert.equal(isLikelyForeheadCenterMark({ cx: 0, cy: -66, rx: 2.5, ry: 2.5 }, head, true), true);
+
+  // Wide crown, top jewel above hairline, eye at ±8, cheek blush at ±13, and nose/mouth below forehead band
+  assert.equal(isLikelyForeheadCenterMark({ cx: 0, cy: -70, rx: 16, ry: 6 }, head, true), false);
+  assert.equal(isLikelyForeheadCenterMark({ cx: 0, cy: -80, rx: 3, ry: 3 }, head, true), false);
+  assert.equal(isLikelyForeheadCenterMark({ cx: -8, cy: -62, rx: 2.5, ry: 2.5 }, head, true), false);
+  assert.equal(isLikelyForeheadCenterMark({ cx: 13, cy: -47, rx: 4, ry: 2.4 }, head, true), false);
+  assert.equal(isLikelyForeheadCenterMark({ cx: 0, cy: -45, rx: 2, ry: 2 }, head, true), false);
+  assert.equal(isLikelyForeheadCenterMark({ cx: 0, cy: -66, rx: 2.5, ry: 2.5 }, head, false), false);
+});
+
+test('computeProceduralFaceCenterX and resolveCustomBindiShiftX match exact eye/eyebrow midpoint across all yaw angles', () => {
+  assert.equal(computeProceduralFaceCenterX({ yawSin: 0, yawCos: 1 }), 0);
+  // 3/4 right: yawSin=0.32, yawCos=0.96, eyeOffset=7.2, maxShift=4.8
+  const faceScale3Q = 0.84 + 0.16 * 0.96;
+  const expected3QRight = 0.32 * 4.8 + faceScale3Q * (( -0.8 * 7.2 + 1.6 + 0.94 * 7.2) * 0.5);
+  assert.ok(
+    Math.abs(computeProceduralFaceCenterX({ yawSin: 0.32, yawCos: 0.96 }) - expected3QRight) < 1e-6,
+  );
+  // Exact mirror symmetry for left yaw
+  assert.ok(
+    Math.abs(
+      computeProceduralFaceCenterX({ yawSin: -0.32, yawCos: 0.96 }) +
+        computeProceduralFaceCenterX({ yawSin: 0.32, yawCos: 0.96 }),
+    ) < 1e-6,
+  );
+  // Side profile: yawSin=0.68, yawCos=0.74
+  const faceScaleSide = 0.84 + 0.16 * 0.74;
+  const expectedSide = 0.68 * 4.8 + faceScaleSide * ((-0.8 * 7.2 + 1.6 + 0.94 * 7.2) * 0.5);
+  assert.ok(
+    Math.abs(computeProceduralFaceCenterX({ isSideProfile: true, yawSin: 0.68, yawCos: 0.74 }) - expectedSide) < 1e-6,
+  );
+
+  // resolveCustomBindiShiftX prioritizes renderedBrowMidX > renderedEyeMidX > headCenterX + profileFaceShiftPx
+  assert.equal(
+    resolveCustomBindiShiftX({
+      bindiCx: 0,
+      headCenterX: 0,
+      profileFaceShiftPx: 6,
+      renderedBrowMidX: 7.2,
+      renderedEyeMidX: 6.5,
+    }),
+    7.2,
+  );
+  assert.equal(
+    resolveCustomBindiShiftX({
+      bindiCx: 1,
+      headCenterX: 0,
+      profileFaceShiftPx: 6,
+      renderedBrowMidX: null,
+      renderedEyeMidX: 6.5,
+    }),
+    5.5,
+  );
+  assert.equal(
+    resolveCustomBindiShiftX({
+      bindiCx: 0,
+      headCenterX: 2,
+      profileFaceShiftPx: 6,
+    }),
+    8,
+  );
+});
+
+function makeCircleCenterSpyCtx() {
+  type State = { a: number; b: number; c: number; d: number; e: number; f: number; fill: unknown; stroke: unknown; alpha: number };
+  const stack: State[] = [];
+  let st: State = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, fill: '#000', stroke: '#000', alpha: 1 };
+  const filledCenters: Array<{
+    cx: number;
+    cy: number;
+    fill: string;
+    rotDeg: number;
+    ux: number;
+    uy: number;
+    mA: number;
+    mB: number;
+    mC: number;
+    mD: number;
+  }> = [];
+  let lastCenter: { cx: number; cy: number } | null = null;
+  const xform = (x: number, y: number) => ({ x: st.a * x + st.c * y + st.e, y: st.b * x + st.d * y + st.f });
+  const makeGrad = () => ({ addColorStop() {} });
+
+  const ctx = {
+    get fillStyle() { return st.fill; },
+    set fillStyle(v: unknown) { st.fill = v; },
+    get strokeStyle() { return st.stroke; },
+    set strokeStyle(v: unknown) { st.stroke = v; },
+    get globalAlpha() { return st.alpha; },
+    set globalAlpha(v: number) { st.alpha = v; },
+    font: '16px sans-serif',
+    globalCompositeOperation: 'source-over',
+    lineWidth: 1,
+    lineCap: 'round',
+    lineJoin: 'round',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    filter: 'none',
+    save() { stack.push({ ...st }); },
+    restore() { const prev = stack.pop(); if (prev) st = prev; },
+    getTransform() { return { a: st.a, b: st.b, c: st.c, d: st.d, e: st.e, f: st.f }; },
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number) {
+      st.a = a; st.b = b; st.c = c; st.d = d; st.e = e; st.f = f;
+    },
+    translate(tx: number, ty: number) { st.e += st.a * tx + st.c * ty; st.f += st.b * tx + st.d * ty; },
+    rotate(rad: number) {
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const { a, b, c, d } = st;
+      st.a = a * cos + c * sin; st.b = b * cos + d * sin;
+      st.c = -a * sin + c * cos; st.d = -b * sin + d * cos;
+    },
+    scale(sx: number, sy: number) { st.a *= sx; st.b *= sx; st.c *= sy; st.d *= sy; },
+    transform(m11: number, m12: number, m21: number, m22: number, dx: number, dy: number) {
+      const { a, b, c, d, e, f } = st;
+      st.a = a * m11 + c * m12; st.b = b * m11 + d * m12;
+      st.c = a * m21 + c * m22; st.d = b * m21 + d * m22;
+      st.e = a * dx + c * dy + e; st.f = b * dx + d * dy + f;
+    },
+    clearRect() {}, fillRect() {}, strokeRect() {}, clip() {},
+    beginPath() { lastCenter = null; },
+    closePath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+    arc(x: number, y: number) { const p = xform(x, y); lastCenter = { cx: p.x, cy: p.y }; },
+    arcTo() {}, roundRect() {},
+    ellipse(x: number, y: number) { const p = xform(x, y); lastCenter = { cx: p.x, cy: p.y }; },
+    rect() {},
+    fill() {
+      if (lastCenter && typeof st.fill === 'string') {
+        const len = Math.hypot(st.a, st.b) || 1;
+        filledCenters.push({
+          cx: lastCenter.cx,
+          cy: lastCenter.cy,
+          fill: st.fill.toUpperCase(),
+          rotDeg: (Math.atan2(st.b, st.a) * 180) / Math.PI,
+          ux: st.a / len,
+          uy: st.b / len,
+          mA: st.a,
+          mB: st.b,
+          mC: st.c,
+          mD: st.d,
+        });
+      }
+    },
+    stroke() {}, fillText() {}, strokeText() {},
+    measureText(t: string) { return { width: t.length * 8 }; },
+    createLinearGradient: makeGrad,
+    createRadialGradient: makeGrad,
+    setLineDash() {}, drawImage() {},
+  };
+
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, filledCenters };
+}
+
+test('custom mother character (माँ) bindi stays strictly centered between eyebrows in front, left, right, side_profile, and tilted views', () => {
+  const variants: Array<{
+    label: string;
+    bindiShape: Record<string, unknown>;
+  }> = [
+    {
+      label: 'high forehead decor bindi with id',
+      bindiShape: { kind: 'circle', partRole: 'decor', id: 'maa_bindi', cx: 0, cy: -68, r: 3, fill: '#DC2626' },
+    },
+    {
+      label: 'explicit partRole=bindi',
+      bindiShape: { kind: 'circle', partRole: 'bindi', cx: 0, cy: -66, r: 2.8, fill: '#DC2626' },
+    },
+    {
+      label: 'unnamed plain red forehead circle',
+      bindiShape: { kind: 'circle', partRole: 'decor', cx: 0, cy: -67, r: 2.5, fill: '#DC2626' },
+    },
+  ];
+
+  const views: Array<{ facing: 'front' | 'left' | 'right'; pose?: string; headTiltDeg: number }> = [
+    { facing: 'front', headTiltDeg: 0 },
+    { facing: 'right', headTiltDeg: 0 },
+    { facing: 'left', headTiltDeg: 0 },
+    { facing: 'right', pose: 'side_profile', headTiltDeg: 0 },
+    { facing: 'left', pose: 'side_profile', headTiltDeg: 0 },
+    { facing: 'right', headTiltDeg: 14 },
+    { facing: 'left', headTiltDeg: 14 },
+  ];
+
+  for (const variant of variants) {
+    for (const v of views) {
+      const { ctx, filledCenters } = makeCircleCenterSpyCtx();
+      const customShapes = [
+        { kind: 'rounded_rect', partRole: 'torso', x: 0, y: 0, w: 34, h: 52, borderRadius: 10, fill: '#DB2777' },
+        { kind: 'ellipse', partRole: 'head', cx: 0, cy: -56.5, rx: 21, ry: 25.5, fill: '#F5C7A5', colorRole: 'skin' },
+        { kind: 'ellipse', partRole: 'hair', cx: 0, cy: -74, rx: 22, ry: 11, fill: '#1E1B18' },
+        { kind: 'ellipse', partRole: 'eyebrows', cx: -8, cy: -62.5, rx: 5.5, ry: 1.3, fill: '#24110F' },
+        { kind: 'ellipse', partRole: 'eyebrows', cx: 8, cy: -62.5, rx: 5.5, ry: 1.3, fill: '#24110F' },
+        { kind: 'circle', partRole: 'eyes', cx: -8, cy: -56, r: 2.5, fill: '#0F172A' },
+        { kind: 'circle', partRole: 'eyes', cx: 8, cy: -56, r: 2.5, fill: '#0F172A' },
+        variant.bindiShape,
+        { kind: 'ellipse', partRole: 'mouth', cx: 0, cy: -42, rx: 5, ry: 2, fill: '#9F1239' },
+      ];
+
+      drawBlueprint2dScene({
+        ctx,
+        width: 1080,
+        height: 1920,
+        globalSec: 0,
+        localSec: 0,
+        sceneProgress: 0.5,
+        driverState: { ...NEUTRAL_DRIVER, headTiltRad: 0, mouthOpenness: 0 },
+        primaryBg: '#0F172A',
+        secondaryBg: '#1E293B',
+        accentColor: '#F59E0B',
+        metallicAccent: '#FBBF24',
+        shot: {
+          shotId: 'test-maa-bindi',
+          sceneType: 'cartoon_story',
+          background: 'minimal_studio',
+          characters: [
+            {
+              id: 'maa',
+              name: 'माँ',
+              style: 'custom',
+              role: 'custom',
+              facing: v.facing,
+              pose: v.pose ?? 'standing',
+              action: 'idle',
+              expression: 'neutral',
+              headTiltDeg: v.headTiltDeg,
+              x: 0.5,
+              y: 0.72,
+              scale: 1,
+              customShapes,
+            },
+          ],
+        } as unknown as Blueprint2dRenderParams['shot'],
+      });
+
+      const brows = filledCenters.filter((c) => c.fill === '#24110F');
+      const bindis = filledCenters.filter((c) => c.fill === '#DC2626');
+      assert.equal(brows.length, 2, `${variant.label} (${v.facing}/${v.pose ?? '3Q'}): expected 2 eyebrows`);
+      assert.equal(bindis.length, 1, `${variant.label} (${v.facing}/${v.pose ?? '3Q'}): expected 1 bindi`);
+
+      const browMidX = (brows[0].cx + brows[1].cx) * 0.5;
+      const browMidY = (brows[0].cy + brows[1].cy) * 0.5;
+      const bindi = bindis[0];
+      // Project (bindi - browMid) onto the rotated head's horizontal axis `u`
+      const lateralErr = Math.abs((bindi.cx - browMidX) * bindi.ux + (bindi.cy - browMidY) * bindi.uy);
+      assert.ok(
+        lateralErr < 0.08,
+        `${variant.label} (${v.facing}/${v.pose ?? 'standing'}/tilt=${v.headTiltDeg}): bindi drifted ${lateralErr.toFixed(3)}px from eyebrow midpoint`,
+      );
+    }
+  }
+});
+
+test('procedural character tilak/bindi stays aligned to rendered eye midpoint in front, left, right, and side_profile views', () => {
+  const views: Array<{ facing: 'front' | 'left' | 'right'; pose?: string }> = [
+    { facing: 'front' },
+    { facing: 'right' },
+    { facing: 'left' },
+    { facing: 'right', pose: 'side_profile' },
+    { facing: 'left', pose: 'side_profile' },
+  ];
+
+  const cases = [
+    {
+      label: 'female educator accessory=tilak',
+      char: {
+        id: 'maa_proc',
+        name: 'माँ',
+        role: 'educator',
+        characterPreset: 'educator',
+        style: 'illustrated',
+        action: 'idle',
+        expression: 'neutral',
+        appearance: { gender: 'female', accessory: 'tilak', eyeColor: '#123456' },
+        x: 0.5,
+        y: 0.72,
+        scale: 1,
+      },
+      eyeFill: '#090D16',
+    },
+    {
+      label: 'legacy sage tilak',
+      char: {
+        id: 'acharya_proc',
+        name: 'आचार्य',
+        role: 'sage',
+        style: 'illustrated',
+        action: 'idle',
+        expression: 'neutral',
+        appearance: { gender: 'male', outfitType: 'kurta', accessory: 'tilak' },
+        x: 0.5,
+        y: 0.72,
+        scale: 1,
+      },
+      eyeFill: '#09090B',
+    },
+  ];
+
+  for (const c of cases) {
+    for (const v of views) {
+      const { ctx, filledCenters } = makeCircleCenterSpyCtx();
+      drawBlueprint2dScene({
+        ctx,
+        width: 1080,
+        height: 1920,
+        globalSec: 0,
+        localSec: 0,
+        sceneProgress: 0.5,
+        driverState: { ...NEUTRAL_DRIVER, headTiltRad: 0, mouthOpenness: 0 },
+        primaryBg: '#0F172A',
+        secondaryBg: '#1E293B',
+        accentColor: '#F59E0B',
+        metallicAccent: '#FBBF24',
+        shot: {
+          shotId: 'test-proc-tilak',
+          sceneType: 'cartoon_story',
+          background: 'minimal_studio',
+          characters: [
+            {
+              ...c.char,
+              facing: v.facing,
+              pose: v.pose ?? 'standing',
+              eyeLookX: 0,
+            },
+          ],
+        } as unknown as Blueprint2dRenderParams['shot'],
+      });
+
+      const eyes = filledCenters.filter((item) => item.fill === c.eyeFill);
+      const tilaks = filledCenters.filter((item) => item.fill === '#EF4444');
+      assert.ok(eyes.length >= 2, `${c.label} (${v.facing}/${v.pose ?? '3Q'}): expected 2 eye pupils`);
+      assert.equal(tilaks.length, 1, `${c.label} (${v.facing}/${v.pose ?? '3Q'}): expected 1 tilak/bindi`);
+
+      const eyeMidX = (eyes[0].cx + eyes[1].cx) * 0.5;
+      const eyeMidY = (eyes[0].cy + eyes[1].cy) * 0.5;
+      const tilak = tilaks[0];
+      const det = tilak.mA * tilak.mD - tilak.mB * tilak.mC || 1;
+      const localDx = ((tilak.cx - eyeMidX) * tilak.mD - (tilak.cy - eyeMidY) * tilak.mC) / det;
+      assert.ok(
+        Math.abs(localDx) < 0.05,
+        `${c.label} (${v.facing}/${v.pose ?? 'standing'}): tilak drifted ${localDx.toFixed(4)} head units from eye midpoint`,
+      );
+    }
+  }
+});
+

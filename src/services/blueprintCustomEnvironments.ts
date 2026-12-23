@@ -11,7 +11,7 @@
  */
 
 import { BlueprintBackgroundId, BlueprintShotSpec } from './mp4DirectorService';
-import { computeWrappedParallaxOffsetPx } from './blueprintCinematicFx';
+import { computeWrappedParallaxOffsetPx, withAlpha } from './blueprintCinematicFx';
 
 export interface BackgroundPaletteSpec {
   skyTop: string;
@@ -1328,7 +1328,7 @@ export function drawDynamicCustomEnvironment(params: {
   ctx.fillRect(overscanX, 0, overscanW, horizonY);
 
   const glow = ctx.createRadialGradient(cx, height * 0.36, 10, cx, height * 0.36, Math.max(width, height) * 0.48);
-  glow.addColorStop(0, `${accent}28`);
+  glow.addColorStop(0, withAlpha(accent, 0.157));
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(overscanX, 0, overscanW, horizonY);

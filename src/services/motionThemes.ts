@@ -12,6 +12,7 @@ import {
 import {
   applyCinematicCameraTransform,
   computeCinematicCameraFrame,
+  withAlpha,
 } from './blueprintCinematicFx';
 import {
   computeIndicVerticalMetrics,
@@ -1242,9 +1243,7 @@ function draw25DImageAndAtmosphere(
     // Subtle audio-reactive warm/accent radial light leak for 2.5D depth
     const lightX = width * (0.5 + Math.sin(globalTimeSec * 0.5) * 0.25);
     const lightY = height * 0.28;
-    const leakAlpha = Math.round((0.14 + audioPulse * 0.16) * 255)
-      .toString(16)
-      .padStart(2, '0');
+    const leakAlpha = 0.14 + audioPulse * 0.16;
     const leak = ctx.createRadialGradient(
       lightX,
       lightY,
@@ -1253,7 +1252,7 @@ function draw25DImageAndAtmosphere(
       lightY,
       width * (0.58 + audioPulse * 0.08),
     );
-    leak.addColorStop(0, `${style.accent}${leakAlpha}`);
+    leak.addColorStop(0, withAlpha(style.accent, leakAlpha));
     leak.addColorStop(1, 'transparent');
     ctx.fillStyle = leak;
     ctx.fillRect(0, 0, width, height);
@@ -1269,10 +1268,7 @@ function draw25DImageAndAtmosphere(
         height * 0.42,
         Math.min(width, height) * (0.48 + audioPulse * 0.14),
       );
-      const pHex = Math.round(audioPulse * 48)
-        .toString(16)
-        .padStart(2, '0');
-      pulseGlow.addColorStop(0, `${style.accent}${pHex}`);
+      pulseGlow.addColorStop(0, withAlpha(style.accent, (audioPulse * 48) / 255));
       pulseGlow.addColorStop(1, 'transparent');
       ctx.fillStyle = pulseGlow;
       ctx.fillRect(0, 0, width, height);
@@ -1286,8 +1282,8 @@ function draw25DImageAndAtmosphere(
         height * 0.42,
         Math.max(width, height) * 0.6,
       );
-      glow.addColorStop(0, `${style.accent}26`);
-      glow.addColorStop(0.55, `${style.accentSecondary}10`);
+      glow.addColorStop(0, withAlpha(style.accent, 0.149));
+      glow.addColorStop(0.55, withAlpha(style.accentSecondary, 0.063));
       glow.addColorStop(1, 'transparent');
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, width, height);
@@ -1337,8 +1333,8 @@ function draw25DImageAndAtmosphere(
         height * 0.38,
         Math.max(width, height) * 0.68,
       );
-      stormGlow.addColorStop(0, `${style.accent}36`);
-      stormGlow.addColorStop(0.5, `${style.accentSecondary}16`);
+      stormGlow.addColorStop(0, withAlpha(style.accent, 0.212));
+      stormGlow.addColorStop(0.5, withAlpha(style.accentSecondary, 0.086));
       stormGlow.addColorStop(1, 'transparent');
       ctx.fillStyle = stormGlow;
       ctx.fillRect(0, 0, width, height);
@@ -2650,8 +2646,8 @@ function drawVedicBrihaspatiSwastikaVector(
     ctx.quadraticCurveTo(-r * 0.19, -r * 0.78, 0, -r * 0.48);
     ctx.closePath();
     const pGrad = ctx.createLinearGradient(0, -r * 0.48, 0, -r * 1.05);
-    pGrad.addColorStop(0, `${saffron}55`);
-    pGrad.addColorStop(1, `${brightGold}CC`);
+    pGrad.addColorStop(0, withAlpha(saffron, 0.333));
+    pGrad.addColorStop(1, withAlpha(brightGold, 0.8));
     ctx.fillStyle = pGrad;
     ctx.fill();
     ctx.strokeStyle = brightGold;
@@ -2757,8 +2753,8 @@ function drawCustomOverlayGraphicCenterpiece(
 
   // Radiant golden/accent halo behind the custom graphic
   const halo = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, maxBox * 0.65);
-  halo.addColorStop(0, `${style.accent}48`);
-  halo.addColorStop(0.55, `${style.accentSecondary}1E`);
+  halo.addColorStop(0, withAlpha(style.accent, 0.282));
+  halo.addColorStop(0.55, withAlpha(style.accentSecondary, 0.118));
   halo.addColorStop(1, 'transparent');
   ctx.fillStyle = halo;
   ctx.beginPath();
@@ -2871,7 +2867,7 @@ function drawContextVectorArt(
   ctx.save();
   const softGlowR = artSize * (0.62 + audioPulse * 0.08);
   const softGlow = ctx.createRadialGradient(0, 0, artSize * 0.08, 0, 0, softGlowR);
-  softGlow.addColorStop(0, style.isDark || hasAiImage ? `${style.accent}24` : 'rgba(245, 158, 11, 0.14)');
+  softGlow.addColorStop(0, style.isDark || hasAiImage ? withAlpha(style.accent, 0.141) : 'rgba(245, 158, 11, 0.14)');
   softGlow.addColorStop(0.65, style.isDark || hasAiImage ? 'rgba(15, 23, 42, 0.18)' : 'rgba(255, 251, 235, 0.10)');
   softGlow.addColorStop(1, 'transparent');
   ctx.fillStyle = softGlow;
@@ -3223,7 +3219,7 @@ function drawContextVectorArt(
     const auraR = r * (1.16 + audioPulse * 0.10);
     const auraGrad = ctx.createRadialGradient(0, -r * 0.14 + breathe, r * 0.1, 0, -r * 0.14 + breathe, auraR);
     auraGrad.addColorStop(0, 'rgba(254, 240, 138, 0.18)');
-    auraGrad.addColorStop(0.5, `${style.accent}16`);
+    auraGrad.addColorStop(0.5, withAlpha(style.accent, 0.086));
     auraGrad.addColorStop(1, 'transparent');
     ctx.fillStyle = auraGrad;
     ctx.beginPath();
@@ -4780,7 +4776,7 @@ function drawAnimatedOutroEndScreen(opts: {
     height * 0.4,
     minDim * 0.56,
   );
-  spot.addColorStop(0, `${style.accent}35`);
+  spot.addColorStop(0, withAlpha(style.accent, 0.208));
   spot.addColorStop(1, 'transparent');
   ctx.fillStyle = spot;
   ctx.fillRect(0, 0, width, height);

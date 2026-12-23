@@ -11,6 +11,7 @@
 
 import { VisualPresetId } from '../data/creatorPresets';
 import { DriverFrameOutput } from './animationDriverRegistry';
+import { withAlpha } from './blueprintCinematicFx';
 import {
   CustomParticleStyle,
   NormalizedStoryboardDoc,
@@ -467,8 +468,8 @@ export function drawArticulatedCharacter2DStage(
     y + cardH * 0.44,
     haloR,
   );
-  haloGrad.addColorStop(0, `${accent}42`);
-  haloGrad.addColorStop(0.52, `${accent}16`);
+  haloGrad.addColorStop(0, withAlpha(accent, 0.259));
+  haloGrad.addColorStop(0.52, withAlpha(accent, 0.086));
   haloGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = haloGrad;
   ctx.beginPath();
@@ -487,8 +488,8 @@ export function drawArticulatedCharacter2DStage(
 
     // Soft feathered holographic light aura (NO opaque rectangle, NO border frame)
     const auraGrad = ctx.createRadialGradient(projCx, projCy, 8, projCx, projCy, Math.max(bw, bh) * 0.65);
-    auraGrad.addColorStop(0, `${accent}30`);
-    auraGrad.addColorStop(0.55, `${accent}10`);
+    auraGrad.addColorStop(0, withAlpha(accent, 0.188));
+    auraGrad.addColorStop(0.55, withAlpha(accent, 0.063));
     auraGrad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = auraGrad;
     ctx.beginPath();
@@ -499,8 +500,8 @@ export function drawArticulatedCharacter2DStage(
     const baseLineY = by + bh * 0.84;
     const baseGrad = ctx.createLinearGradient(bx, baseLineY, bx + bw, baseLineY);
     baseGrad.addColorStop(0, 'transparent');
-    baseGrad.addColorStop(0.2, `${accent}66`);
-    baseGrad.addColorStop(0.8, `${accent}66`);
+    baseGrad.addColorStop(0.2, withAlpha(accent, 0.4));
+    baseGrad.addColorStop(0.8, withAlpha(accent, 0.4));
     baseGrad.addColorStop(1, 'transparent');
     ctx.strokeStyle = baseGrad;
     ctx.lineWidth = 1.5;
@@ -568,7 +569,7 @@ export function drawArticulatedCharacter2DStage(
         const ry = baseLineY - h;
         const barGrad = ctx.createLinearGradient(rx, ry, rx, baseLineY);
         barGrad.addColorStop(0, i === barCount - 1 ? '#fde68a' : accent);
-        barGrad.addColorStop(1, `${accent}18`);
+        barGrad.addColorStop(1, withAlpha(accent, 0.094));
         ctx.fillStyle = barGrad;
         ctx.shadowColor = i === barCount - 1 ? '#fbbf24' : accent;
         ctx.shadowBlur = 12;
@@ -635,7 +636,7 @@ export function drawArticulatedCharacter2DStage(
     const parallax = (globalSec * (config.gesture === 'walking' ? 38 : 12)) % cardW;
     for (let layer = 0; layer < 2; layer++) {
       const hillGrad = ctx.createLinearGradient(x, horizonY - cardH * 0.24, x, horizonY);
-      hillGrad.addColorStop(0, layer === 0 ? `${accent}2c` : `${rim}1c`);
+      hillGrad.addColorStop(0, layer === 0 ? withAlpha(accent, 0.173) : withAlpha(rim, 0.11));
       hillGrad.addColorStop(1, 'transparent');
       ctx.fillStyle = hillGrad;
       ctx.beginPath();
@@ -663,7 +664,7 @@ export function drawArticulatedCharacter2DStage(
     horizonY + 8,
     floorGlowR,
   );
-  floorGlow.addColorStop(0, `${accent}26`);
+  floorGlow.addColorStop(0, withAlpha(accent, 0.149));
   floorGlow.addColorStop(0.55, isDark ? 'rgba(15,23,42,0.18)' : 'rgba(255,251,235,0.14)');
   floorGlow.addColorStop(1, 'transparent');
   ctx.fillStyle = floorGlow;
@@ -678,8 +679,8 @@ export function drawArticulatedCharacter2DStage(
   if (config.gesture !== 'meditating') {
     const horizonGrad = ctx.createLinearGradient(x, horizonY, x + cardW, horizonY);
     horizonGrad.addColorStop(0, 'transparent');
-    horizonGrad.addColorStop(0.2, `${accent}48`);
-    horizonGrad.addColorStop(0.8, `${accent}48`);
+    horizonGrad.addColorStop(0.2, withAlpha(accent, 0.282));
+    horizonGrad.addColorStop(0.8, withAlpha(accent, 0.282));
     horizonGrad.addColorStop(1, 'transparent');
     ctx.strokeStyle = horizonGrad;
     ctx.lineWidth = 1.6;

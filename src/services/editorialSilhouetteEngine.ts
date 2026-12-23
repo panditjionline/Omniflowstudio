@@ -8,6 +8,8 @@
  *   - 2 refined archetypes: 'vedic_seeker' (holding glowing brass Diya) & 'modern_traveler'
  */
 
+import { withAlpha } from './blueprintCinematicFx';
+
 export type EditorialSilhouetteArchetype = 'vedic_seeker' | 'modern_traveler';
 
 export interface SilhouetteStageColors {
@@ -472,8 +474,8 @@ export function drawEditorialSilhouetteStage(params: {
   // Moving architectural step markers fading cleanly downward
   const midShift = (globalSec * (dramaticMode ? 76 : 52)) % (cardW * 0.16);
   const stepGrad = ctx.createLinearGradient(x, horizonY, x, y + cardH);
-  stepGrad.addColorStop(0, `${rimColor}30`);
-  stepGrad.addColorStop(0.75, `${rimColor}10`);
+  stepGrad.addColorStop(0, withAlpha(rimColor, 0.188));
+  stepGrad.addColorStop(0.75, withAlpha(rimColor, 0.063));
   stepGrad.addColorStop(1, 'transparent');
   ctx.strokeStyle = stepGrad;
   ctx.lineWidth = 1.5;

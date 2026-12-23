@@ -2260,7 +2260,7 @@ export function drawLightingMoodAtmosphere(params: {
       Math.max(width, height) * 0.60 * breathe,
     );
     halo.addColorStop(0, 'rgba(254, 240, 138, 0.30)');
-    halo.addColorStop(0.45, `${accent}28`);
+    halo.addColorStop(0.45, withAlpha(accent, 0.157));
     halo.addColorStop(1, 'rgba(245, 158, 11, 0)');
     ctx.fillStyle = halo;
     ctx.fillRect(0, 0, width, height);
@@ -5177,11 +5177,44 @@ function parseFxColorRgb(raw?: string): [number, number, number] | null {
       parseInt(h[2] + h[2], 16),
     ];
   }
-  const rgba = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i.exec(s);
+  const rgba = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(?:0|1|0?\.\d+|\d+(?:\.\d+)?%?))?\s*\)$/i.exec(s);
   if (rgba) {
     return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])];
   }
   return null;
+}
+
+/**
+ * Safely converts `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`, or `transparent`
+ * into a valid `rgba(r, g, b, a)` CSS color string for `CanvasGradient.addColorStop`.
+ * Falls back to `rgba(255, 255, 255, alpha)` on unparseable inputs so concatenations like
+ * `rgb(228, 162, 131)2c` can never throw a DOMException.
+ */
+export function withAlpha(color: string, alpha: number): string {
+  const safeAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+  const aStr = Number(safeAlpha.toFixed(3)).toString();
+  if (typeof color !== 'string') {
+    return `rgba(255, 255, 255, ${aStr})`;
+  }
+  const s = color.trim();
+  if (!s) {
+    return `rgba(255, 255, 255, ${aStr})`;
+  }
+  if (/^transparent$/i.test(s)) {
+    return 'rgba(0, 0, 0, 0)';
+  }
+  // Handle short #RGBA (4 hex digits) cleanly alongside #RGB/#RRGGBB/#RRGGBBAA/rgb/rgba
+  const hex4 = /^#([0-9a-f]{4})$/i.exec(s);
+  if (hex4) {
+    const h = hex4[1];
+    return `rgba(${parseInt(h[0] + h[0], 16)}, ${parseInt(h[1] + h[1], 16)}, ${parseInt(h[2] + h[2], 16)}, ${aStr})`;
+  }
+  const rgb = parseFxColorRgb(s);
+  if (!rgb) {
+    return `rgba(255, 255, 255, ${aStr})`;
+  }
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `rgba(${clamp(rgb[0])}, ${clamp(rgb[1])}, ${clamp(rgb[2])}, ${aStr})`;
 }
 
 /**

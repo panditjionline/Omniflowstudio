@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { withAlpha } from '../../services/blueprintCinematicFx';
 import {
   ActiveUploadedStyleConfigSnapshot,
   ATMOSPHERE_OPTIONS,
@@ -476,8 +477,8 @@ export function CinemaStyleBar({
               height * 0.42,
               Math.max(width, height) * 0.52,
             );
-            orb.addColorStop(0, `${draftAccentGlow}55`);
-            orb.addColorStop(0.55, `${draftAccentGlow}18`);
+            orb.addColorStop(0, withAlpha(draftAccentGlow, 0.333));
+            orb.addColorStop(0.55, withAlpha(draftAccentGlow, 0.094));
             orb.addColorStop(1, 'rgba(0,0,0,0)');
             ctx.fillStyle = orb;
             ctx.fillRect(0, 0, width, height);

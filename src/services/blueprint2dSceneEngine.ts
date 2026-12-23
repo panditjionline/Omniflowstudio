@@ -12,7 +12,11 @@
 
 import { DriverFrameOutput } from './animationDriverRegistry';
 import {
+  computeProceduralFaceCenterX,
+  isForeheadBindiOrTilakShape,
   isHeadRegionAttachment2D,
+  isLikelyForeheadCenterMark,
+  resolveCustomBindiShiftX,
   shouldOverrideCustomMouthWithExpression,
   shouldSuppressHeadAttachedPartKeyframe,
 } from './customFaceRigHelpers';
@@ -79,6 +83,7 @@ import {
   resolveLightingMood,
   retintGradientPreservingDepth,
   sanitizeUniversalBlueprintColor,
+  withAlpha,
   type CinematicCameraFrame,
   type ResolvedLightDirectionVector,
   type SpeakerAutoFocusInput,
@@ -6131,7 +6136,7 @@ function drawBlueprintBackground(
         height * 0.34,
         Math.max(width, height) * 0.65,
       );
-      studioGlow.addColorStop(0, isLightCanvas ? `${accent}10` : `${accent}1a`);
+      studioGlow.addColorStop(0, withAlpha(accent, isLightCanvas ? 0.063 : 0.102));
       studioGlow.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = studioGlow;
       ctx.fillRect(-width, 0, width * 3, height);
@@ -6221,11 +6226,8 @@ function drawBlueprintBackground(
   if (!pal.isDaylight) {
     const ambR = Math.max(width, height) * (0.46 + pulse * 0.04);
     const ambGrad = ctx.createRadialGradient(cx, height * 0.4, 8, cx, height * 0.4, ambR);
-    ambGrad.addColorStop(
-      0,
-      `${accent}${Math.round(Math.min(0.24, 0.14 * glowIntensity) * 255).toString(16).padStart(2, '0')}`,
-    );
-    ambGrad.addColorStop(0.6, `${accent}0c`);
+    ambGrad.addColorStop(0, withAlpha(accent, Math.min(0.24, 0.14 * glowIntensity)));
+    ambGrad.addColorStop(0.6, withAlpha(accent, 0.047));
     ambGrad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = ambGrad;
     ctx.fillRect(-width, 0, width * 3, horizonY);
@@ -6676,9 +6678,9 @@ function drawBlueprintBackground(
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const nebulae: Array<[number, number, number, string]> = [
-      [width * 0.25, height * 0.26, Math.min(width, height) * 0.42, `${accent}30`],
+      [width * 0.25, height * 0.26, Math.min(width, height) * 0.42, withAlpha(accent, 0.188)],
       [width * 0.76, height * 0.34, Math.min(width, height) * 0.38, '#7C3AED2e'],
-      [width * 0.48, height * 0.56, Math.min(width, height) * 0.36, `${metallic}22`],
+      [width * 0.48, height * 0.56, Math.min(width, height) * 0.36, withAlpha(metallic, 0.133)],
     ];
     nebulae.forEach(([nx, ny, nr, col], idx) => {
       const driftX = Math.sin(globalSec * 0.35 + idx * 1.7) * 18;
@@ -7182,8 +7184,8 @@ function drawBlueprintBackground(
   } else {
     // minimal_studio / abstract_glow: off-axis studio key-light softbox cone & subtle bokeh wisps (zero bright head-center halo!)
     const softboxGrad = ctx.createRadialGradient(width * 0.24, height * 0.08, 10, width * 0.34, height * 0.34, Math.max(width, height) * 0.56);
-    softboxGrad.addColorStop(0, `${metallic}1c`);
-    softboxGrad.addColorStop(0.45, `${accent}10`);
+    softboxGrad.addColorStop(0, withAlpha(metallic, 0.11));
+    softboxGrad.addColorStop(0.45, withAlpha(accent, 0.063));
     softboxGrad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = softboxGrad;
     ctx.fillRect(-width, 0, width * 3, horizonY);
@@ -7207,7 +7209,7 @@ function drawBlueprintBackground(
       const oy = height * (0.18 + (k % 2) * 0.16) + Math.cos(globalSec * 0.6 + k) * 14;
       const r = Math.min(width, height) * (bg === 'abstract_glow' ? 0.18 : 0.12);
       const orb = ctx.createRadialGradient(ox, oy, 2, ox, oy, r);
-      orb.addColorStop(0, `${k % 2 === 0 ? accent : metallic}${bg === 'abstract_glow' ? '1e' : '12'}`);
+      orb.addColorStop(0, withAlpha(k % 2 === 0 ? accent : metallic, bg === 'abstract_glow' ? 0.118 : 0.071));
       orb.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = orb;
       ctx.beginPath();
@@ -7217,7 +7219,7 @@ function drawBlueprintBackground(
     ctx.restore();
 
     const floorGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-    floorGrad.addColorStop(0, `${accent}22`);
+    floorGrad.addColorStop(0, withAlpha(accent, 0.133));
     floorGrad.addColorStop(0.35, 'rgba(10, 14, 24, 0.85)');
     floorGrad.addColorStop(1, 'rgba(5, 7, 14, 0.96)');
     ctx.fillStyle = floorGrad;
@@ -7230,7 +7232,7 @@ function drawBlueprintBackground(
   hazeGrad.addColorStop(0, 'rgba(0,0,0,0)');
   hazeGrad.addColorStop(
     0.58,
-    pal.isDaylight ? 'rgba(255, 247, 237, 0.24)' : `${accent}24`,
+    pal.isDaylight ? 'rgba(255, 247, 237, 0.24)' : withAlpha(accent, 0.141),
   );
   hazeGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = hazeGrad;
@@ -7240,8 +7242,8 @@ function drawBlueprintBackground(
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   const beamGrad = ctx.createLinearGradient(0, 0, width * 0.72, height * 0.78);
-  beamGrad.addColorStop(0, pal.isDaylight ? 'rgba(255, 251, 235, 0.16)' : `${metallic}18`);
-  beamGrad.addColorStop(0.55, pal.isDaylight ? 'rgba(254, 243, 199, 0.05)' : `${accent}0a`);
+  beamGrad.addColorStop(0, pal.isDaylight ? 'rgba(255, 251, 235, 0.16)' : withAlpha(metallic, 0.094));
+  beamGrad.addColorStop(0.55, pal.isDaylight ? 'rgba(254, 243, 199, 0.05)' : withAlpha(accent, 0.039));
   beamGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = beamGrad;
   ctx.beginPath();
@@ -7256,8 +7258,8 @@ function drawBlueprintBackground(
   // Soft horizon sheen line
   const hLine = ctx.createLinearGradient(0, horizonY, width, horizonY);
   hLine.addColorStop(0, 'transparent');
-  hLine.addColorStop(0.2, pal.isDaylight ? 'rgba(255,255,255,0.48)' : `${accent}66`);
-  hLine.addColorStop(0.8, pal.isDaylight ? 'rgba(255,255,255,0.48)' : `${accent}66`);
+  hLine.addColorStop(0.2, pal.isDaylight ? 'rgba(255,255,255,0.48)' : withAlpha(accent, 0.4));
+  hLine.addColorStop(0.8, pal.isDaylight ? 'rgba(255,255,255,0.48)' : withAlpha(accent, 0.4));
   hLine.addColorStop(1, 'transparent');
   ctx.strokeStyle = hLine;
   ctx.lineWidth = 1.8;
@@ -10319,8 +10321,8 @@ function drawBlueprintCharacter2D(
       footY - 104 * effectiveScale - localJumpLiftPx,
       102 * effectiveScale,
     );
-    charHalo.addColorStop(0, `${effectiveRim}2c`);
-    charHalo.addColorStop(0.55, `${styleMetallic}10`);
+    charHalo.addColorStop(0, withAlpha(effectiveRim, 0.173));
+    charHalo.addColorStop(0.55, withAlpha(styleMetallic, 0.063));
     charHalo.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = charHalo;
     ctx.beginPath();
@@ -10537,7 +10539,7 @@ function drawBlueprintCharacter2D(
         -drawH * 0.56,
         Math.max(drawW, drawH) * 0.62,
       );
-      spkGlow.addColorStop(0, `${effectiveRim}${Math.round(Math.min(46, 18 + talkEnergy * 28)).toString(16).padStart(2, '0')}`);
+      spkGlow.addColorStop(0, withAlpha(effectiveRim, Math.min(46, 18 + talkEnergy * 28) / 255));
       spkGlow.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = spkGlow;
       ctx.beginPath();
@@ -11096,7 +11098,7 @@ function drawBlueprintCharacter2D(
     if (isMeditating) {
       if (isDivineAuraActive) {
         const auraG = ctx.createRadialGradient(0, 66, 8, 0, 66, 60 + pulse * 10);
-        auraG.addColorStop(0, `${accent}33`);
+        auraG.addColorStop(0, withAlpha(accent, 0.2));
         auraG.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = auraG;
         ctx.beginPath();
@@ -12831,7 +12833,20 @@ function drawBlueprintCharacter2D(
         }
 
         // Traditional sandalwood (chandan) + vermilion (kumkum) tilak anchored proportionally above eyewear & clipped inside head silhouette
-        const tilakYawX = Math.max(-headContour.templeX * 0.34, Math.min(headContour.templeX * 0.34, yawSinLocal * headR * 0.32));
+        const tilakYawX = Math.max(
+          -headContour.templeX * 0.42,
+          Math.min(
+            headContour.templeX * 0.42,
+            computeProceduralFaceCenterX({
+              isStickman: false,
+              isCartoon,
+              isSideProfile,
+              hideFarEye: turnXf.hideFarEye,
+              yawSin: yawSinLocal,
+              yawCos: yawCosLocal,
+            }),
+          ),
+        );
         const tilakYawScaleX = Math.max(0.76, Math.min(1, Math.abs(yawCosLocal)));
         const tilakHeadCy = -23;
         const tilakEyeY = -25.0;
@@ -12930,7 +12945,20 @@ function drawBlueprintCharacter2D(
         }
 
         if (spec.role === 'seeker') {
-          const tilakYawX = Math.max(-headContour.templeX * 0.34, Math.min(headContour.templeX * 0.34, yawSinLocal * headR * 0.32));
+          const tilakYawX = Math.max(
+            -headContour.templeX * 0.42,
+            Math.min(
+              headContour.templeX * 0.42,
+              computeProceduralFaceCenterX({
+                isStickman: false,
+                isCartoon,
+                isSideProfile,
+                hideFarEye: turnXf.hideFarEye,
+                yawSin: yawSinLocal,
+                yawCos: yawCosLocal,
+              }),
+            ),
+          );
           ctx.save();
           traceHeadSilhouette();
           ctx.clip();
@@ -12986,7 +13014,9 @@ function drawBlueprintCharacter2D(
             headCy,
             outlineColor,
             isSideProfile,
+            hideFarEye: turnXf.hideFarEye,
             yawSin: yawSinLocal,
+            yawCos: yawCosLocal,
             isCartoon,
           });
           ctx.restore();
@@ -14318,8 +14348,10 @@ function drawAppearanceOverlays(
     headCy: number;
     outlineColor: string;
     isSideProfile?: boolean;
+    hideFarEye?: boolean;
     isBackView?: boolean;
     yawSin?: number;
+    yawCos?: number;
     hasUnifiedBackHair?: boolean;
     isChibi?: boolean;
     isAnime?: boolean;
@@ -14334,8 +14366,10 @@ function drawAppearanceOverlays(
     headCy,
     outlineColor,
     isSideProfile = false,
+    hideFarEye = false,
     isBackView = false,
     yawSin = 0,
+    yawCos,
     hasUnifiedBackHair = false,
     isChibi = false,
     isAnime = false,
@@ -14558,7 +14592,22 @@ function drawAppearanceOverlays(
         isCartoon,
       });
     } else if (appearance.accessory === 'tilak' && !isBackView) {
-      const tilakX = Math.max(-headR * 0.34, Math.min(headR * 0.34, yawSin * headR * 0.32));
+      const tilakX = Math.max(
+        -headR * 0.42,
+        Math.min(
+          headR * 0.42,
+          computeProceduralFaceCenterX({
+            isStickman: false,
+            isCartoon,
+            isAnime,
+            isChibi,
+            isSideProfile,
+            hideFarEye,
+            yawSin,
+            yawCos,
+          }),
+        ),
+      );
       ctx.fillStyle = '#EF4444';
       ctx.beginPath();
       ctx.ellipse(tilakX, headCy - Math.max(13, headR * 0.58), 1.5, 2.6, 0, 0, Math.PI * 2);
@@ -17846,7 +17895,7 @@ function drawClampedCustomShapes(
     const cyClip = clipRect[1] + clipRect[3] * 0.5;
     const haloR = Math.min(clipRect[2], clipRect[3]) * 0.42;
     const halo = ctx.createRadialGradient(cxClip, cyClip, 2, cxClip, cyClip, Math.max(8, haloR));
-    halo.addColorStop(0, `${defaultFill || '#F59E0B'}24`);
+    halo.addColorStop(0, withAlpha(defaultFill || '#F59E0B', 0.141));
     halo.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = halo;
     ctx.beginPath();
@@ -22163,6 +22212,22 @@ function drawArticulatedCustomCharacter2D(
       headFaceDecorShapes.push(ds);
       return;
     }
+    const dsMeta = ds as BlueprintCustomShape & { id?: string; name?: string };
+    const dsFillStr = typeof ds.fill === 'string' ? ds.fill.trim().toLowerCase() : '';
+    const dsHasVisibleFill = Boolean(
+      ds.fillGradient || (dsFillStr && dsFillStr !== 'none' && dsFillStr !== 'transparent'),
+    );
+    if (
+      isForeheadBindiOrTilakShape({ partRole: dsMeta.partRole, id: dsMeta.id, name: dsMeta.name }) ||
+      isLikelyForeheadCenterMark(box, detectedHead, dsHasVisibleFill, {
+        partRole: dsMeta.partRole,
+        id: dsMeta.id,
+        name: dsMeta.name,
+      })
+    ) {
+      headFaceDecorShapes.push(ds);
+      return;
+    }
     const isCrownOrTopHeadgear = Boolean(
       detectedHead &&
         box &&
@@ -25791,6 +25856,37 @@ function drawArticulatedCustomCharacter2D(
       return hs;
     });
   };
+  const headBindiShapes: BlueprintCustomShape[] = [];
+  const headBindiSeen = new Set<BlueprintCustomShape>();
+  const isCustomForeheadBindi = (s: BlueprintCustomShape): boolean => {
+    if (isCreatureCustomRig || isExplicitFacialFeatureShape(s)) return false;
+    const sm = s as BlueprintCustomShape & { id?: string; name?: string };
+    const fillStr = typeof s.fill === 'string' ? s.fill.trim().toLowerCase() : '';
+    const hasVisibleFill = Boolean(
+      s.fillGradient || (fillStr && fillStr !== 'none' && fillStr !== 'transparent'),
+    );
+    return isLikelyForeheadCenterMark(measureShapeBox(s), detectedHead, hasVisibleFill, {
+      partRole: sm.partRole,
+      id: sm.id,
+      name: sm.name,
+    });
+  };
+  const extractBindiShapes = (list: BlueprintCustomShape[]): BlueprintCustomShape[] => {
+    if (list.length === 0) return list;
+    const rest: BlueprintCustomShape[] = [];
+    for (const s of list) {
+      if (isCustomForeheadBindi(s)) {
+        if (!headBindiSeen.has(s)) {
+          headBindiSeen.add(s);
+          headBindiShapes.push(s);
+        }
+      } else {
+        rest.push(s);
+      }
+    }
+    return rest;
+  };
+
   if (detectedHead && buckets.head.length > 1 && !isBackView) {
     const headContourOrigIdx = shapeOrigOrder.get(detectedHead.contourShape) ?? Infinity;
     const headBehindFaceSub: BlueprintCustomShape[] = [];
@@ -25953,15 +26049,20 @@ function drawArticulatedCustomCharacter2D(
         }
       }
     }
-    drawShiftedHeadLayer(nudgeDecorBrims(headDecorSub, headTopFaceFeaturesSub), profileFaceShiftPxHead * 0.92);
+    drawShiftedHeadLayer(
+      nudgeDecorBrims(extractBindiShapes(headDecorSub), headTopFaceFeaturesSub),
+      profileFaceShiftPxHead * 0.92,
+    );
     if (headCrownDecorShapes.length > 0) {
-      drawBucket(nudgeDecorBrims(headCrownDecorShapes, headTopFaceFeaturesSub));
+      drawBucket(nudgeDecorBrims(extractBindiShapes(headCrownDecorShapes), headTopFaceFeaturesSub));
     }
     if (headBlushSub.length > 0) {
       drawShiftedHeadLayer(headBlushSub, profileFaceShiftPxHead * 0.85);
     }
     if (headFaceDecorShapes.length > 0) {
-      const lowerFaceDecor = headFaceDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s));
+      const lowerFaceDecor = extractBindiShapes(
+        headFaceDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s)),
+      );
       const explicitFaceDecor = headFaceDecorShapes.filter((s) => isExplicitFacialFeatureShape(s));
       if (lowerFaceDecor.length > 0) {
         drawShiftedHeadLayer(lowerFaceDecor, profileFaceShiftPxHead * 0.92);
@@ -25971,10 +26072,10 @@ function drawArticulatedCustomCharacter2D(
       }
     }
     if (headUntaggedFaceSub.length > 0) {
-      drawShiftedHeadLayer(headUntaggedFaceSub, profileFaceShiftPxHead * 0.92);
+      drawShiftedHeadLayer(extractBindiShapes(headUntaggedFaceSub), profileFaceShiftPxHead * 0.92);
     }
     if (headTopFaceFeaturesSub.length > 0) {
-      drawShiftedHeadLayer(headTopFaceFeaturesSub, profileFaceShiftPxHead * 0.92);
+      drawShiftedHeadLayer(extractBindiShapes(headTopFaceFeaturesSub), profileFaceShiftPxHead * 0.92);
     }
   } else {
     // Back view (90° < |yaw| < 270° or facing: "back") or single-shape head:
@@ -26081,12 +26182,17 @@ function drawArticulatedCustomCharacter2D(
       drawBucket(backHairShapes, undefined, false, true);
     }
     if (headCrownDecorShapes.length > 0) {
-      drawBucket(!isBackView ? nudgeDecorBrims(headCrownDecorShapes, headFaceDecorShapes) : headCrownDecorShapes);
+      const crownList = !isBackView ? extractBindiShapes(headCrownDecorShapes) : headCrownDecorShapes;
+      if (crownList.length > 0) {
+        drawBucket(!isBackView ? nudgeDecorBrims(crownList, headFaceDecorShapes) : crownList);
+      }
     }
     // Always paint facial features strictly on top of hair, helmets, and crowns in front views,
     // shifted identically to `buckets.mouth` (`profileFaceShiftPxHead * 0.92`) even for single-shape heads!
     if (!isBackView && headFaceDecorShapes.length > 0) {
-      const lowerFaceDecor = headFaceDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s));
+      const lowerFaceDecor = extractBindiShapes(
+        headFaceDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s)),
+      );
       const explicitFaceDecor = headFaceDecorShapes.filter((s) => isExplicitFacialFeatureShape(s));
       if (lowerFaceDecor.length > 0) {
         drawShiftedHeadLayer(lowerFaceDecor, profileFaceShiftPxHead * 0.92);
@@ -26276,6 +26382,10 @@ function drawArticulatedCustomCharacter2D(
     const headCenterRefX = detectedHead?.cx ?? 0;
     const effCustomExpr = String(facialExpression || expression || 'neutral').toLowerCase();
 
+    let renderedBrowMidX: number | null = null;
+    let renderedEyeMidX: number | null = null;
+    let renderedAutoFaceCenterX: number | null = null;
+
     if (buckets.eyebrows.length > 0) {
       const browRad =
         typeof spec.eyebrowAngle === 'number' && Number.isFinite(spec.eyebrowAngle)
@@ -26287,11 +26397,13 @@ function drawArticulatedCustomCharacter2D(
       );
       const maxBrowCx = browClusters.reduce((m, c) => Math.max(m, c.cx), -Infinity);
       const minBrowCx = browClusters.reduce((m, c) => Math.min(m, c.cx), Infinity);
+      const visibleBrowCentersX: number[] = [];
       const absCustomYawSinBrow = Math.abs(yawSin ?? 0);
       for (const bcl of browClusters) {
         if (hideFarEye && browClusters.length >= 2 && bcl.cx < maxBrowCx - 3) {
           continue;
         }
+        visibleBrowCentersX.push(bcl.cx);
         const isFarCustomBrow =
           !hideFarEye &&
           browClusters.length >= 2 &&
@@ -26327,6 +26439,11 @@ function drawArticulatedCustomCharacter2D(
         ctx.translate(-bcl.cx, -bcl.cy);
         drawBucket(bcl.shapes);
         ctx.restore();
+      }
+      if (visibleBrowCentersX.length > 0) {
+        const minVisBrowX = Math.min(...visibleBrowCentersX);
+        const maxVisBrowX = Math.max(...visibleBrowCentersX);
+        renderedBrowMidX = (minVisBrowX + maxVisBrowX) * 0.5 + profileFaceShiftPx;
       }
     }
 
@@ -26372,6 +26489,7 @@ function drawArticulatedCustomCharacter2D(
       );
       const maxEyeCx = eyeClusters.reduce((m, c) => Math.max(m, c.cx), -Infinity);
       const minEyeCx = eyeClusters.reduce((m, c) => Math.min(m, c.cx), Infinity);
+      const visibleEyeCentersX: number[] = [];
       const absCustomYawSin = Math.abs(yawSin ?? 0);
       const getEyeColorLum = (raw?: string): number | null => {
         if (typeof raw !== 'string') return null;
@@ -26399,6 +26517,7 @@ function drawArticulatedCustomCharacter2D(
         if (hideFarEye && eyeClusters.length >= 2 && ecl.cx < maxEyeCx - 3) {
           continue;
         }
+        visibleEyeCentersX.push(ecl.cx);
         const isFarCustomEye =
           !hideFarEye &&
           eyeClusters.length >= 2 &&
@@ -26496,10 +26615,28 @@ function drawArticulatedCustomCharacter2D(
           ctx.restore();
         }
       }
+      if (visibleEyeCentersX.length > 0) {
+        const minVisEyeX = Math.min(...visibleEyeCentersX);
+        const maxVisEyeX = Math.max(...visibleEyeCentersX);
+        renderedEyeMidX = (minVisEyeX + maxVisEyeX) * 0.5 + profileFaceShiftPx;
+      }
     }
 
     if ((needAutoFullFace || needAutoMouthOnly) && detectedHead) {
       const faceScale = Math.max(0.72, Math.min(1.22, detectedHead.r / 22));
+      if (needAutoFullFace) {
+        renderedAutoFaceCenterX =
+          detectedHead.cx +
+          faceScale *
+            computeProceduralFaceCenterX({
+              isStickman: false,
+              isCartoon: true,
+              isSideProfile,
+              hideFarEye,
+              yawSin,
+              yawCos,
+            });
+      }
       ctx.save();
       ctx.translate(detectedHead.cx, detectedHead.cy);
       ctx.scale(faceScale, faceScale);
@@ -26530,6 +26667,28 @@ function drawArticulatedCustomCharacter2D(
         skipEyesAndBrows: needAutoMouthOnly,
         isTransparentHead: detectedHead.isTransparentFill,
       });
+      ctx.restore();
+    }
+
+    // Anchor forehead bindi/tilak strictly to the rendered eyebrow/eye horizontal midpoint in all views (front, left, right, side_profile)
+    if (headBindiShapes.length > 0) {
+      const [bindiCx] = measureLocalGroupCenter(
+        headBindiShapes,
+        headCenterRefX,
+        detectedHead?.cy ?? -58,
+      );
+      const bindiShiftX = resolveCustomBindiShiftX({
+        bindiCx,
+        headCenterX: headCenterRefX,
+        profileFaceShiftPx,
+        renderedBrowMidX,
+        renderedEyeMidX: renderedEyeMidX ?? renderedAutoFaceCenterX,
+      });
+      ctx.save();
+      if (Math.abs(bindiShiftX) > 0.01) {
+        ctx.translate(bindiShiftX, 0);
+      }
+      drawBucket(headBindiShapes);
       ctx.restore();
     }
 
@@ -30283,7 +30442,9 @@ function drawExtendedStyleCharacter2D(
         headCy,
         outlineColor,
         isSideProfile,
+        hideFarEye,
         yawSin,
+        yawCos,
         isChibi,
         isAnime,
       });
@@ -30629,7 +30790,7 @@ function drawBlueprintProp2D(
       prop.type === 'kundali_wheel');
   if (isLuminousFloatingIcon) {
     const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, size * 0.62);
-    halo.addColorStop(0, `${pAccent}22`);
+    halo.addColorStop(0, withAlpha(pAccent, 0.133));
     halo.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = halo;
     ctx.beginPath();
@@ -31929,7 +32090,7 @@ function drawBlueprintProp2D(
           barGrad.addColorStop(1, '#B45309');
         } else {
           barGrad.addColorStop(0, pAccent);
-          barGrad.addColorStop(1, `${pAccent}77`);
+          barGrad.addColorStop(1, withAlpha(pAccent, 0.467));
         }
         ctx.fillStyle = barGrad;
         drawRoundedRect(ctx, bx, by, barW, animH, 3);
@@ -34197,7 +34358,7 @@ function drawBlueprintProp2D(
       const medR = r * 0.78;
       // Soft sacred aura
       const aura = ctx.createRadialGradient(0, 0, medR * 0.18, 0, 0, medR * 1.4);
-      aura.addColorStop(0, `${pAccent}44`);
+      aura.addColorStop(0, withAlpha(pAccent, 0.267));
       aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
