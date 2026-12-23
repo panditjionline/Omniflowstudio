@@ -1,5 +1,5 @@
 import { Clapperboard, Film, Image, Mic, Video } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { SelectableModelOption } from '../services/modelRouter';
 import { ElevenLabsQuotaResult } from '../services/ttsService';
 import {
@@ -16,6 +16,12 @@ import { MotionAnimationBuilder } from './media/MotionAnimationBuilder';
 import { IncomingReelImage, VideoStudioMp4 } from './media/VideoStudioMp4';
 import { VoiceAudioStudio } from './media/VoiceAudioStudio';
 import { QuickHelpButton } from './QuickHelpButton';
+
+const QuickReelStudioView = lazy(() =>
+  import('./QuickReelStudio/QuickReelStudioView').then((mod) => ({
+    default: mod.QuickReelStudioView,
+  })),
+);
 
 export type MediaSubTab = 'image' | 'animation' | 'voice' | 'video' | 'bridge';
 
@@ -86,6 +92,7 @@ export function MediaStudioView({
   onNavigateKeys,
 }: MediaStudioViewProps) {
   const [incomingReelImages, setIncomingReelImages] = useState<IncomingReelImage[]>([]);
+  const [reelMode, setReelMode] = useState<'quick' | 'ai60fps'>('quick');
   const tabButtonRefs = useRef<Partial<Record<MediaSubTab, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
@@ -105,6 +112,7 @@ export function MediaStudioView({
         prompt,
       },
     ]);
+    setReelMode('ai60fps');
     onSelectSubTab('video');
   };
 
@@ -188,24 +196,73 @@ export function MediaStudioView({
             />
           )}
           {activeSubTab === 'video' && (
-            <VideoStudioMp4
-              apiKeys={apiKeys}
-              videoApiKeys={videoApiKeys}
-              cloudflareConfig={cloudflareConfig}
-              lockedImageModel={lockedImageModel}
-              onLockImageModel={onLockImageModel}
-              onUnlockImageModel={onUnlockImageModel}
-              onSwitchKeyModel={onSwitchKeyModel}
-              onChangeCloudflareModel={onChangeCloudflareModel}
-              onRecordCloudflareUsage={onRecordCloudflareUsage}
-              onKeyHealthUpdate={onKeyHealthUpdate}
-              sharedAudioBlob={sharedAudioBlob}
-              sharedAudioLabel={sharedAudioLabel}
-              onClearSharedAudio={onClearSharedAudio}
-              incomingReelImages={incomingReelImages}
-              onConsumeIncomingReelImages={() => setIncomingReelImages([])}
-              onNavigateKeys={onNavigateKeys}
-            />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-zinc-900/75 p-1.5">
+                <div
+                  role="tablist"
+                  aria-label="Reel and Video Mode"
+                  className="grid w-full grid-cols-2 gap-1.5 sm:inline-flex sm:w-auto"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={reelMode === 'quick'}
+                    onClick={() => setReelMode('quick')}
+                    className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap touch-manipulation ${
+                      reelMode === 'quick'
+                        ? 'bg-emerald-500 text-zinc-950'
+                        : 'text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100'
+                    }`}
+                  >
+                    Quick Reel (Zero API)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={reelMode === 'ai60fps'}
+                    onClick={() => setReelMode('ai60fps')}
+                    className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap touch-manipulation ${
+                      reelMode === 'ai60fps'
+                        ? 'bg-emerald-500 text-zinc-950'
+                        : 'text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100'
+                    }`}
+                  >
+                    60fps AI Studio
+                  </button>
+                </div>
+              </div>
+
+              {reelMode === 'quick' ? (
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-zinc-800/80 bg-zinc-900/40 text-sm text-zinc-400">
+                      Loading Quick Reel Studio...
+                    </div>
+                  }
+                >
+                  <QuickReelStudioView />
+                </Suspense>
+              ) : (
+                <VideoStudioMp4
+                  apiKeys={apiKeys}
+                  videoApiKeys={videoApiKeys}
+                  cloudflareConfig={cloudflareConfig}
+                  lockedImageModel={lockedImageModel}
+                  onLockImageModel={onLockImageModel}
+                  onUnlockImageModel={onUnlockImageModel}
+                  onSwitchKeyModel={onSwitchKeyModel}
+                  onChangeCloudflareModel={onChangeCloudflareModel}
+                  onRecordCloudflareUsage={onRecordCloudflareUsage}
+                  onKeyHealthUpdate={onKeyHealthUpdate}
+                  sharedAudioBlob={sharedAudioBlob}
+                  sharedAudioLabel={sharedAudioLabel}
+                  onClearSharedAudio={onClearSharedAudio}
+                  incomingReelImages={incomingReelImages}
+                  onConsumeIncomingReelImages={() => setIncomingReelImages([])}
+                  onNavigateKeys={onNavigateKeys}
+                />
+              )}
+            </div>
           )}
           {activeSubTab === 'bridge' && (
             <CreatorRenderStudio

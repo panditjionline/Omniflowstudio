@@ -178,11 +178,14 @@ function resolveInitialNavigationRoute(): { tab: StudioTab; mediaSubTab: MediaSu
     const rawHash = (window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
     if (rawHash) {
       const [seg1, seg2] = rawHash.split('/').filter(Boolean);
-      const normalizedTab = seg1 === 'mp4-studio' ? 'media' : seg1;
+      const normalizedTab =
+        seg1 === 'mp4-studio' || seg1 === 'quick-reel' ? 'media' : seg1;
       if (VALID_STUDIO_TABS.includes(normalizedTab as StudioTab)) {
         tab = normalizedTab as StudioTab;
         if (seg1 === 'mp4-studio') {
           mediaSubTab = 'bridge';
+        } else if (seg1 === 'quick-reel') {
+          mediaSubTab = 'video';
         } else if (seg2) {
           const normalizedSub = seg2 === 'mp4-studio' ? 'bridge' : seg2;
           if (VALID_MEDIA_SUBTABS.includes(normalizedSub as MediaSubTab)) {

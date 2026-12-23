@@ -11,6 +11,10 @@
  */
 
 import { DriverFrameOutput } from './animationDriverRegistry';
+import {
+  isHeadRegionAttachment2D,
+  shouldOverrideCustomMouthWithExpression,
+} from './customFaceRigHelpers';
 import { mergeVaultIntoAssetLibrary } from './customAssetVaultService';
 import {
   applyCinematicCameraTransform,
@@ -20525,6 +20529,8 @@ function drawArticulatedCustomCharacter2D(
     }
     if (detectedHead && headMeasured.length > 0) {
       let bestFaceScore = -Infinity;
+      let detectedFaceBox: { cx: number; cy: number; rx: number; ry: number } | undefined;
+      let detectedFaceArea = 0;
       for (const entry of headMeasured) {
         if (entry.transparent || !entry.hex) continue;
         const cr = entry.shape.colorRole;
@@ -20545,10 +20551,31 @@ function drawArticulatedCustomCharacter2D(
           bestFaceScore = score;
           detectedFaceSkinHex = entry.hex;
           detectedFaceShape = entry.shape;
+          detectedFaceBox = entry.box;
+          detectedFaceArea = entry.area;
         }
       }
       if (detectedFaceSkinHex) {
         detectedHead.fill = detectedFaceSkinHex;
+      }
+      // If a large turban/crown tagged `partRole: "head"` won `bestArea`, anchor `detectedHead`
+      // bounds to the true centered face oval so beard/mustache attachments and face-clip stay aligned!
+      if (
+        detectedFaceShape &&
+        detectedFaceBox &&
+        detectedFaceShape !== detectedHead.contourShape &&
+        detectedFaceBox.rx >= 10 &&
+        detectedFaceBox.ry >= 10 &&
+        (detectedFaceShape.colorRole === 'skin' || detectedFaceArea >= bestArea * 0.28)
+      ) {
+        const clampedFaceRx = Math.max(12, Math.min(36, detectedFaceBox.rx));
+        const clampedFaceRy = Math.max(12, Math.min(38, detectedFaceBox.ry));
+        detectedHead.cx = detectedFaceBox.cx;
+        detectedHead.cy = detectedFaceBox.cy;
+        detectedHead.rx = clampedFaceRx;
+        detectedHead.ry = clampedFaceRy;
+        detectedHead.r = Math.max(13, Math.min(32, Math.min(clampedFaceRx, clampedFaceRy)));
+        detectedHead.contourShape = detectedFaceShape;
       }
     }
   } else {
@@ -21822,6 +21849,7 @@ function drawArticulatedCustomCharacter2D(
   }
 
   const partKfMap = evaluatePartKeyframeMap(spec.partKeyframes, sceneProgress ?? 0);
+  let suppressHeadRolePartKf = false;
 
   // Generous unclipped rig bounds so capes, raised arms & striding legs NEVER get sliced at edges!
   const drawBucket = (
@@ -21873,8 +21901,10 @@ function drawArticulatedCustomCharacter2D(
       const granularRole = normalizeGranularPartRoleKey(list[idx].partRole);
       const canonicalRole = canonicalizeCustomPartRole(list[idx].partRole);
       const kf =
-        (granularRole ? partKfMap.get(granularRole) : undefined) ??
-        (canonicalRole ? partKfMap.get(canonicalRole) : undefined);
+        suppressHeadRolePartKf && canonicalRole === 'head'
+          ? undefined
+          : (granularRole ? partKfMap.get(granularRole) : undefined) ??
+            (canonicalRole ? partKfMap.get(canonicalRole) : undefined);
       let end = idx + 1;
       while (end < list.length && normalizeGranularPartRoleKey(list[end].partRole) === granularRole) {
         end++;
@@ -22053,22 +22083,18 @@ function drawArticulatedCustomCharacter2D(
     box: { cx: number; cy: number; rx: number; ry: number } | null,
     fallbackY: number,
     strictUntagged = false,
+    shapeHint?: BlueprintCustomShape,
   ): boolean => {
-    if (!detectedHead) return false;
-    if (!box) return fallbackY < detectedHead.cy + detectedHead.ry * 1.15;
-    const withinHeadX = Math.abs(box.cx - detectedHead.cx) <= detectedHead.rx * (strictUntagged ? 1.42 : 1.75);
-    const overlapsHeadY =
-      box.cy - box.ry <= detectedHead.cy + detectedHead.ry * 1.15 &&
-      box.cy <= detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.12 : 1.32);
-    const extendsDeepIntoChest =
-      box.cy + box.ry > detectedHead.cy + detectedHead.ry * (strictUntagged ? 1.42 : 1.72) &&
-      box.rx > detectedHead.rx * (strictUntagged ? 0.78 : 0.96);
-    const isTopHeadgearSpan =
-      box.cy < detectedHead.cy - detectedHead.ry * 0.22 &&
-      box.cy - box.ry <= detectedHead.cy - detectedHead.ry * 0.5 &&
-      box.rx <= detectedHead.rx * 1.95;
-    if (strictUntagged && box.rx > detectedHead.rx * 1.38 && !isTopHeadgearSpan) return false;
-    return withinHeadX && overlapsHeadY && !extendsDeepIntoChest;
+    const shMeta = shapeHint
+      ? (shapeHint as BlueprintCustomShape & { id?: string; name?: string })
+      : undefined;
+    return isHeadRegionAttachment2D(
+      box,
+      fallbackY,
+      detectedHead,
+      strictUntagged,
+      shMeta ? { partRole: shMeta.partRole, id: shMeta.id, name: shMeta.name } : undefined,
+    );
   };
 
   const pushHeadDecor = (ds: BlueprintCustomShape, box: { cx: number; cy: number; rx: number; ry: number } | null) => {
@@ -22096,7 +22122,7 @@ function drawArticulatedCustomCharacter2D(
   for (const ds of buckets.decor) {
     const box = measureShapeBox(ds);
     const cy = box ? box.cy : (ds.y ?? 0);
-    if (isHeadRegionAttachment(box, cy, false)) {
+    if (isHeadRegionAttachment(box, cy, false, ds)) {
       pushHeadDecor(ds, box);
     } else {
       bodyDecorShapes.push(ds);
@@ -22115,7 +22141,7 @@ function drawArticulatedCustomCharacter2D(
     const shapeH = box ? box.ry * 2 : Math.abs(ts.h ?? 0);
     const shapeTopY = box ? box.cy - box.ry : shapeCy - shapeH * 0.5;
     const shapeBottomY = box ? box.cy + box.ry : shapeCy + shapeH * 0.5;
-    if (!ts.partRole && detectedHead && isHeadRegionAttachment(box, shapeCy, true)) {
+    if (!ts.partRole && detectedHead && isHeadRegionAttachment(box, shapeCy, true, ts)) {
       pushHeadDecor(ts, box);
     } else if (
       effectiveRigType === 'humanoid' &&
@@ -22400,12 +22426,19 @@ function drawArticulatedCustomCharacter2D(
     ctx.restore();
   };
 
-  // Compute shared head pivot, nod offset, and rotation ONCE so backHair, neck, head, frontHair, and crowns stay seamlessly locked!
+  // Compute shared head pivot, nod offset, rotation, and optional `partKeyframes.head` ONCE so backHair, neck, head, frontHair, decor & face stay seamlessly locked!
   const defaultHeadPivotX = detectedHead?.cx ?? 0;
   const defaultHeadPivotY = detectedHead ? detectedHead.cy + detectedHead.ry * 0.86 : shoulderY - 4;
   const [headPx, headPy] = getPivot(buckets.head, defaultHeadPivotX, defaultHeadPivotY, 'head');
   const expressiveNodY = speechNodY * (isSpeaking ? 0.95 : 0.45);
   const headRotRad = headTilt + combatPose.headDroopRad + (isSpeaking ? Math.sin(globalSec * 4.8) * 0.032 : 0);
+  const headKf = partKfMap?.get('head');
+  const headKfDx = headKf && Number.isFinite(headKf.dx) ? headKf.dx : 0;
+  const headKfDy = headKf && Number.isFinite(headKf.dy) ? headKf.dy : 0;
+  const headKfRot = headKf && Number.isFinite(headKf.rotationRad) ? headKf.rotationRad : 0;
+  const headKfSx = headKf && Number.isFinite(headKf.sx) ? headKf.sx : 1;
+  const headKfSy = headKf && Number.isFinite(headKf.sy) ? headKf.sy : 1;
+  const headKfOpacity = headKf && Number.isFinite(headKf.opacity) ? headKf.opacity : 1;
 
   // Explicit `partRole: "aura"` renders strictly behind the entire character silhouette across all views (never inside torso!)
   if (buckets.aura.length > 0) {
@@ -22443,7 +22476,7 @@ function drawArticulatedCustomCharacter2D(
               const dx = hb.cx - detectedHead.cx;
               const dy = hb.cy - detectedHead.cy;
               const dist = Math.hypot(dx, dy);
-              if (dist < 1) return { shape: hs, shiftX: 0, shiftY: 0 };
+              if (dist < 0.001) return { shape: hs, shiftX: 0, shiftY: 0 };
               const nx = dx / dist;
               const ny = dy / dist;
               const headReach = Math.hypot(detectedHead.rx * nx, detectedHead.ry * ny);
@@ -22469,9 +22502,13 @@ function drawArticulatedCustomCharacter2D(
       ctx.rotate(torsoSwayRad + jumpState.torsoLeanRad + effectiveCombatTorsoLeanRad);
       ctx.scale(breathScaleX, breathScaleY);
       ctx.translate(0, -hipY - breathLiftY * 0.5);
-      // Lock backHair to the exact head pivot + nod + tilt so hair never separates from head/crown
-      ctx.translate(headPx, headPy + expressiveNodY);
-      ctx.rotate(headRotRad + hairSway);
+      // Lock backHair to the exact head pivot + nod + tilt + headKf so hair never separates from head/crown
+      ctx.globalAlpha *= headKfOpacity;
+      ctx.translate(headPx + headKfDx, headPy + expressiveNodY + headKfDy);
+      ctx.rotate(headRotRad + headKfRot + hairSway);
+      if (Math.abs(headKfSx - 1) > 0.001 || Math.abs(headKfSy - 1) > 0.001) {
+        ctx.scale(headKfSx, headKfSy);
+      }
       ctx.translate(-headPx, -headPy);
       if (anchoredBackHairEntries.some((e) => Math.abs(e.shiftX) > 0.05 || Math.abs(e.shiftY) > 0.05)) {
         for (const entry of anchoredBackHairEntries) {
@@ -25433,9 +25470,10 @@ function drawArticulatedCustomCharacter2D(
     safeHeadPy +
     (Number.isFinite(expressiveNodY) ? expressiveNodY : 0) +
     (Number.isFinite(quadHeadCounterNodY) ? quadHeadCounterNodY : 0) +
-    clampedPitchSin * 4.0;
-  const safeHeadRot = Number.isFinite(headRotRad + quadNeckCounterRot * 0.85)
-    ? headRotRad + quadNeckCounterRot * 0.85
+    clampedPitchSin * 4.0 +
+    headKfDy;
+  const safeHeadRot = Number.isFinite(headRotRad + quadNeckCounterRot * 0.85 + headKfRot)
+    ? headRotRad + quadNeckCounterRot * 0.85 + headKfRot
     : 0;
   const customHeadWidthCompX = !isNonBipedCustomActor
     ? (() => {
@@ -25447,14 +25485,20 @@ function drawArticulatedCustomCharacter2D(
         return 1;
       })()
     : 1;
+  suppressHeadRolePartKf = true;
   ctx.save();
-  ctx.translate(safeHeadPx, safeHeadTranslateY);
+  if (Math.abs(headKfOpacity - 1) > 0.001) {
+    ctx.globalAlpha *= headKfOpacity;
+  }
+  ctx.translate(safeHeadPx + headKfDx, safeHeadTranslateY);
   if (Math.abs(safeHeadRot) > 0.0001) {
     ctx.rotate(safeHeadRot);
   }
   const headPitchY = Math.abs(clampedPitchSin) > 0.01 ? 1 - Math.abs(clampedPitchSin) * 0.08 : 1;
-  if (Math.abs(customHeadWidthCompX - 1) > 0.002 || Math.abs(headPitchY - 1) > 0.002) {
-    ctx.scale(customHeadWidthCompX, headPitchY);
+  const totalHeadScaleX = customHeadWidthCompX * headKfSx;
+  const totalHeadScaleY = headPitchY * headKfSy;
+  if (Math.abs(totalHeadScaleX - 1) > 0.002 || Math.abs(totalHeadScaleY - 1) > 0.002) {
+    ctx.scale(totalHeadScaleX, totalHeadScaleY);
   }
   ctx.translate(-safeHeadPx, -safeHeadPy);
 
@@ -25599,6 +25643,96 @@ function drawArticulatedCustomCharacter2D(
       return next;
     });
   };
+  const profileFaceShiftPxHead =
+    !isCreatureCustomRig && Math.abs(customFaceShiftX) > 0.005
+      ? customFaceShiftX * Math.max(14, detectedHead?.rx ?? 20)
+      : 0;
+  const isEarLikeHeadShape = (s: BlueprintCustomShape): boolean => {
+    const roleStr = String(s.partRole ?? '').toLowerCase();
+    if (roleStr === 'ear' || roleStr === 'ears' || /\bear\b/i.test(String(s.id ?? ''))) return true;
+    const box = measureShapeBox(s);
+    const hRx = detectedHead?.rx ?? 20;
+    const hCx = detectedHead?.cx ?? 0;
+    return Boolean(box && Math.abs(box.cx - hCx) >= hRx * 0.85 && box.rx <= hRx * 0.45);
+  };
+  const drawShiftedHeadLayer = (shapes: BlueprintCustomShape[], shiftX: number, clipToHead = false) => {
+    if (shapes.length === 0) return;
+    if (Math.abs(shiftX) <= 0.05) {
+      drawBucket(shapes, undefined, false, clipToHead);
+      return;
+    }
+    const staticEars: BlueprintCustomShape[] = [];
+    const shiftedFront: BlueprintCustomShape[] = [];
+    for (const s of shapes) {
+      if (isEarLikeHeadShape(s)) staticEars.push(s);
+      else shiftedFront.push(s);
+    }
+    if (staticEars.length > 0) drawBucket(staticEars, undefined, false, clipToHead);
+    if (shiftedFront.length > 0) {
+      ctx.save();
+      ctx.translate(shiftX, 0);
+      drawBucket(shiftedFront, undefined, false, clipToHead);
+      ctx.restore();
+    }
+  };
+  const nudgeDecorBrims = (
+    shapes: BlueprintCustomShape[],
+    extraFaceShapes: BlueprintCustomShape[] = [],
+  ): BlueprintCustomShape[] => {
+    if (!detectedHead || isCreatureCustomRig || shapes.length === 0) return shapes;
+    let minEyeBrowTopY = Infinity;
+    for (const hs of [...buckets.head, ...extraFaceShapes]) {
+      if (!isExplicitFacialFeatureShape(hs)) continue;
+      const roleStr = String(hs.partRole || '').toLowerCase();
+      const idStr = String((hs as BlueprintCustomShape & { id?: string; name?: string }).id || (hs as BlueprintCustomShape & { name?: string }).name || '').toLowerCase();
+      if (/(?:mouth|lip|chin|beard|mustache|moustache|nose)/.test(roleStr) || /(?:mouth|lip|chin|beard|mustache|moustache|nose)/.test(idStr)) {
+        continue;
+      }
+      const fb = measureShapeBox(hs);
+      if (fb && fb.cy - fb.ry < minEyeBrowTopY) {
+        minEyeBrowTopY = fb.cy - fb.ry;
+      }
+    }
+    const browSafeBotY = Number.isFinite(minEyeBrowTopY)
+      ? Math.min(detectedHead.cy - detectedHead.ry * 0.14, minEyeBrowTopY - 1.5)
+      : detectedHead.cy - detectedHead.ry * 0.14;
+    return shapes.map((hs) => {
+      if (isExplicitFacialFeatureShape(hs) || isEarLikeHeadShape(hs) || isLikelyBlushOrCheekShape(hs, detectedHead)) {
+        return hs;
+      }
+      const hk = String(hs.kind ?? hs.type ?? '').toLowerCase();
+      if (hk !== 'rect' && hk !== 'rounded_rect' && hk !== 'polygon' && hk !== 'path' && hk !== 'bezier') {
+        return hs;
+      }
+      const hb = measureShapeBox(hs);
+      if (!hb) return hs;
+      const brimW = hb.rx * 2;
+      const brimH = hb.ry * 2;
+      const brimBotY = hb.cy + hb.ry;
+      if (
+        brimW >= detectedHead.rx * 0.72 &&
+        brimH <= detectedHead.ry * 1.15 &&
+        hb.cy <= detectedHead.cy + detectedHead.ry * 0.12 &&
+        brimBotY > browSafeBotY
+      ) {
+        const dyBrim = browSafeBotY - brimBotY;
+        const nextBrim: BlueprintCustomShape = { ...hs };
+        if (hk === 'polygon' && Array.isArray(hs.points) && hs.points.length > 0) {
+          nextBrim.points = hs.points.map((pt) =>
+            Array.isArray(pt) && pt.length >= 2 ? [pt[0], pt[1] + dyBrim] : pt,
+          ) as BlueprintCustomShape['points'];
+        } else if (typeof nextBrim.y === 'number' && Number.isFinite(nextBrim.y)) {
+          nextBrim.y = nextBrim.y + dyBrim;
+        } else if (typeof nextBrim.cy === 'number' && Number.isFinite(nextBrim.cy)) {
+          nextBrim.cy = nextBrim.cy + dyBrim;
+        } else {
+          nextBrim.y = hb.cy + dyBrim;
+        }
+        return nextBrim;
+      }
+      return hs;
+    });
+  };
   if (detectedHead && buckets.head.length > 1 && !isBackView) {
     const headContourOrigIdx = shapeOrigOrder.get(detectedHead.contourShape) ?? Infinity;
     const headBehindFaceSub: BlueprintCustomShape[] = [];
@@ -25741,38 +25875,6 @@ function drawArticulatedCustomCharacter2D(
         }
       }
     }
-    const profileFaceShiftPxHead =
-      !isCreatureCustomRig && Math.abs(customFaceShiftX) > 0.005
-        ? customFaceShiftX * Math.max(14, detectedHead?.rx ?? 20)
-        : 0;
-    const isEarLikeHeadShape = (s: BlueprintCustomShape): boolean => {
-      const roleStr = String(s.partRole ?? '').toLowerCase();
-      if (roleStr === 'ear' || roleStr === 'ears' || /\bear\b/i.test(String(s.id ?? ''))) return true;
-      const box = measureShapeBox(s);
-      const hRx = detectedHead?.rx ?? 20;
-      const hCx = detectedHead?.cx ?? 0;
-      return Boolean(box && Math.abs(box.cx - hCx) >= hRx * 0.85 && box.rx <= hRx * 0.45);
-    };
-    const drawShiftedHeadLayer = (shapes: BlueprintCustomShape[], shiftX: number, clipToHead = false) => {
-      if (shapes.length === 0) return;
-      if (Math.abs(shiftX) <= 0.05) {
-        drawBucket(shapes, undefined, false, clipToHead);
-        return;
-      }
-      const staticEars: BlueprintCustomShape[] = [];
-      const shiftedFront: BlueprintCustomShape[] = [];
-      for (const s of shapes) {
-        if (isEarLikeHeadShape(s)) staticEars.push(s);
-        else shiftedFront.push(s);
-      }
-      if (staticEars.length > 0) drawBucket(staticEars, undefined, false, clipToHead);
-      if (shiftedFront.length > 0) {
-        ctx.save();
-        ctx.translate(shiftX, 0);
-        drawBucket(shiftedFront, undefined, false, clipToHead);
-        ctx.restore();
-      }
-    };
     // Strict Face Z-Order: head -> hair / helmets / crowns / headgear -> blush -> face decor -> untagged face dots -> explicit eyes/eyebrows/mouth ALWAYS LAST on top!
     if (frontHairShapes.length > 0) {
       const pureFrontHair = frontHairShapes.filter((s) => !isExplicitFacialFeatureShape(s));
@@ -25793,64 +25895,9 @@ function drawArticulatedCustomCharacter2D(
         }
       }
     }
-    const nudgeDecorBrims = (shapes: BlueprintCustomShape[]): BlueprintCustomShape[] => {
-      if (!detectedHead || isCreatureCustomRig || shapes.length === 0) return shapes;
-      let minEyeBrowTopY = Infinity;
-      for (const hs of [...buckets.head, ...headTopFaceFeaturesSub]) {
-        if (!isExplicitFacialFeatureShape(hs)) continue;
-        const roleStr = String(hs.partRole || '').toLowerCase();
-        const idStr = String((hs as BlueprintCustomShape & { id?: string; name?: string }).id || (hs as BlueprintCustomShape & { name?: string }).name || '').toLowerCase();
-        if (/(?:mouth|lip|chin|beard|mustache|moustache|nose)/.test(roleStr) || /(?:mouth|lip|chin|beard|mustache|moustache|nose)/.test(idStr)) {
-          continue;
-        }
-        const fb = measureShapeBox(hs);
-        if (fb && fb.cy - fb.ry < minEyeBrowTopY) {
-          minEyeBrowTopY = fb.cy - fb.ry;
-        }
-      }
-      const browSafeBotY = Number.isFinite(minEyeBrowTopY)
-        ? Math.min(detectedHead.cy - detectedHead.ry * 0.14, minEyeBrowTopY - 1.5)
-        : detectedHead.cy - detectedHead.ry * 0.14;
-      return shapes.map((hs) => {
-        if (isExplicitFacialFeatureShape(hs) || isEarLikeHeadShape(hs) || isLikelyBlushOrCheekShape(hs, detectedHead)) {
-          return hs;
-        }
-        const hk = String(hs.kind ?? hs.type ?? '').toLowerCase();
-        if (hk !== 'rect' && hk !== 'rounded_rect' && hk !== 'polygon' && hk !== 'path' && hk !== 'bezier') {
-          return hs;
-        }
-        const hb = measureShapeBox(hs);
-        if (!hb) return hs;
-        const brimW = hb.rx * 2;
-        const brimH = hb.ry * 2;
-        const brimBotY = hb.cy + hb.ry;
-        if (
-          brimW >= detectedHead.rx * 0.72 &&
-          brimH <= detectedHead.ry * 1.15 &&
-          hb.cy <= detectedHead.cy + detectedHead.ry * 0.12 &&
-          brimBotY > browSafeBotY
-        ) {
-          const dyBrim = browSafeBotY - brimBotY;
-          const nextBrim: BlueprintCustomShape = { ...hs };
-          if (hk === 'polygon' && Array.isArray(hs.points) && hs.points.length > 0) {
-            nextBrim.points = hs.points.map((pt) =>
-              Array.isArray(pt) && pt.length >= 2 ? [pt[0], pt[1] + dyBrim] : pt,
-            ) as BlueprintCustomShape['points'];
-          } else if (typeof nextBrim.y === 'number' && Number.isFinite(nextBrim.y)) {
-            nextBrim.y = nextBrim.y + dyBrim;
-          } else if (typeof nextBrim.cy === 'number' && Number.isFinite(nextBrim.cy)) {
-            nextBrim.cy = nextBrim.cy + dyBrim;
-          } else {
-            nextBrim.y = hb.cy + dyBrim;
-          }
-          return nextBrim;
-        }
-        return hs;
-      });
-    };
-    drawShiftedHeadLayer(nudgeDecorBrims(headDecorSub), profileFaceShiftPxHead * 0.92);
+    drawShiftedHeadLayer(nudgeDecorBrims(headDecorSub, headTopFaceFeaturesSub), profileFaceShiftPxHead * 0.92);
     if (headCrownDecorShapes.length > 0) {
-      drawBucket(nudgeDecorBrims(headCrownDecorShapes));
+      drawBucket(nudgeDecorBrims(headCrownDecorShapes, headTopFaceFeaturesSub));
     }
     if (headBlushSub.length > 0) {
       drawShiftedHeadLayer(headBlushSub, profileFaceShiftPxHead * 0.85);
@@ -25976,11 +26023,19 @@ function drawArticulatedCustomCharacter2D(
       drawBucket(backHairShapes, undefined, false, true);
     }
     if (headCrownDecorShapes.length > 0) {
-      drawBucket(headCrownDecorShapes);
+      drawBucket(!isBackView ? nudgeDecorBrims(headCrownDecorShapes, headFaceDecorShapes) : headCrownDecorShapes);
     }
-    // Always paint facial features strictly on top of hair, helmets, and crowns in front views
+    // Always paint facial features strictly on top of hair, helmets, and crowns in front views,
+    // shifted identically to `buckets.mouth` (`profileFaceShiftPxHead * 0.92`) even for single-shape heads!
     if (!isBackView && headFaceDecorShapes.length > 0) {
-      drawBucket(headFaceDecorShapes);
+      const lowerFaceDecor = headFaceDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s));
+      const explicitFaceDecor = headFaceDecorShapes.filter((s) => isExplicitFacialFeatureShape(s));
+      if (lowerFaceDecor.length > 0) {
+        drawShiftedHeadLayer(lowerFaceDecor, profileFaceShiftPxHead * 0.92);
+      }
+      if (explicitFaceDecor.length > 0) {
+        drawShiftedHeadLayer(explicitFaceDecor, profileFaceShiftPxHead * 0.92);
+      }
     }
   }
   if (buckets.horns.length > 0) {
@@ -26427,13 +26482,19 @@ function drawArticulatedCustomCharacter2D(
         headCenterRefX,
         (detectedHead?.cy ?? -58) + 9,
       );
-      const overrideCustomMouth =
-        spec.style !== 'custom' &&
-        !isCreatureCustomRig &&
-        !hasModularImageHead &&
-        ['happy', 'laughing', 'shocked', 'surprised', 'angry', 'sad', 'focused', 'serious', 'confident'].includes(
-          effCustomExpr,
-        );
+      const hasAuthoredFacialHairNearMouth = headFaceDecorShapes.some((ds) => {
+        if (isExplicitFacialFeatureShape(ds)) return false;
+        const db = measureShapeBox(ds);
+        if (!db) return false;
+        return Math.abs(db.cx - mpx) <= 18 && db.cy + db.ry >= mpy - 10 && db.cy - db.ry <= mpy + 16;
+      });
+      const overrideCustomMouth = shouldOverrideCustomMouthWithExpression({
+        style: spec.style,
+        isCreatureCustomRig,
+        hasModularImageHead,
+        expression: effCustomExpr,
+        hasAuthoredFacialHairNearMouth,
+      });
       if (overrideCustomMouth) {
         const mx = mpx + profileFaceShiftPx * 0.92;
         const my = mpy;
@@ -26542,6 +26603,7 @@ function drawArticulatedCustomCharacter2D(
   }
 
   ctx.restore(); // end articulated head
+  suppressHeadRolePartKf = false;
   ctx.restore(); // end upper body sway
   ctx.restore(); // end custom ground alignment
 }
