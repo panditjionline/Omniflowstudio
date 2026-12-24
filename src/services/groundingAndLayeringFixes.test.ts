@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   drawBlueprint2dScene,
+  clampCharacterBottomSafeFootY,
 } from './blueprint2dSceneEngine';
+import {
+  DEFAULT_PRO_BLUEPRINT_CONFIG,
+  compileScriptToV5BlueprintJson,
+} from './localScriptBlueprintCompiler';
 import {
   evaluateBlueprintEasing,
   computeCinematicCameraFrame,
@@ -887,4 +892,66 @@ test('Regression: synthesized parametric character hair path sits snugly on head
     `Hair bottom (${hair.maxY.toFixed(1)}) must overlap upper crown of head (top=${head.minY.toFixed(1)})`,
   );
 });
+
+test('Grounding fix: zoom-safe foot clamping uses real captionTopY and never floats feet above horizonY', () => {
+  const height = 1920;
+  const horizonFloorY = height * 0.738;
+  // Without zoom, real captionTopY (0.815) allows deeper grounded stance (~0.799) instead of legacy 0.757
+  const groundedNormal = clampCharacterBottomSafeFootY({
+    rawFootY: height * 0.84,
+    height,
+    hideHud: false,
+    hideCaption: false,
+    requestedScale: 1.05,
+    safeStageTopY: height * 0.22,
+    safeStageBottomY: height * 0.808,
+    camStageScale: 1.0,
+    camPivotY: height * 0.5,
+    captionTopY: height * 0.815,
+    minGroundHorizonY: horizonFloorY,
+  });
+  assert.ok(groundedNormal > height * 0.785, `Expected feet grounded deeper on floor (>78.5%), got ${(groundedNormal / height * 100).toFixed(2)}%`);
+  assert.ok(groundedNormal < height * 0.815 - 10, 'Shoes must stay cleanly above real captionTopY');
+
+  // Even at strong camera zoom (1.32x), zoom inverse-projection must NEVER lift feet above minGroundHorizonY
+  const groundedZoomed = clampCharacterBottomSafeFootY({
+    rawFootY: height * 0.84,
+    height,
+    hideHud: false,
+    hideCaption: false,
+    requestedScale: 1.05,
+    safeStageTopY: height * 0.22,
+    safeStageBottomY: height * 0.808,
+    camStageScale: 1.32,
+    camPivotY: height * 0.5,
+    captionTopY: height * 0.815,
+    minGroundHorizonY: horizonFloorY,
+  });
+  assert.ok(
+    groundedZoomed >= horizonFloorY - 0.5,
+    `Zoomed footY (${(groundedZoomed / height * 100).toFixed(2)}%) must stay on floor (>= 73.8%), never floating above horizon`,
+  );
+});
+
+test('Local compiler cinematic defaults: volumetric_25d, lighting, cameraKeyframes, and ambient particles enabled by default', () => {
+  assert.equal(DEFAULT_PRO_BLUEPRINT_CONFIG.renderMode, 'volumetric_25d');
+  const compiled = compileScriptToV5BlueprintJson({
+    script: 'एक रात अचानक बिजली चमकी। अर्जुन ने आसमान की ओर देखा और चौंक गया।',
+    config: DEFAULT_PRO_BLUEPRINT_CONFIG,
+  });
+  assert.equal(compiled.storyboard.renderMode, 'volumetric_25d');
+  const shot0 = compiled.storyboard.scenes[0]?.customAnim?.blueprintShot;
+  assert.ok(shot0, 'Expected compiled shot 0');
+  assert.ok((shot0.lighting?.volumetricLayers ?? 0) >= 2, 'Expected volumetricLayers >= 2 by default');
+  assert.ok((shot0.lighting?.glowIntensity ?? 0) >= 1.0, 'Expected glowIntensity >= 1.0 by default');
+  assert.ok((shot0.cameraKeyframes?.length ?? 0) >= 2, 'Expected default cameraKeyframes on compiled shot');
+  assert.ok((shot0.particleEmitters?.length ?? 0) >= 1, 'Expected ambient particleEmitters on compiled shot');
+
+  const compiled2d = compileScriptToV5BlueprintJson({
+    script: 'एक साधारण कहानी।',
+    config: { ...DEFAULT_PRO_BLUEPRINT_CONFIG, renderMode: '2d' },
+  });
+  assert.equal(compiled2d.storyboard.renderMode, '2d', 'Explicit 2d override must be preserved');
+});
+
 

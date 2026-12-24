@@ -84,7 +84,7 @@ export const DEFAULT_PRO_BLUEPRINT_CONFIG: ProBlueprintCompilerConfig = {
   bgmEnabled: true,
   bgmMode: 'auto_match',
   autoTriggerJsonBlueprint: true,
-  renderMode: '2d',
+  renderMode: 'volumetric_25d',
 };
 
 export interface ProDepthPresetMeta {
@@ -178,7 +178,7 @@ export function loadSavedProBlueprintConfig(): ProBlueprintCompilerConfig {
       bgmEnabled: parsed.bgmEnabled !== false,
       bgmMode: parsed.bgmMode || 'auto_match',
       autoTriggerJsonBlueprint: parsed.autoTriggerJsonBlueprint !== false,
-      renderMode: parsed.renderMode === 'volumetric_25d' ? 'volumetric_25d' : '2d',
+      renderMode: parsed.renderMode === '2d' ? '2d' : 'volumetric_25d',
     };
   } catch {
     return { ...DEFAULT_PRO_BLUEPRINT_CONFIG };
@@ -407,15 +407,49 @@ function buildDepthOverridesForShot(
     const moves = ['zoom_in', 'slow_dolly', 'beat_pulse', 'pan_right', 'zoom_out'];
     const angles: BlueprintCameraAngle[] = ['wide', 'medium', 'close_up', 'medium'];
     const transitions: BlueprintTransitionType[] = ['smooth_fade', 'slide_left', 'smooth_fade'];
+    const defaultKeyframes =
+      existing?.cameraKeyframes && existing.cameraKeyframes.length > 0
+        ? existing.cameraKeyframes
+        : index % 2 === 0
+          ? [
+              { t: 0, x: 50, y: 52, zoom: 1.0 },
+              { t: 1, x: 50, y: 49, zoom: 1.12, easing: 'ease_in_out' as const },
+            ]
+          : [
+              { t: 0, x: 48, y: 50, zoom: 1.1 },
+              { t: 1, x: 52, y: 50, zoom: 1.02, easing: 'ease_in_out' as const },
+            ];
     return {
       depthPreset: 'deep_diorama',
       easing: 'spring_soft',
       cameraMove: isFirst ? 'zoom_in' : moves[index % moves.length],
       cameraAngle: isFirst ? 'wide' : isLast ? 'medium' : angles[index % angles.length],
       cameraZoom: isFirst ? 1.12 : 1.06 + (index % 3) * 0.04,
+      cameraKeyframes: defaultKeyframes,
       lightingMood: (existing?.lightingMood && existing.lightingMood !== 'auto'
         ? existing.lightingMood
         : 'golden_hour') as BlueprintLightingMood,
+      lighting: {
+        volumetricLayers: existing?.lighting?.volumetricLayers ?? 2,
+        glowIntensity: existing?.lighting?.glowIntensity ?? 1.08,
+      },
+      rimLightIntensity: existing?.rimLightIntensity ?? 0.78,
+      ...(existing?.particleEmitters && existing.particleEmitters.length > 0
+        ? { particleEmitters: existing.particleEmitters }
+        : {
+            particleEmitters: [
+              {
+                id: `auto_ambient_${index}`,
+                x: 0.5,
+                y: 0.36,
+                width: 0.9,
+                height: 0.55,
+                shape: 'spark' as const,
+                count: 14,
+                layer: 'behind_characters' as const,
+              },
+            ],
+          }),
       transition: isFirst ? 'smooth_fade' : transitions[index % transitions.length],
       ...preserved25dFields,
     };
@@ -429,6 +463,10 @@ function buildDepthOverridesForShot(
       cameraMove: moves[index % moves.length],
       cameraAngle: 'medium',
       cameraZoom: 1.03,
+      lighting: {
+        volumetricLayers: existing?.lighting?.volumetricLayers ?? 1,
+        glowIntensity: existing?.lighting?.glowIntensity ?? 0.9,
+      },
       transition: isFirst ? 'smooth_fade' : index % 2 === 0 ? 'cut' : 'smooth_fade',
       ...preserved25dFields,
     };
@@ -438,12 +476,56 @@ function buildDepthOverridesForShot(
   const moves = ['zoom_in', 'pan_right', 'slow_dolly', 'pan_left', 'zoom_out'];
   const angles: BlueprintCameraAngle[] = ['wide', 'medium', 'close_up', 'low_angle', 'medium'];
   const transitions: BlueprintTransitionType[] = ['smooth_fade', 'zoom_through', 'slide_left', 'smooth_fade'];
+  const defaultCinematicKeyframes =
+    existing?.cameraKeyframes && existing.cameraKeyframes.length > 0
+      ? existing.cameraKeyframes
+      : isFirst
+        ? [
+            { t: 0, x: 50, y: 52, zoom: 1.0 },
+            { t: 1, x: 50, y: 48, zoom: 1.14, easing: 'ease_in_out' as const },
+          ]
+        : index % 3 === 1
+          ? [
+              { t: 0, x: 47, y: 50, zoom: 1.04 },
+              { t: 1, x: 53, y: 50, zoom: 1.1, easing: 'ease_in_out' as const },
+            ]
+          : index % 3 === 2
+            ? [
+                { t: 0, x: 53, y: 50, zoom: 1.12 },
+                { t: 1, x: 48, y: 50, zoom: 1.02, easing: 'ease_in_out' as const },
+              ]
+            : [
+                { t: 0, x: 50, y: 50, zoom: 1.02 },
+                { t: 1, x: 50, y: 48, zoom: 1.11, easing: 'ease_in_out' as const },
+              ];
   return {
     depthPreset: 'cinema_25d',
     easing: 'ease_in_out_cubic',
     cameraMove: isFirst ? 'zoom_in' : moves[index % moves.length],
     cameraAngle: isFirst ? 'wide' : isLast ? 'medium' : angles[index % angles.length],
     cameraZoom: isFirst ? 1.1 : 1.05 + (index % 3) * 0.04,
+    cameraKeyframes: defaultCinematicKeyframes,
+    lighting: {
+      volumetricLayers: existing?.lighting?.volumetricLayers ?? 2,
+      glowIntensity: existing?.lighting?.glowIntensity ?? 1.05,
+    },
+    rimLightIntensity: existing?.rimLightIntensity ?? 0.78,
+    ...(existing?.particleEmitters && existing.particleEmitters.length > 0
+      ? { particleEmitters: existing.particleEmitters }
+      : {
+          particleEmitters: [
+            {
+              id: `auto_ambient_${index}`,
+              x: 0.5,
+              y: 0.34,
+              width: 0.92,
+              height: 0.58,
+              shape: 'spark' as const,
+              count: 14,
+              layer: 'behind_characters' as const,
+            },
+          ],
+        }),
     transition: isFirst ? 'smooth_fade' : transitions[index % transitions.length],
     ...preserved25dFields,
   };
@@ -665,14 +747,14 @@ export function compileScriptToV5BlueprintJson(params: {
         ? { customBrandShots: brand.customBrandShots.trim() }
         : {}),
     },
-    ...(config.renderMode === 'volumetric_25d' ? { renderMode: 'volumetric_25d' as const } : {}),
+    renderMode: config.renderMode === '2d' ? '2d' : 'volumetric_25d',
     blueprintConfig: {
       depthMode: config.depthMode,
       wpm: config.wpm,
       segmentationMode: config.segmentationMode,
       safeZoneLock1080x1920: config.safeZoneLock1080x1920,
       devanagariAutoShrink: config.devanagariAutoShrink,
-      ...(config.renderMode ? { renderMode: config.renderMode } : {}),
+      renderMode: config.renderMode === '2d' ? '2d' : 'volumetric_25d',
     },
     audio: {
       bgmEnabled: config.bgmEnabled,

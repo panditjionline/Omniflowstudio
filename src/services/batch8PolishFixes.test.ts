@@ -4008,6 +4008,7 @@ test('Scene #5 unified mount-seat parity across Shot 5 card (drawBlueprint2dScen
       logoImage: null,
       globalBgImage: null,
       rich2dSceneEngineEnabled: true,
+      renderMode: '2d',
     });
     assert.equal(spyPreview.getSaveDepth(), 0);
     const horsePreview = spyPreview.draws.filter((d) => d.kind === 'fill' && d.fillStyle.toUpperCase() === '#12131A');

@@ -2366,9 +2366,10 @@ export function measurePropVisualExtents(params: {
   const propMetaText = `${prop.type || ''} ${prop.id || ''} ${prop.propId || ''} ${prop.label || ''}`;
   const isKundali =
     propTypeLower === 'kundali_wheel' || /kundali|kundli|कुंडली|कुण्डली/i.test(propMetaText);
+  const labelThumbScale = propSize > 0 ? Math.min(1, propSize / 160) : 1;
   const labelExtraBot =
     typeof prop.label === 'string' && prop.label.trim().length > 0
-      ? Math.round(Math.max(26, 36 * Math.min(1.2, safeScale)))
+      ? Math.round(Math.max(6, Math.max(26, 36 * Math.min(1.2, safeScale)) * labelThumbScale))
       : 0;
   const defaultHalfFactor = isKundali ? 0.525 : 0.48;
   const fallbackHalf = propSize * defaultHalfFactor * safeScale;
@@ -3845,22 +3846,23 @@ export function estimateRenderedCaptionBounds(params: {
 
   for (const words of candidatePhrases) {
     const isIndic = words.some((w) => hasIndicScript(w));
+    const thumbFloorScale = Math.min(1, Math.min(width, height) / 540);
     const baseFontSize = Math.round(
       isSquare
-        ? Math.max(24, width * 0.033)
+        ? Math.max(24 * thumbFloorScale, width * 0.033)
         : isFourByFive
-          ? Math.max(24, width * (isIndic ? 0.032 : 0.034))
+          ? Math.max(24 * thumbFloorScale, width * (isIndic ? 0.032 : 0.034))
           : isPortrait
-            ? Math.max(26, width * (isIndic ? 0.034 : 0.036))
-            : Math.max(24, height * 0.036),
+            ? Math.max(26 * thumbFloorScale, width * (isIndic ? 0.034 : 0.036))
+            : Math.max(24 * thumbFloorScale, height * 0.036),
     );
     let fontSize =
       typeof captionFontSize === 'number' && Number.isFinite(captionFontSize) && captionFontSize > 0
         ? captionFontSize <= 3
-          ? Math.max(14, Math.min(72, Math.round(baseFontSize * Math.max(0.6, Math.min(1.8, captionFontSize)))))
-          : Math.max(14, Math.min(72, Math.round(captionFontSize)))
+          ? Math.max(Math.round(14 * thumbFloorScale), Math.min(72, Math.round(baseFontSize * Math.max(0.6, Math.min(1.8, captionFontSize)))))
+          : Math.max(Math.round(14 * thumbFloorScale), Math.min(72, Math.round(captionFontSize)))
         : baseFontSize;
-    const minFontPx = isIndic ? 16 : 18;
+    const minFontPx = Math.max(6, Math.round((isIndic ? 16 : 18) * thumbFloorScale));
 
     let lineCount = 1;
     let maxLineW = 0;
@@ -36115,6 +36117,10 @@ export function clampCharacterBottomSafeFootY(params: {
   camPivotY?: number;
   camOffsetY?: number;
   camHasKeyframes?: boolean;
+  /** Optional real measured bottom caption top Y (in px). When omitted, preserves legacy 0.76/0.78 contract. */
+  captionTopY?: number;
+  /** Optional floor horizon minimum Y (in px) so camera zoom never lifts grounded feet into the sky. */
+  minGroundHorizonY?: number;
 }): number {
   const {
     rawFootY,
@@ -36128,20 +36134,39 @@ export function clampCharacterBottomSafeFootY(params: {
     camPivotY = height * 0.5,
     camOffsetY = 0,
     camHasKeyframes = false,
+    captionTopY: explicitCaptionTopY,
+    minGroundHorizonY,
   } = params;
   const hasBottomCaption = !hideHud && !hideCaption;
   const shoeSoleDepthPx = Math.min(12, Math.max(4.5, 5.0 * Math.max(0.6, requestedScale)));
-  const captionTopY = height * 0.78;
+  const hasMeasuredCaption =
+    typeof explicitCaptionTopY === 'number' &&
+    Number.isFinite(explicitCaptionTopY) &&
+    explicitCaptionTopY > height * 0.60;
+  const captionTopY = hasMeasuredCaption ? explicitCaptionTopY : height * 0.78;
   const captionCeilingY = hasBottomCaption
-    ? Math.min(height * 0.76, captionTopY - 10) - shoeSoleDepthPx
+    ? hasMeasuredCaption
+      ? Math.min(height * 0.815, captionTopY - 10) - shoeSoleDepthPx
+      : Math.min(height * 0.76, captionTopY - 10) - shoeSoleDepthPx
     : safeStageBottomY;
   // When a non-keyframed camera zoom (`zoom_in` / `slow_dolly`) enlarges the stage around `camPivotY`,
-  // convert the screen-space caption ceiling back into stage Y so rendered shoe soles stay <= 76% on screen!
+  // convert the screen-space caption ceiling back into stage Y so rendered shoe soles stay clear of captions —
+  // while NEVER dragging grounded characters up into the sky above the background horizon floor!
   let zoomSafeCaptionCeilingY = captionCeilingY;
   if (hasBottomCaption && !camHasKeyframes && camStageScale > 1.005) {
     const projectedStageCeiling = camPivotY + (captionCeilingY - camPivotY - camOffsetY) / camStageScale;
     if (Number.isFinite(projectedStageCeiling) && projectedStageCeiling > safeStageTopY + height * 0.28) {
       zoomSafeCaptionCeilingY = Math.min(captionCeilingY, projectedStageCeiling);
+      if (
+        typeof minGroundHorizonY === 'number' &&
+        Number.isFinite(minGroundHorizonY) &&
+        minGroundHorizonY > safeStageTopY + height * 0.20
+      ) {
+        zoomSafeCaptionCeilingY = Math.max(
+          Math.min(captionCeilingY, minGroundHorizonY),
+          zoomSafeCaptionCeilingY,
+        );
+      }
     }
   }
   const maxAllowedFootY = Math.min(safeStageBottomY, zoomSafeCaptionCeilingY);
@@ -38837,10 +38862,17 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       : hideHudMode
         ? height * 0.94
         : hasBottomCaptionBar
-          ? height * 0.775
+          ? height * 0.805
           : isPortrait
-            ? height * 0.84
-            : height * 0.83;
+            ? height * 0.85
+            : height * 0.84;
+  // Built-in scenic backgrounds paint their horizon line at ~0.72H; keep grounded feet strictly
+  // inside the floor plane (never floating in the sky during camera zoom-ins!).
+  const hasScenicHorizonFloor =
+    !_insideSplitPanel &&
+    bg !== 'blank_canvas' &&
+    !BUILTIN_BACKGROUND_PALETTES[bg]?.useGlobalBg;
+  const minGroundHorizonFloorY = hasScenicHorizonFloor ? height * 0.738 : undefined;
   // When explicit `cameraKeyframes` are active, keep stage anchors in true world coordinates
   // so close-up zooms frame the character instead of inverse-projecting/shrinking `footY` against the zoom!
   const safeStageLeftX = camFrame.hasCameraKeyframes ? safeScreenLeftX : Math.max(0, screenToStageX(safeScreenLeftX));
@@ -38852,27 +38884,33 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       : hideHudMode
         ? height * 0.95
         : hasBottomCaptionBar
-          ? height * 0.778
-          : height * 0.84;
-  const safeStageBottomY = camFrame.hasCameraKeyframes
-    ? Math.min(maxGroundedBottomY, safeScreenBottomY)
-    : Math.min(maxGroundedBottomY, screenToStageY(safeScreenBottomY));
+          ? height * 0.808
+          : height * 0.85;
+  const rawSafeStageBottomY = camFrame.hasCameraKeyframes
+    ? safeScreenBottomY
+    : screenToStageY(safeScreenBottomY);
+  const safeStageBottomY = Math.min(
+    maxGroundedBottomY,
+    minGroundHorizonFloorY !== undefined
+      ? Math.max(minGroundHorizonFloorY, rawSafeStageBottomY)
+      : rawSafeStageBottomY,
+  );
 
   // Stage ground anchor for characters & ground-anchored full-scale vehicles/doors/furniture
   const defaultFootYNorm =
     _insideSplitPanel && _splitPanelSafeBounds
       ? _splitPanelSafeBounds.idealFootYNorm
       : isPortraitSoloHero
-        ? 0.768
+        ? 0.785
         : isPortrait
-          ? 0.742
-          : 0.746;
+          ? 0.765
+          : 0.765;
   const maxOverrideFootYNorm =
     _insideSplitPanel && _splitPanelSafeBounds
       ? Math.max(0.56, _splitPanelSafeBounds.safeBottomY / Math.max(1, height))
       : hasBottomCaptionBar
-        ? 0.775
-        : 0.82;
+        ? 0.805
+        : 0.84;
   const overrideFootYNorm =
     typeof shot.customOverride?.footYNorm === 'number' && Number.isFinite(shot.customOverride.footYNorm)
       ? Math.max(0.54, Math.min(maxOverrideFootYNorm, shot.customOverride.footYNorm))
@@ -41322,6 +41360,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         camPivotY: camFrame.pivotY,
         camOffsetY: camFrame.offsetY,
         camHasKeyframes: camFrame.hasCameraKeyframes,
+        captionTopY: !effHideCaptionForBounds ? sceneCaptionBounds.captionTopY : undefined,
+        minGroundHorizonY: minGroundHorizonFloorY,
       });
       charFootY = bottomSafeFootY;
       if (!hasAuthoredMultiRowGround && groundedCharIndices.length >= 8 && crowdLayoutMod.rowFootYOffsetPx !== 0) {
@@ -41337,6 +41377,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           camPivotY: camFrame.pivotY,
           camOffsetY: camFrame.offsetY,
           camHasKeyframes: camFrame.hasCameraKeyframes,
+          captionTopY: !effHideCaptionForBounds ? sceneCaptionBounds.captionTopY : undefined,
+          minGroundHorizonY: minGroundHorizonFloorY,
         });
       }
     }
@@ -42230,7 +42272,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     bottom_right: [],
   };
   for (const rp of resolvedProps) {
-    if (rp.isLargeGround || rp.prop.attachTo || rp.prop.trajectory || isStaticAuthoredStageProp(rp)) continue;
+    if (rp.isLargeGround || rp.isVehicleProp || rp.isQuadrupedProp || rp.prop.attachTo || rp.prop.trajectory || isStaticAuthoredStageProp(rp)) continue;
     const posStr = String(rp.prop.position || '');
     const isExplicitTL = posStr === 'top_left';
     const isExplicitTR = posStr === 'top_right';
