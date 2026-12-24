@@ -10170,8 +10170,8 @@ export function CreatorRenderStudio({
                 </div>
                 <p className="mt-0.5 text-[11px] text-zinc-400">
                   {volumetricRenderMode === 'volumetric_25d'
-                    ? 'Active: directional 3-stop volume shading, crisp rim light, foot/wheel contact shadows, prop extrusions & orbit360 wrap.'
-                    : 'Default flat 2D rendering preserved for existing blueprints. Toggle ON anytime for procedural 3D-like shading.'}
+                    ? 'Active: smooth 3-stop volume shading, foot/wheel contact shadows, subtle prop depth & orbit360 wrap.'
+                    : 'Classic flat 2D rendering. Toggle ON anytime for smooth procedural 3D-like shading & depth.'}
                 </p>
               </div>
               <div className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">

@@ -868,8 +868,8 @@ export function SimpleStudioModeView({
                   </div>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
                     {volumetricRenderMode === 'volumetric_25d'
-                      ? 'Active: directional 3-stop volume shading, crisp rim highlights, foot/wheel contact shadows, prop extrusions & seamless orbit360 wrap.'
-                      : 'Default flat 2D rendering preserved cleanly for existing blueprints. Switch ON anytime for procedural Canvas 2D depth.'}
+                      ? 'Active: smooth 3-stop volume shading, foot/wheel contact shadows, subtle prop depth & seamless orbit360 wrap.'
+                      : 'Classic flat 2D rendering. Switch ON anytime for smooth procedural 3D-like shading & depth.'}
                   </p>
                 </div>
                 <div className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">

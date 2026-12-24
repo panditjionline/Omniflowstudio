@@ -2153,14 +2153,19 @@ export function drawLightingMoodAtmosphere(params: {
     ctx.fillRect(0, 0, width, height);
 
     const sway = Math.sin(globalSec * 0.45) * width * 0.015;
-    ctx.fillStyle = 'rgba(255, 255, 245, 0.10)';
+    ctx.save();
+    ctx.translate(width * 0.28 + sway, height * 0.34);
+    ctx.rotate(Math.atan2(height * 0.78, width * 0.25));
+    ctx.scale(Math.hypot(width * 0.25, height * 0.78) * 0.62, width * 0.22);
+    const dayBeam = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+    dayBeam.addColorStop(0, 'rgba(255, 255, 245, 0.14)');
+    dayBeam.addColorStop(0.5, 'rgba(255, 255, 245, 0.06)');
+    dayBeam.addColorStop(1, 'rgba(255, 255, 245, 0)');
+    ctx.fillStyle = dayBeam;
     ctx.beginPath();
-    ctx.moveTo(width * 0.04 + sway, 0);
-    ctx.lineTo(width * 0.26 + sway, 0);
-    ctx.lineTo(width * 0.56 + sway, height * 0.78);
-    ctx.lineTo(width * 0.24 + sway, height * 0.78);
-    ctx.closePath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
   } else if (mood === 'golden_hour') {
     // Warm sunset amber diagonal glow + low horizon warmth (keeps landmarks sharp)
     const warmGrad = ctx.createLinearGradient(0, 0, width * 0.85, height * 0.85);
@@ -2184,18 +2189,23 @@ export function drawLightingMoodAtmosphere(params: {
     ctx.fillStyle = sunOrb;
     ctx.fillRect(0, 0, width, height);
 
-    // 2 gentle golden shafts
+    // 2 soft feathered golden shafts
     const sway = Math.sin(globalSec * 0.4) * width * 0.012;
-    ctx.fillStyle = 'rgba(253, 230, 138, 0.11)';
     for (let i = 0; i < 2; i++) {
       const rx = width * (0.68 + i * 0.18) + sway;
+      ctx.save();
+      ctx.translate(rx - width * 0.14, height * 0.34);
+      ctx.rotate(Math.atan2(height * 0.78, -width * 0.39));
+      ctx.scale(Math.hypot(width * 0.39, height * 0.78) * 0.62, width * 0.14);
+      const goldBeam = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+      goldBeam.addColorStop(0, 'rgba(253, 230, 138, 0.13)');
+      goldBeam.addColorStop(0.5, 'rgba(253, 230, 138, 0.05)');
+      goldBeam.addColorStop(1, 'rgba(253, 230, 138, 0)');
+      ctx.fillStyle = goldBeam;
       ctx.beginPath();
-      ctx.moveTo(rx, 0);
-      ctx.lineTo(rx + width * 0.12, 0);
-      ctx.lineTo(rx - width * 0.26, height * 0.78);
-      ctx.lineTo(rx - width * 0.40, height * 0.78);
-      ctx.closePath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
   } else if (mood === 'dramatic_night') {
     // Cool deep midnight edge vignette + crisp diagonal moonlight beam
@@ -4536,18 +4546,37 @@ function drawArbitraryLayerShapes(
       ctx.shadowBlur = 0;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 0;
-      if (volumetricOpts?.enabled && volHex && Math.max(volW, volH) >= 14) {
+      if (
+        volumetricOpts?.enabled &&
+        volHex &&
+        !isSoftLayerAmbientGlow &&
+        !sh.surfaceDeform &&
+        effLayerAlpha >= 0.72 &&
+        (shapeKind === 'circle' || shapeKind === 'ellipse') &&
+        Math.max(volW, volH) >= 18
+      ) {
+        ctx.save();
+        if (shapeKind === 'circle') {
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(2, sr), 0, Math.PI * 2);
+          ctx.clip();
+        } else {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, Math.max(2, volW * 0.5), Math.max(2, volH * 0.5), 0, 0, Math.PI * 2);
+          ctx.clip();
+        }
         drawCrispDirectionalRimEdge(ctx, {
           cx: 0,
           cy: 0,
           radiusX: volW * 0.5,
           radiusY: volH * 0.5,
           rimColor: volumetricOpts.rimColor,
-          intensity: volumetricOpts.rimIntensity ?? 0.65,
+          intensity: (volumetricOpts.rimIntensity ?? 0.55) * 0.65,
           lightDir: volumetricOpts.lightDir,
           entityFlipX: volumetricOpts.entityFlipX,
-          shape: shapeKind === 'rect' || shapeKind === 'rounded_rect' ? 'rect' : 'ellipse',
+          shape: 'ellipse',
         });
+        ctx.restore();
       }
     }
     if (
@@ -5505,32 +5534,38 @@ export function drawVolumetricLightShafts(
   ctx.fillStyle = sourceBloom;
   ctx.fillRect(0, 0, width, height);
 
-  // Soft diagonal shafts descending smoothly across the scene
+  // Feathered elliptical light shafts that fade smoothly to 0 on all sides (no hard diagonal polygon edges)
   const slantDir = isWarmSky ? -1 : 1;
   for (let i = 0; i < layers; i++) {
     const frac = layers === 1 ? 0.5 : i / (layers - 1);
     const drift = Math.sin(globalSec * (0.34 + i * 0.07) + i * 1.45) * width * 0.028;
     const breath = 0.78 + 0.22 * Math.sin(globalSec * 0.55 + i * 1.9);
     const topX = (isWarmSky ? width * (0.32 + frac * 0.64) : width * (0.04 + frac * 0.64)) + drift;
-    const topW = width * (0.062 + (i % 3) * 0.026);
     const botX = topX + slantDir * width * (0.28 + frac * 0.14);
-    const botW = topW * 2.45;
-    const shaftH = height * (0.72 + (i % 2) * 0.14);
+    const shaftH = height * (0.76 + (i % 2) * 0.14);
+    const midX = (topX + botX) * 0.5;
+    const midY = shaftH * 0.36;
+    const dx = botX - topX;
+    const dy = shaftH;
+    const beamLen = Math.hypot(dx, dy) * 0.62;
+    const beamAngle = Math.atan2(dy, dx);
+    const beamHalfWidth = width * (0.11 + (i % 3) * 0.036);
 
-    const peakAlpha = clamp((0.115 - i * 0.011) * breath * intensityScale, 0.045, 0.185);
-    const shaftGrad = ctx.createLinearGradient(topX, 0, botX, shaftH);
-    shaftGrad.addColorStop(0, `rgba(${rgbStr}, ${peakAlpha.toFixed(3)})`);
-    shaftGrad.addColorStop(0.45, `rgba(${rgbStr}, ${(peakAlpha * 0.56).toFixed(3)})`);
-    shaftGrad.addColorStop(1, `rgba(${rgbStr}, 0)`);
-
-    ctx.fillStyle = shaftGrad;
+    const peakAlpha = clamp((0.105 - i * 0.01) * breath * intensityScale, 0.035, 0.16);
+    ctx.save();
+    ctx.translate(midX, midY);
+    ctx.rotate(beamAngle);
+    ctx.scale(beamLen, beamHalfWidth);
+    const beamGrad = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+    beamGrad.addColorStop(0, `rgba(${rgbStr}, ${peakAlpha.toFixed(3)})`);
+    beamGrad.addColorStop(0.42, `rgba(${rgbStr}, ${(peakAlpha * 0.48).toFixed(3)})`);
+    beamGrad.addColorStop(0.76, `rgba(${rgbStr}, ${(peakAlpha * 0.12).toFixed(3)})`);
+    beamGrad.addColorStop(1, `rgba(${rgbStr}, 0)`);
+    ctx.fillStyle = beamGrad;
     ctx.beginPath();
-    ctx.moveTo(topX - topW * 0.5, -height * 0.04);
-    ctx.lineTo(topX + topW * 0.5, -height * 0.04);
-    ctx.lineTo(botX + botW * 0.5, shaftH);
-    ctx.lineTo(botX - botW * 0.5, shaftH);
-    ctx.closePath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -6443,73 +6478,36 @@ export function drawCrispDirectionalRimEdge(
   const fx = lightDir.lx * flipSign;
   const fy = lightDir.ly;
   const lightAngle = Math.atan2(fy, fx);
-  const alpha = clamp(0.82 * clamp(intensity, 0.25, 1.4), 0.34, 0.96);
-  const baseLineW = clamp(Math.min(rx, ry) * 0.14, 2.6, 5.2);
+  const alpha = clamp(0.28 * clamp(intensity, 0.2, 1.25), 0.12, 0.34);
+  const baseLineW = clamp(Math.min(rx, ry) * 0.06, 1.1, 2.2);
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-
-  // Opposite-side subtle depth shadow arc for crisp 2.5D separation
-  ctx.save();
-  ctx.globalAlpha *= clamp(alpha * 0.56, 0.18, 0.46);
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = Math.max(2.2, baseLineW * 1.25);
-  if (shape === 'rect') {
-    const leftX = cx - rx + ctx.lineWidth * 0.5;
-    const rightX = cx + rx - ctx.lineWidth * 0.5;
-    const topY = cy - ry + ctx.lineWidth * 0.5;
-    const bottomY = cy + ry - ctx.lineWidth * 0.5;
-    ctx.beginPath();
-    if (fx >= -0.15) {
-      ctx.moveTo(leftX, topY + ry * 0.12);
-      ctx.lineTo(leftX, bottomY - ry * 0.12);
-    } else {
-      ctx.moveTo(rightX, topY + ry * 0.12);
-      ctx.lineTo(rightX, bottomY - ry * 0.12);
-    }
-    ctx.moveTo(leftX + rx * 0.12, bottomY);
-    ctx.lineTo(rightX - rx * 0.12, bottomY);
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(
-      cx,
-      cy,
-      Math.max(2, rx - baseLineW * 0.2),
-      Math.max(2, ry - baseLineW * 0.2),
-      0,
-      lightAngle + Math.PI - 0.85,
-      lightAngle + Math.PI + 0.85,
-    );
-    ctx.stroke();
-  }
-  ctx.restore();
-
   ctx.globalAlpha *= alpha;
   ctx.strokeStyle = rimColor;
   ctx.lineWidth = baseLineW;
 
   if (shape === 'rect') {
-    const leftX = cx - rx + ctx.lineWidth * 0.5;
-    const rightX = cx + rx - ctx.lineWidth * 0.5;
-    const topY = cy - ry + ctx.lineWidth * 0.5;
-    const bottomY = cy + ry - ctx.lineWidth * 0.5;
+    const leftX = cx - rx + ctx.lineWidth * 0.6;
+    const rightX = cx + rx - ctx.lineWidth * 0.6;
+    const topY = cy - ry + ctx.lineWidth * 0.6;
+    const bottomY = cy + ry - ctx.lineWidth * 0.6;
     ctx.beginPath();
     if (fx >= -0.15) {
-      ctx.moveTo(rightX, topY + ry * 0.12);
-      ctx.lineTo(rightX, bottomY - ry * 0.12);
+      ctx.moveTo(rightX, topY + ry * 0.18);
+      ctx.lineTo(rightX, bottomY - ry * 0.18);
     }
     if (fx <= 0.15) {
-      ctx.moveTo(leftX, topY + ry * 0.12);
-      ctx.lineTo(leftX, bottomY - ry * 0.12);
+      ctx.moveTo(leftX, topY + ry * 0.18);
+      ctx.lineTo(leftX, bottomY - ry * 0.18);
     }
     if (fy <= 0.25) {
-      ctx.moveTo(leftX + rx * 0.12, topY);
-      ctx.lineTo(rightX - rx * 0.12, topY);
+      ctx.moveTo(leftX + rx * 0.18, topY);
+      ctx.lineTo(rightX - rx * 0.18, topY);
     } else if (fy > 0.25) {
-      ctx.moveTo(leftX + rx * 0.12, bottomY);
-      ctx.lineTo(rightX - rx * 0.12, bottomY);
+      ctx.moveTo(leftX + rx * 0.18, bottomY);
+      ctx.lineTo(rightX - rx * 0.18, bottomY);
     }
     ctx.stroke();
   } else {
@@ -6517,11 +6515,11 @@ export function drawCrispDirectionalRimEdge(
     ctx.ellipse(
       cx,
       cy,
-      Math.max(2, rx - ctx.lineWidth * 0.45),
-      Math.max(2, ry - ctx.lineWidth * 0.45),
+      Math.max(2, rx - ctx.lineWidth * 0.65),
+      Math.max(2, ry - ctx.lineWidth * 0.65),
       0,
-      lightAngle - 0.95,
-      lightAngle + 0.95,
+      lightAngle - 0.85,
+      lightAngle + 0.85,
     );
     ctx.stroke();
   }
@@ -6679,7 +6677,7 @@ export function drawPseudo3dExtrusionPolygon(
   ctx.lineJoin = 'round';
 
   if (Array.isArray(points) && points.length >= 3) {
-    // Generic extruded polygonal prism side-ribbons + offset back-face
+    // Smooth extruded polygonal side-ribbons without harsh wireframe edge strokes
     for (let i = 0; i < points.length; i++) {
       const p1 = points[i];
       const p2 = points[(i + 1) % points.length];
@@ -6691,11 +6689,6 @@ export function drawPseudo3dExtrusionPolygon(
       ctx.lineTo(p1.x + dx, p1.y + dy);
       ctx.closePath();
       ctx.fill();
-      if (strokeColor) {
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = Math.max(0.8, strokeWidth * 0.8);
-        ctx.stroke();
-      }
     }
     ctx.restore();
     return;
@@ -6712,9 +6705,12 @@ export function drawPseudo3dExtrusionPolygon(
   ctx.closePath();
   ctx.fill();
   if (strokeColor) {
+    ctx.save();
+    ctx.globalAlpha *= 0.3;
     ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = Math.max(0.8, strokeWidth * 0.8);
+    ctx.lineWidth = Math.max(0.7, strokeWidth * 0.65);
     ctx.stroke();
+    ctx.restore();
   }
 
   // Top (or underside) bevel plane
@@ -6728,9 +6724,12 @@ export function drawPseudo3dExtrusionPolygon(
   ctx.closePath();
   ctx.fill();
   if (strokeColor) {
+    ctx.save();
+    ctx.globalAlpha *= 0.3;
     ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = Math.max(0.8, strokeWidth * 0.8);
+    ctx.lineWidth = Math.max(0.7, strokeWidth * 0.65);
     ctx.stroke();
+    ctx.restore();
   }
 
   ctx.restore();

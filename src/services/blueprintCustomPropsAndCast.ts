@@ -28,7 +28,6 @@ import type {
 } from './mp4DirectorService';
 import {
   createVolumetricDirectionalFill,
-  drawCrispDirectionalRimEdge,
   drawWheelContactShadow,
   sanitizeUniversalBlueprintColor,
   withAlpha,
@@ -1137,15 +1136,6 @@ export function drawLargeScaleProp2D(
             ctx.beginPath();
             ctx.arc(bx, by, br, 0, Math.PI * 2);
             ctx.fill();
-            drawCrispDirectionalRimEdge(ctx, {
-              cx: bx,
-              cy: by,
-              radiusX: br,
-              radiusY: br,
-              rimColor: volumetricOpts.rimColor,
-              intensity: (volumetricOpts.rimIntensity ?? 0.65) * 0.65,
-              lightDir: volumetricOpts.lightDir,
-            });
           }
         } else {
           // Layered lush 2.5D canopy clusters (deep shadow base -> mid emerald -> sunlit rim)

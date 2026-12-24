@@ -7272,20 +7272,21 @@ function drawBlueprintBackground(
   ctx.fillStyle = hazeGrad;
   ctx.fillRect(-width, horizonY - hazeH * 0.72, width * 3, hazeH * 1.2);
 
-  // Subtle diagonal cinematic key-light wash from upper-left to frame foreground character with depth
+  // Soft diagonal cinematic key-light wash from upper-left with feathered edges (no hard diagonal lines)
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const beamGrad = ctx.createLinearGradient(0, 0, width * 0.72, height * 0.78);
-  beamGrad.addColorStop(0, pal.isDaylight ? 'rgba(255, 251, 235, 0.16)' : withAlpha(metallic, 0.094));
-  beamGrad.addColorStop(0.55, pal.isDaylight ? 'rgba(254, 243, 199, 0.05)' : withAlpha(accent, 0.039));
+  const beamDx = width * 0.48;
+  const beamDy = Math.max(40, horizonY);
+  ctx.translate(width * 0.34, horizonY * 0.42);
+  ctx.rotate(Math.atan2(beamDy, beamDx));
+  ctx.scale(Math.hypot(beamDx, beamDy) * 0.66, Math.max(60, width * 0.28));
+  const beamGrad = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+  beamGrad.addColorStop(0, pal.isDaylight ? 'rgba(255, 251, 235, 0.13)' : withAlpha(metallic, 0.075));
+  beamGrad.addColorStop(0.55, pal.isDaylight ? 'rgba(254, 243, 199, 0.045)' : withAlpha(accent, 0.032));
   beamGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = beamGrad;
   ctx.beginPath();
-  ctx.moveTo(-width * 0.08, 0);
-  ctx.lineTo(width * 0.44, 0);
-  ctx.lineTo(width * 0.86, horizonY);
-  ctx.lineTo(width * 0.08, horizonY);
-  ctx.closePath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
@@ -8171,16 +8172,16 @@ function drawSeamlessTwoJointLimb(
         nx = -nx;
         ny = -ny;
       }
-      const off = rad * 0.42;
-      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(255, 255, 255, 0.26)' : 'rgba(255, 255, 255, 0.17)';
-      ctx.lineWidth = Math.max(1.1, rad * 0.24);
+      const off = rad * 0.44;
+      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(255, 255, 255, 0.11)' : 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = Math.max(0.85, rad * 0.16);
       ctx.beginPath();
       ctx.moveTo(ax + nx * off, ay + ny * off);
       ctx.lineTo(bx + nx * off * 0.85, by + ny * off * 0.85);
       ctx.stroke();
 
-      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(15, 23, 42, 0.22)' : 'rgba(15, 23, 42, 0.14)';
-      ctx.lineWidth = Math.max(1.1, rad * 0.22);
+      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(15, 23, 42, 0.09)' : 'rgba(15, 23, 42, 0.12)';
+      ctx.lineWidth = Math.max(0.85, rad * 0.15);
       ctx.beginPath();
       ctx.moveTo(ax - nx * off, ay - ny * off);
       ctx.lineTo(bx - nx * off * 0.85, by - ny * off * 0.85);
@@ -18653,18 +18654,6 @@ function drawClampedCustomShapes(
           else ctx.fill();
           clearShapeShadow();
         }
-        if (effVolOpts?.enabled && pathVolBounds && Math.max(pathVolBounds.w, pathVolBounds.h) >= 8) {
-          drawCrispDirectionalRimEdge(ctx, {
-            cx: pathVolBounds.cx,
-            cy: pathVolBounds.cy,
-            radiusX: pathVolBounds.w * 0.48,
-            radiusY: pathVolBounds.h * 0.48,
-            rimColor: effVolOpts.rimColor,
-            intensity: (effVolOpts.rimIntensity ?? 0.65) * 0.72,
-            lightDir: effVolOpts.lightDir,
-            entityFlipX: effVolOpts.entityFlipX,
-          });
-        }
       }
       if ((strokeCol && lw > 0) || !pathFillStyle) {
         if (!strokeCol) {
@@ -18980,14 +18969,14 @@ function drawClampedCustomShapes(
           ctx.fill();
           clearShapeShadow();
         }
-        if (!isSoftAmbientGlowOrb && effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && radPx >= 6) {
+        if (!isSoftAmbientGlowOrb && effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && radPx >= 14 && (s.opacity ?? 1) >= 0.72) {
           drawCrispDirectionalRimEdge(ctx, {
             cx: 0,
             cy: 0,
             radiusX: radPx,
             radiusY: radPx,
             rimColor: effVolOpts.rimColor,
-            intensity: (effVolOpts.rimIntensity ?? 0.65) * 0.78,
+            intensity: (effVolOpts.rimIntensity ?? 0.55) * 0.6,
             lightDir: effVolOpts.lightDir,
             entityFlipX: effVolOpts.entityFlipX,
           });
@@ -19127,14 +19116,14 @@ function drawClampedCustomShapes(
             ctx.fill();
             clearShapeShadow();
           }
-          if (effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && Math.max(rxPx, ryPx) >= 7) {
+          if (effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && Math.max(rxPx, ryPx) >= 14 && (s.opacity ?? 1) >= 0.72) {
             drawCrispDirectionalRimEdge(ctx, {
               cx: 0,
               cy: 0,
               radiusX: rxPx,
               radiusY: ryPx,
               rimColor: effVolOpts.rimColor,
-              intensity: (effVolOpts.rimIntensity ?? 0.65) * 0.78,
+              intensity: (effVolOpts.rimIntensity ?? 0.55) * 0.6,
               lightDir: effVolOpts.lightDir,
               entityFlipX: effVolOpts.entityFlipX,
             });
@@ -19301,19 +19290,6 @@ function drawClampedCustomShapes(
           }
           ctx.fillRect(rectLeft, rectTop, wPx, hPx);
           clearShapeShadow();
-          if (effVolOpts?.enabled && solidShapeHex && Math.max(Math.abs(wPx), Math.abs(hPx)) >= 14) {
-            drawCrispDirectionalRimEdge(ctx, {
-              cx: rectLeft + wPx * 0.5,
-              cy: rectTop + hPx * 0.5,
-              radiusX: Math.abs(wPx) * 0.5,
-              radiusY: Math.abs(hPx) * 0.5,
-              rimColor: effVolOpts.rimColor,
-              intensity: (effVolOpts.rimIntensity ?? 0.65) * 0.72,
-              lightDir: effVolOpts.lightDir,
-              entityFlipX: effVolOpts.entityFlipX,
-              shape: 'rect',
-            });
-          }
         }
         if (strokeCol) ctx.strokeRect(rectLeft, rectTop, wPx, hPx);
       }
@@ -19351,19 +19327,6 @@ function drawClampedCustomShapes(
       if (fillStyle) {
         ctx.fill();
         clearShapeShadow();
-        if (effVolOpts?.enabled && solidShapeHex && Math.max(Math.abs(w), Math.abs(h)) >= 14) {
-          drawCrispDirectionalRimEdge(ctx, {
-            cx: 0,
-            cy: 0,
-            radiusX: Math.abs(w) * 0.5,
-            radiusY: Math.abs(h) * 0.5,
-            rimColor: effVolOpts.rimColor,
-            intensity: (effVolOpts.rimIntensity ?? 0.65) * 0.72,
-            lightDir: effVolOpts.lightDir,
-            entityFlipX: effVolOpts.entityFlipX,
-            shape: 'rect',
-          });
-        }
       }
       if (strokeCol) ctx.stroke();
     } else if (shapeKind === 'line' || shapeKind === 'arrow') {
@@ -19597,18 +19560,6 @@ function drawClampedCustomShapes(
         }
         ctx.fill();
         clearShapeShadow();
-        if (effVolOpts?.enabled && solidShapeHex && !surfMode && Number.isFinite(pMinX) && Math.max(pMaxX - pMinX, pMaxY - pMinY) >= 14) {
-          drawCrispDirectionalRimEdge(ctx, {
-            cx: (pMinX + pMaxX) * 0.5,
-            cy: (pMinY + pMaxY) * 0.5,
-            radiusX: Math.max(4, (pMaxX - pMinX) * 0.5),
-            radiusY: Math.max(4, (pMaxY - pMinY) * 0.5),
-            rimColor: effVolOpts.rimColor,
-            intensity: (effVolOpts.rimIntensity ?? 0.65) * 0.68,
-            lightDir: effVolOpts.lightDir,
-            entityFlipX: effVolOpts.entityFlipX,
-          });
-        }
       }
       if (strokeCol) ctx.stroke();
     } else if (shapeKind === 'star') {
@@ -29961,18 +29912,6 @@ function drawExtendedStyleCharacter2D(
   }
   traceStyledTorso();
   ctx.stroke();
-  if (p.volumetricOpts?.enabled && !isSketch) {
-    drawCrispDirectionalRimEdge(ctx, {
-      cx: 0,
-      cy: (shoulderY + hipY) * 0.5 + 2,
-      radiusX: Math.max(shHalfW, hemHalfW),
-      radiusY: (hipY - shoulderY + 14) * 0.5,
-      rimColor: p.volumetricOpts.rimColor,
-      intensity: (p.volumetricOpts.rimIntensity ?? 0.68) * 0.85,
-      lightDir: p.volumetricOpts.lightDir,
-      entityFlipX: p.volumetricOpts.entityFlipX,
-    });
-  }
 
   // Style-specific front torso detailing (hidden cleanly on back_view so collars/ties/sashes NEVER bleed onto rear shoulders!)
   const isExtFormalSuit = outfitType === 'suit' || outfitType === 'formal_suit' || isFlat;
@@ -30413,18 +30352,6 @@ function drawExtendedStyleCharacter2D(
   ctx.lineWidth = outlineW;
   traceExtHead();
   ctx.stroke();
-  if (p.volumetricOpts?.enabled && !isSketch) {
-    drawCrispDirectionalRimEdge(ctx, {
-      cx: 0,
-      cy: headCy,
-      radiusX: headR,
-      radiusY: headR * 0.96,
-      rimColor: p.volumetricOpts.rimColor,
-      intensity: (p.volumetricOpts.rimIntensity ?? 0.65) * 0.85,
-      lightDir: p.volumetricOpts.lightDir,
-      entityFlipX: p.volumetricOpts.entityFlipX,
-    });
-  }
 
   if (isBackView) {
     // Full rear hair dome covering cranium down to nape (suppressed under turban/helmet!)
@@ -33002,18 +32929,6 @@ function drawBlueprintProp2D(
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      if (volumetricOpts?.enabled) {
-        drawCrispDirectionalRimEdge(ctx, {
-          cx: 0,
-          cy: -r * 0.08,
-          radiusX: r * 0.90,
-          radiusY: r * 0.34,
-          rimColor: volumetricOpts.rimColor,
-          intensity: volumetricOpts.rimIntensity ?? 0.72,
-          lightDir: volumetricOpts.lightDir,
-          entityFlipX: carVolFlipX,
-        });
-      }
 
       // Tinted gradient cockpit windshield & side glass + crisp diagonal reflection
       const carGlassGrad = ctx.createLinearGradient(-r * 0.24, -r * 0.36, r * 0.32, -r * 0.06);
@@ -33256,18 +33171,6 @@ function drawBlueprintProp2D(
         ctx.beginPath();
         ctx.arc(cxP, cyP, radP, 0, Math.PI * 2);
         ctx.fill();
-        if (volumetricOpts?.enabled) {
-          drawCrispDirectionalRimEdge(ctx, {
-            cx: cxP,
-            cy: cyP,
-            radiusX: radP,
-            radiusY: radP,
-            rimColor: volumetricOpts.rimColor,
-            intensity: (volumetricOpts.rimIntensity ?? 0.65) * 0.65,
-            lightDir: volumetricOpts.lightDir,
-            entityFlipX: effectivePropFlipX,
-          });
-        }
       }
       // Subtle sunlit leaf highlight dots
       ctx.fillStyle = '#86EFAC';
@@ -33652,19 +33555,6 @@ function drawBlueprintProp2D(
       drawRoundedRect(ctx, -r * 0.66, -r * 0.34, r * 1.32, r * 0.24, 5);
       ctx.fill();
       ctx.stroke();
-      if (volumetricOpts?.enabled) {
-        drawCrispDirectionalRimEdge(ctx, {
-          cx: 0,
-          cy: r * 0.16,
-          radiusX: r * 0.62,
-          radiusY: r * 0.48,
-          rimColor: volumetricOpts.rimColor,
-          intensity: volumetricOpts.rimIntensity ?? 0.68,
-          lightDir: volumetricOpts.lightDir,
-          entityFlipX: effectivePropFlipX,
-          shape: 'rect',
-        });
-      }
       // Contrasting golden silk vertical + horizontal ribbons
       ctx.fillStyle = metallic;
       ctx.fillRect(-r * 0.11, -r * 0.34, r * 0.22, r * 0.98);
