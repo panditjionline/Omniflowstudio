@@ -47,6 +47,7 @@ import {
   applyCinematicCameraTransform,
   computeCinematicCameraFrame,
   computeCompactBadgeDimensions,
+  computeLightningStrikeState,
   deriveSkyLightPalette,
   drawBlueprintCustomLayers,
   drawBlueprintParticleEmitters,
@@ -55,6 +56,7 @@ import {
   drawDeterministicAmbientEffect,
   drawDynamicAnchorConnector,
   drawEnvironmentalRimSpill,
+  drawLightningFlashOverlay,
   drawLightingMoodAtmosphere,
   drawLiquidWaterShimmerHighlights,
   drawPostStageLightingMoodWash,
@@ -18394,6 +18396,36 @@ function drawClampedCustomShapes(
       shapeKind === 'image' ||
       shapeKind === 'ring' ||
       shapeKind === 'arc';
+    // Cheap 1-pass additive radial glow halo fallback when heavy 14+ shape layers tighten shadowBlur cap
+    const hasHeavyGlowFallback =
+      (s.shadowBlur ?? 0) >= 8 &&
+      shapes.length >= 14 &&
+      !isClipOnlyContainer &&
+      !isFullBleedBackdropVol &&
+      !isVolNonGeometricKind &&
+      Math.abs(s.shadowOffsetX ?? 0) <= 2 &&
+      Math.abs(s.shadowOffsetY ?? 0) <= 2 &&
+      !/rgba?\(\s*0\s*,\s*0\s*,\s*0/i.test(safeShadowColor) &&
+      safeShadowColor.toLowerCase() !== '#000' &&
+      safeShadowColor.toLowerCase() !== '#000000';
+    if (hasHeavyGlowFallback) {
+      const haloCx = useTopLeftRectOrigin ? wPx * 0.5 : flameCenterDx;
+      const haloCy = useTopLeftRectOrigin ? hPx * 0.5 : flameCenterDy;
+      const haloBaseR = Math.max(12, Math.max(Math.abs(gradW), Math.abs(gradH), rPx * 2) * 0.55);
+      const haloR = haloBaseR + Math.min(36, (s.shadowBlur ?? 12) * 1.15) * (effShadowScale ?? dimScale);
+      ctx.save();
+      ctx.shadowBlur = 0;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = Math.min(0.42, (s.opacity ?? 1) * 0.34);
+      const haloGrad = ctx.createRadialGradient(haloCx, haloCy, haloBaseR * 0.18, haloCx, haloCy, haloR);
+      haloGrad.addColorStop(0, safeShadowColor);
+      haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = haloGrad;
+      ctx.beginPath();
+      ctx.arc(haloCx, haloCy, haloR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     const curVolTf =
       volumetricOpts?.enabled && typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
     const volLocalFlipX = curVolTf && curVolTf.a * curVolTf.d - curVolTf.b * curVolTf.c < 0 ? -1 : 1;
@@ -25854,14 +25886,18 @@ function drawArticulatedCustomCharacter2D(
                 nextBrim.points = hs.points.map((pt) =>
                   Array.isArray(pt) && pt.length >= 2
                     ? [pt[0], pt[1] + dyBrim]
-                    : pt,
+                    : pt && typeof pt === 'object' && 'y' in pt && typeof (pt as { y: unknown }).y === 'number'
+                      ? { ...(pt as { x?: number; y: number }), y: (pt as { y: number }).y + dyBrim }
+                      : pt,
                 ) as BlueprintCustomShape['points'];
               } else if (typeof nextBrim.y === 'number' && Number.isFinite(nextBrim.y)) {
                 nextBrim.y = nextBrim.y + dyBrim;
               } else if (typeof nextBrim.cy === 'number' && Number.isFinite(nextBrim.cy)) {
                 nextBrim.cy = nextBrim.cy + dyBrim;
               } else {
-                nextBrim.y = hb.cy + dyBrim;
+                // Path/bezier SVG `d` coords already encode their vertical offset from origin (0),
+                // so omitted `y`/`cy` must be set to `dyBrim`, NOT `hb.cy + dyBrim` (which double-shifts!).
+                nextBrim.y = hk === 'path' || hk === 'bezier' || hk === 'polygon' ? dyBrim : hb.cy + dyBrim;
               }
               return nextBrim;
             }
@@ -25992,14 +26028,20 @@ function drawArticulatedCustomCharacter2D(
         const nextBrim: BlueprintCustomShape = { ...hs };
         if (hk === 'polygon' && Array.isArray(hs.points) && hs.points.length > 0) {
           nextBrim.points = hs.points.map((pt) =>
-            Array.isArray(pt) && pt.length >= 2 ? [pt[0], pt[1] + dyBrim] : pt,
+            Array.isArray(pt) && pt.length >= 2
+              ? [pt[0], pt[1] + dyBrim]
+              : pt && typeof pt === 'object' && 'y' in pt && typeof (pt as { y: unknown }).y === 'number'
+                ? { ...(pt as { x?: number; y: number }), y: (pt as { y: number }).y + dyBrim }
+                : pt,
           ) as BlueprintCustomShape['points'];
         } else if (typeof nextBrim.y === 'number' && Number.isFinite(nextBrim.y)) {
           nextBrim.y = nextBrim.y + dyBrim;
         } else if (typeof nextBrim.cy === 'number' && Number.isFinite(nextBrim.cy)) {
           nextBrim.cy = nextBrim.cy + dyBrim;
         } else {
-          nextBrim.y = hb.cy + dyBrim;
+          // Path/bezier SVG `d` coords already encode their vertical offset from origin (0),
+          // so omitted `y`/`cy` must be set to `dyBrim`, NOT `hb.cy + dyBrim` (which double-shifts!).
+          nextBrim.y = hk === 'path' || hk === 'bezier' || hk === 'polygon' ? dyBrim : hb.cy + dyBrim;
         }
         return nextBrim;
       }
@@ -38243,6 +38285,10 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           (typeof sh.parallaxSpeed === 'number' && Number.isFinite(sh.parallaxSpeed) && sh.parallaxSpeed >= 0.8),
       ),
   );
+  const effectiveGlowIntensity =
+    typeof shot.lighting?.glowIntensity === 'number' && Number.isFinite(shot.lighting.glowIntensity)
+      ? Math.max(0.2, Math.min(2.0, shot.lighting.glowIntensity))
+      : glowIntensity;
   const bgVolumetricOpts: VolumetricShadingOptions = {
     enabled: effectiveSceneRenderMode === 'volumetric_25d',
     lightDir: shotLightDir,
@@ -38267,7 +38313,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       metallicAccent,
       globalSec,
       pulse,
-      glowIntensity,
+      effectiveGlowIntensity,
       sceneProgress,
       camFrame.parallaxBoost,
       {
@@ -38279,6 +38325,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       },
     );
     bgCtx.restore();
+    // Sync non-parallax background custom shapes shading to real resolved sky lighting
+    bgVolumetricOpts.rimColor = bgLighting.rimColor;
+    bgVolumetricOpts.isDaylight = bgLighting.isDaylight;
     if (shot.backgroundShapes && shot.backgroundShapes.length > 0 && !hasExplicitBgParallax) {
       const hasTopBadge = Boolean(
         shot.badge && shot.badge.trim() && !/^(?:shot|scene)\s*\d+$/i.test(shot.badge.trim()),
@@ -38501,6 +38550,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       lightColor: skyLightPalette.dominantLightColor,
       isWarmSky: skyLightPalette.isWarmSky,
       hasExplicitMoodShafts: Boolean(effectiveLightingMood && effectiveLightingMood !== 'auto'),
+      glowIntensity: effectiveGlowIntensity,
     });
   }
   // Subtle subject-separation contrast ducking behind active characters on non-white stages
@@ -38542,6 +38592,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     accent: accentColor,
     metallic: metallicAccent,
     topHeaderClearY,
+    glowIntensity: effectiveGlowIntensity,
   });
   if (shot.particleEmitters && shot.particleEmitters.length > 0) {
     ctx.save();
@@ -43346,6 +43397,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         }
       }
 
+      if (hasLightningEffect) {
+        const strikeState = computeLightningStrikeState(globalSec);
+        if (strikeState.flashEnv > 0.1) {
+          const strikeWorldDirX = (strikeState.cycleIdx % 2 === 0 ? -1 : 1) * 0.85;
+          spills.push({
+            color: '#BAE6FD',
+            opacity: Math.max(0.18, Math.min(0.42, strikeState.flashEnv * 0.36 * effectiveGlowIntensity)),
+            worldDirX: strikeWorldDirX,
+          });
+        }
+      }
+
       sc.envRimSpills = spills.length > 0 ? spills : undefined;
     });
   }
@@ -44313,53 +44376,60 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   // Renders cleanly IN FRONT of grounded characters & props while keeping name pills & HUD ON TOP!
   if (shot.backgroundShapes && shot.backgroundShapes.length > 0 && (bgParallaxShared || hasFgCoverBgShapes)) {
     ctx.restore();
-    ctx.save();
-    if (bgParallaxShared) {
-      if (Math.abs(camFrame.rotationRad) > 0.0001) {
-        ctx.translate(camFrame.pivotX, camFrame.pivotY);
-        ctx.rotate(camFrame.rotationRad);
-        ctx.translate(-camFrame.pivotX, -camFrame.pivotY);
-      }
-    } else {
-      applyCinematicCameraTransform(ctx, camFrame, camFrame.stageScale);
-    }
     const fgTopBadge =
       bgParallaxShared?.hasTopBadge ??
       Boolean(shot.badge && shot.badge.trim() && !/^(?:shot|scene)\s*\d+$/i.test(shot.badge.trim()));
-    drawBackgroundCustomShapes(
-      ctx,
-      width,
-      height,
-      shot.backgroundShapes,
-      accentColor,
-      localSec,
-      globalSec,
-      fgTopBadge,
-      bgParallaxShared?.baseDriftX ?? 0,
-      bgParallaxShared?.baseDriftY ?? 0,
-      bgParallaxShared ? camFrame.stageScale - 1 : 0,
-      camFrame.pivotX,
-      camFrame.pivotY,
-      bgParallaxShared ? 1.0 : 0,
-      fgAlpha,
-      {
-        horizonColor: skyLightPalette.horizonColor,
-        rimColor: bgLighting.rimColor,
-        isDaylight: bgLighting.isDaylight,
-        enabled: !isPureWhiteBlankCanvas,
-      },
-      'fg_cover',
-      {
-        topBrandText: !shot.hideHud ? brandName : '',
-        clipDecorBelowY: !hideHudMode && topHeaderClearY > 0 ? topHeaderClearY + 14 : undefined,
-        clipDecorAboveY: !shot.hideCaption && !hideHudMode ? height * 0.778 - 12 : undefined,
-        allowParallaxWrap:
-          camFrame.cameraAngle === 'orbit360' ||
-          /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
-      },
-      sceneVolumetricOpts,
-    );
-    ctx.restore();
+    const renderFgCoverStage = (fgCtx: CanvasRenderingContext2D) => {
+      fgCtx.save();
+      if (bgParallaxShared) {
+        if (Math.abs(camFrame.rotationRad) > 0.0001) {
+          fgCtx.translate(camFrame.pivotX, camFrame.pivotY);
+          fgCtx.rotate(camFrame.rotationRad);
+          fgCtx.translate(-camFrame.pivotX, -camFrame.pivotY);
+        }
+      } else {
+        applyCinematicCameraTransform(fgCtx, camFrame, camFrame.stageScale);
+      }
+      drawBackgroundCustomShapes(
+        fgCtx,
+        width,
+        height,
+        shot.backgroundShapes!,
+        accentColor,
+        localSec,
+        globalSec,
+        fgTopBadge,
+        bgParallaxShared?.baseDriftX ?? 0,
+        bgParallaxShared?.baseDriftY ?? 0,
+        bgParallaxShared ? camFrame.stageScale - 1 : 0,
+        camFrame.pivotX,
+        camFrame.pivotY,
+        bgParallaxShared ? 1.0 : 0,
+        fgAlpha,
+        {
+          horizonColor: skyLightPalette.horizonColor,
+          rimColor: bgLighting.rimColor,
+          isDaylight: bgLighting.isDaylight,
+          enabled: !isPureWhiteBlankCanvas,
+        },
+        'fg_cover',
+        {
+          topBrandText: !shot.hideHud ? brandName : '',
+          clipDecorBelowY: !hideHudMode && topHeaderClearY > 0 ? topHeaderClearY + 14 : undefined,
+          clipDecorAboveY: !shot.hideCaption && !hideHudMode ? height * 0.778 - 12 : undefined,
+          allowParallaxWrap:
+            camFrame.cameraAngle === 'orbit360' ||
+            /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
+        },
+        sceneVolumetricOpts,
+      );
+      fgCtx.restore();
+    };
+    if (camFrame.dofBlurFgPx > 0.45) {
+      renderWithMobileSafeBlur(ctx, width, height, camFrame.dofBlurFgPx, renderFgCoverStage);
+    } else {
+      renderFgCoverStage(ctx);
+    }
     ctx.save();
     applyCinematicCameraTransform(ctx, camFrame, camFrame.stageScale);
   }
@@ -44950,6 +45020,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       height,
       mood: effectiveLightingMood,
       globalSec,
+      glowIntensity: effectiveGlowIntensity,
+    });
+  }
+  if (shot.ambientEffect === 'lightning') {
+    drawLightningFlashOverlay({
+      ctx,
+      width,
+      height,
+      globalSec,
+      glowIntensity: effectiveGlowIntensity,
     });
   }
   if (shot.customOverride?.colorGrade) {

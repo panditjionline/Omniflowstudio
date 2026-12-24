@@ -450,7 +450,22 @@ test('Fix 1 scene: lockFeetToGround:true aligns prop bottom edge to stage footY 
     `Grounded shoe bottom (${shoeDraw.maxY.toFixed(1)}) should align with character foot bottom (${charFootBottomY.toFixed(1)})`,
   );
 
-  const expectedCamY88 = 998.4 + 1.879 + (height * 0.88 - 998.4) * 1.03456;
+  const activeCam = computeCinematicCameraFrame({
+    width,
+    height,
+    shot: {
+      sceneType: 'cartoon_story',
+      narration: 'जूते और उड़ता पत्थर',
+      background: 'blank_canvas',
+      hideHud: true,
+      hideCaption: true,
+    },
+    sceneProgress: 0.4,
+    pulse: baseDriver.energyPulse,
+    globalSec: 0.4,
+  });
+  const expectedCamY88 =
+    activeCam.pivotY + activeCam.offsetY + (height * 0.88 - activeCam.pivotY) * activeCam.stageScale;
   const falseCenterY = (falseLockDraw.minY + falseLockDraw.maxY) * 0.5;
   const undefCenterY = (undefLockDraw.minY + undefLockDraw.maxY) * 0.5;
   assert.ok(
@@ -706,3 +721,170 @@ test('Fix 4 defaults & parser: default FPS is 30 across renderer/presets and cam
     assert.equal(shot?.props?.[1]?.lockFeetToGround, false);
   }
 });
+
+test('Regression: synthesized parametric character hair path sits snugly on head without double-Y offset', () => {
+  const width = 1080;
+  const height = 1920;
+  let tf = [1, 0, 0, 1, 0, 0];
+  let pts: Array<{ x: number; y: number }> = [];
+  const stack: number[][] = [];
+  const draws: Array<{ fill: string; minY: number; maxY: number; tf5: number }> = [];
+  let curFill = '';
+  const mapPt = (x: number, y: number) => ({
+    x: tf[0] * x + tf[2] * y + tf[4],
+    y: tf[1] * x + tf[3] * y + tf[5],
+  });
+  const mul = (a: number[], b: number[]) => [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+  const ctx: any = {
+    canvas: { width, height, getContext: () => ctx },
+    save() {
+      stack.push([...tf]);
+    },
+    restore() {
+      if (stack.length) tf = stack.pop()!;
+    },
+    translate(x: number, y: number) {
+      tf = mul(tf, [1, 0, 0, 1, x, y]);
+    },
+    scale(x: number, y: number) {
+      tf = mul(tf, [x, 0, 0, y, 0, 0]);
+    },
+    rotate(r: number) {
+      const c = Math.cos(r);
+      const s = Math.sin(r);
+      tf = mul(tf, [c, s, -s, c, 0, 0]);
+    },
+    transform(a: number, b: number, c: number, d: number, e: number, f: number) {
+      tf = mul(tf, [a, b, c, d, e, f]);
+    },
+    setTransform(a: any, b?: any, c?: any, d?: any, e?: any, f?: any) {
+      tf = typeof a === 'number' ? [a, b, c, d, e, f] : [1, 0, 0, 1, 0, 0];
+    },
+    setLineDash() {},
+    beginPath() {
+      pts = [];
+    },
+    closePath() {},
+    moveTo(x: number, y: number) {
+      pts.push(mapPt(x, y));
+    },
+    lineTo(x: number, y: number) {
+      pts.push(mapPt(x, y));
+    },
+    quadraticCurveTo(cx: number, cy: number, x: number, y: number) {
+      pts.push(mapPt(cx, cy), mapPt(x, y));
+    },
+    bezierCurveTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number) {
+      pts.push(mapPt(c1x, c1y), mapPt(c2x, c2y), mapPt(x, y));
+    },
+    arc(x: number, y: number, r: number) {
+      pts.push(mapPt(x - r, y - r), mapPt(x + r, y + r));
+    },
+    arcTo() {},
+    ellipse(x: number, y: number, rx: number, ry: number) {
+      pts.push(mapPt(x - rx, y - ry), mapPt(x + rx, y + ry));
+    },
+    rect(x: number, y: number, w: number, h: number) {
+      pts.push(mapPt(x, y), mapPt(x + w, y + h));
+    },
+    roundRect(x: number, y: number, w: number, h: number) {
+      pts.push(mapPt(x, y), mapPt(x + w, y + h));
+    },
+    clip() {},
+    fill() {
+      if (pts.length > 0) {
+        const ys = pts.map((p) => p.y);
+        draws.push({
+          fill: curFill,
+          minY: Math.min(...ys),
+          maxY: Math.max(...ys),
+          tf5: tf[5],
+        });
+      }
+    },
+    stroke() {},
+    fillRect() {},
+    strokeRect() {},
+    clearRect() {},
+    fillText() {},
+    strokeText() {},
+    measureText: (t: string) => ({ width: t.length * 10 }),
+    createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => ({
+      tag: `lin(${Math.round(x0)},${Math.round(y0)}->${Math.round(x1)},${Math.round(y1)})`,
+      addColorStop() {},
+    }),
+    createRadialGradient: (x0: number, y0: number, _r0: number, _x1: number, _y1: number, r1: number) => ({
+      tag: `rad(${Math.round(x0)},${Math.round(y0)},r=${Math.round(r1)})`,
+      addColorStop() {},
+    }),
+    get fillStyle() {
+      return curFill;
+    },
+    set fillStyle(v: any) {
+      curFill = typeof v === 'string' ? v : v?.tag || 'grad';
+    },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    lineWidth: 1,
+    lineCap: 'round',
+    lineJoin: 'round',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    font: '16px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+  };
+
+  drawBlueprint2dScene({
+    ctx,
+    width,
+    height,
+    shot: {
+      id: 's_hair',
+      durationSec: 4,
+      sceneType: 'storm_night',
+      characters: [
+        {
+          id: 'arjun',
+          name: 'Arjun',
+          x: 0.5,
+          y: 0.84,
+          scale: 1.05,
+          lockFeetToGround: true,
+          outfitColor: '#1E3A8A',
+          accentColor: '#38BDF8',
+          skinTone: '#F5C7A5',
+          expression: 'shocked',
+        },
+      ],
+    } as any,
+    driverState: baseDriver,
+    sceneProgress: 0.2,
+    localSec: 0.8,
+    globalSec: 0.8,
+    ...scenePalette,
+  });
+
+  const head = draws.find((d) => d.fill.startsWith('rad(-3,-63'));
+  const hair = draws.find((d) => d.fill.startsWith('lin(-5,-80'));
+  assert.ok(head, 'Expected synthesized head radial fill to render');
+  assert.ok(hair, 'Expected synthesized hair linear fill to render');
+  assert.ok(
+    Math.abs(head.tf5 - hair.tf5) < 25,
+    `Hair transform Y (${hair.tf5.toFixed(1)}) drifted too far from head (${head.tf5.toFixed(1)})`,
+  );
+  assert.ok(
+    hair.maxY > head.minY + 30,
+    `Hair bottom (${hair.maxY.toFixed(1)}) must overlap upper crown of head (top=${head.minY.toFixed(1)})`,
+  );
+});
+

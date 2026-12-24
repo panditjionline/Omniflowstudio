@@ -2721,8 +2721,8 @@ function buildAutoSfxCuesForTimeline(
   for (let i = 0; i < scenes.length; i++) {
     const sc = scenes[i];
     if (i > 0) {
-      // Soft Whoosh on scene cuts
-      cues.push({ timeSec: Math.max(0.05, sc.startSec - 0.06), kind: 'whoosh', volume: 0.14 });
+      // Audible cinematic Whoosh on scene cuts
+      cues.push({ timeSec: Math.max(0.05, sc.startSec - 0.06), kind: 'whoosh', volume: 0.30 });
     }
     const isVedicBellShot =
       sc.context === 'vedic_upay' ||
@@ -2744,20 +2744,20 @@ function buildAutoSfxCuesForTimeline(
       sc.context === 'vedic_wealth';
 
     if (isVedicBellShot) {
-      cues.push({ timeSec: sc.startSec + 0.14, kind: 'vedic_bell', volume: 0.15 });
+      cues.push({ timeSec: sc.startSec + 0.14, kind: 'vedic_bell', volume: 0.36 });
     } else if (isCosmicChimeShot) {
-      cues.push({ timeSec: sc.startSec + 0.12, kind: 'cosmic_chime', volume: 0.14 });
+      cues.push({ timeSec: sc.startSec + 0.12, kind: 'cosmic_chime', volume: 0.32 });
     } else if (isRisingRevealShot) {
-      cues.push({ timeSec: sc.startSec + 0.08, kind: 'rising_tone', volume: 0.14 });
+      cues.push({ timeSec: sc.startSec + 0.08, kind: 'rising_tone', volume: 0.32 });
     } else if (
       sc.scene.layoutMode === 'split_compare' ||
       sc.scene.layoutMode === 'bullet_list_123' ||
       sc.context === 'cta'
     ) {
-      cues.push({ timeSec: sc.startSec + 0.14, kind: 'pop', volume: 0.14 });
+      cues.push({ timeSec: sc.startSec + 0.14, kind: 'pop', volume: 0.28 });
     }
 
-    // Action-synced subtle auto-SFX (jumping/flying -> whoosh, walking -> footsteps) unless shot authored explicit sfx
+    // Action & weather-synced auto-SFX unless shot authored explicit sfx
     const bpShot = sc.scene.customAnim?.blueprintShot;
     const hasExplicitShotSfx = Boolean(
       (bpShot?.sfx && bpShot.sfx !== 'none') ||
@@ -2765,19 +2765,35 @@ function buildAutoSfxCuesForTimeline(
         (sc.scene.customAnim?.sfx && sc.scene.customAnim.sfx !== 'none') ||
         (sc.scene.customAnim?.sfxCue && sc.scene.customAnim.sfxCue !== 'none'),
     );
+    if (!hasExplicitShotSfx && bpShot?.ambientEffect === 'lightning') {
+      // Sync thunder rumbles with the deterministic 3.2s lightning strike cycle (strike peaks ~phase 0.15)
+      const cycleLen = 3.2;
+      const shotEndSec = sc.startSec + sc.durationSec;
+      const firstCycle = Math.floor(sc.startSec / cycleLen);
+      for (let cyc = firstCycle; cyc * cycleLen < shotEndSec; cyc++) {
+        const strikeSec = cyc * cycleLen + cycleLen * 0.14;
+        if (strikeSec >= sc.startSec - 0.1 && strikeSec <= shotEndSec - 0.2) {
+          cues.push({
+            timeSec: Math.max(0.05, strikeSec),
+            kind: 'thunder',
+            volume: 0.52,
+          });
+        }
+      }
+    }
     if (!hasExplicitShotSfx && bpShot?.characters && bpShot.characters.length > 0) {
       const hasJumpOrFly = bpShot.characters.some(
         (c) => c.action === 'jumping' || c.action === 'flying',
       );
       const hasWalking = bpShot.characters.some((c) => c.action === 'walking');
       if (hasJumpOrFly) {
-        cues.push({ timeSec: Math.max(0.06, sc.startSec + 0.22), kind: 'whoosh', volume: 0.16 });
+        cues.push({ timeSec: Math.max(0.06, sc.startSec + 0.22), kind: 'whoosh', volume: 0.36 });
       } else if (hasWalking) {
         cues.push({
           timeSec: Math.max(0.06, sc.startSec + 0.14),
           kind: 'footsteps',
           durationSec: sc.durationSec,
-          volume: 0.14,
+          volume: 0.30,
         });
       }
     }

@@ -1837,7 +1837,7 @@ export async function buildMasterStudioAudioMix(
 
         if (t < Math.min(speechEnd, safeTotalDur - 0.05) && isSpeaking !== prevSpeaking) {
           sfxBus.gain.setTargetAtTime(
-            isSpeaking ? 0.30 : 1.0,
+            isSpeaking ? 0.62 : 1.0,
             t,
             isSpeaking ? 0.055 : 0.16,
           );

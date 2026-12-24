@@ -126,6 +126,7 @@ export interface MasterBlueprintGlobalPatch {
   };
   lighting?: {
     glowIntensity?: number;
+    volumetricLayers?: number;
   };
   captionStyle?: {
     pillStyle?: BrandCaptionPillStyle;
@@ -3961,7 +3962,8 @@ CRITICAL INTENT-FIRST, CUSTOM-FIRST & ANTI-PRESET RULES:
    - transition: "cut"|"smooth_fade"|"slide_left"|"zoom_through"|"flash_impact"|"wipe_right"|"wipe_up"|"iris_circle"|"whip_pan"|"glitch_cut"|"blur_dissolve"
    - cameraMove: "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"beat_pulse"|"orbit360" | cameraAngle: "eye_level"|"top_bird_eye"|"high_angle"|"low_angle_hero"|"dutch_tilt"|"orbit360"|"wide"|"medium"|"close_up"|"low_angle"|"over_shoulder" (plus optional pitchDeg -45..60, rollDeg -25..25, fromOrbitDeg, toOrbitDeg, targetX, targetY)
    - lightingMood: "auto"|"daylight"|"golden_hour"|"dramatic_night"|"neon"|"divine_glow" | depthPreset: "flat_2d"|"subtle_parallax"|"cinema_25d"|"deep_diorama"|"isometric_stage"
-   - ambientEffect: "none"|"sun_dust"|"rain"|"snow"|"sparks"|"petals"|"speed_lines"|"flower_shower"|"lightning"|"fireflies"|"divine_aura"|"confetti"|"mist"${savedLibraryNote}
+   - ambientEffect: "none"|"sun_dust"|"rain"|"snow"|"sparks"|"petals"|"speed_lines"|"flower_shower"|"lightning"|"fireflies"|"divine_aura"|"confetti"|"mist"
+   - CINEMATIC DIRECTION (use actively so videos feel alive, NEVER flat): set renderMode: "volumetric_25d", lighting: { glowIntensity: 1.0-1.4, volumetricLayers: 2-4 }, rimLightIntensity (0.65-1.0), depthOfField: { focusZ: 0, blurPx: 3.5-5.5 } (include foreground silhouettes at zIndex >= 50 or parallaxSpeed >= 0.9 for bokeh depth!), varied cameraKeyframes[] with dramatic zoom/angle shifts (1.0 -> 1.32, low_angle/dutch_tilt/close_up), ambient particleEmitters[], synced sfx ("thunder" with lightning, "whoosh" on cuts/jumps, "temple_bell", "impact_boom"), and subtle customOverride.colorGrade.${savedLibraryNote}
 
 Output JSON schema (include ONLY the top-level keys needed for the user's request):
 {
@@ -3974,9 +3976,9 @@ Output JSON schema (include ONLY the top-level keys needed for the user's reques
   "fullBlueprint": { "assetLibrary": {}, "shots": [] },
   "globalPatch": {
     "style": { "name": "...", "primaryBg": "#...", "secondaryBg": "#...", "accentGlow": "#..." },
-    "lighting": { "glowIntensity": 0.9 },
+    "lighting": { "glowIntensity": 1.15, "volumetricLayers": 3 },
     "captionStyle": { "pillStyle": "glass_cinema" },
-    "format": { "aspectRatio": "9:16", "resolution": "1080p", "fps": 60 },
+    "format": { "aspectRatio": "9:16", "resolution": "1080p", "fps": 30 },
     "audio": { "voiceMode": "hi_madhur_male", "bgmMode": "cinematic_rise" }
   }
 }`;
@@ -4082,10 +4084,16 @@ User Instruction: ${cleanInstruction}${params.referenceImage ? '\n[Reference scr
             if (Object.keys(cleanStyle).length > 0) aiGlobalPatch.style = cleanStyle;
           }
           if (isPlainRecord(gp.lighting)) {
+            const cleanLighting: NonNullable<MasterBlueprintGlobalPatch['lighting']> = {};
             const glow = gp.lighting.glowIntensity;
             if (typeof glow === 'number' && Number.isFinite(glow)) {
-              aiGlobalPatch.lighting = { glowIntensity: Math.max(0.2, Math.min(1.5, glow)) };
+              cleanLighting.glowIntensity = Math.max(0.2, Math.min(1.8, glow));
             }
+            const volLayers = gp.lighting.volumetricLayers;
+            if (typeof volLayers === 'number' && Number.isFinite(volLayers)) {
+              cleanLighting.volumetricLayers = Math.max(0, Math.min(6, Math.round(volLayers)));
+            }
+            if (Object.keys(cleanLighting).length > 0) aiGlobalPatch.lighting = cleanLighting;
           }
           if (isPlainRecord(gp.captionStyle)) {
             const ps = pickEnum(gp.captionStyle.pillStyle, VALID_PILL_STYLES);
@@ -5821,7 +5829,7 @@ RULES:
         "background": "blank_canvas",
         "canvasBaseColor": "#0f172a",
         "canvasGradient": { "type": "linear", "angleDeg": 180, "stops": [{ "offset": 0, "color": "#..." }, { "offset": 1, "color": "#..." }] },
-        "backgroundShapes": [ /* 12 to 24 layered shapes in 0..100% coords with true 2.5D parallaxSpeed (0.0 sky -> 0.3 far -> 0.7 mid -> 1.2 foreground), multi-stop linear/radial fillGradient, soft shadowBlur glow, opacity (0..1), zIndex, and motion ("wave"|"sway") */ ]
+        "backgroundShapes": [ /* 14 to 24 layered shapes in 0..100% coords with true 2.5D parallaxSpeed (0.0 sky -> 0.3 far -> 0.7 mid -> 1.15 foreground bokeh silhouettes at zIndex >= 50), multi-stop linear/radial fillGradient, soft shadowBlur glow accents, opacity (0..1), zIndex, and motion ("wave"|"sway") */ ]
       }
     },
     "characters": {

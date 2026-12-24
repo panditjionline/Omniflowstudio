@@ -1281,16 +1281,21 @@ export function computeCinematicCameraFrame(params: {
   const eased = clamp(evaluateBlueprintEasing(sceneProgress, effectiveEasing), 0, 1);
   const depthMetrics = resolveDepthPresetMetrics(shot.depthPreset);
   const isStaticCamera = move === 'static_crisp' || move === 'static';
-  // Organic micro-handheld camera breathing drift (0.15% amplitude, suppressed on static_crisp)
+  // Organic micro-handheld camera breathing drift (0.28% amplitude, suppressed on static_crisp)
   const driftX = isStaticCamera
     ? 0
-    : (Math.sin(globalSec * 0.72) * 0.65 + Math.sin(globalSec * 1.47 + 1.1) * 0.35) * width * 0.0015;
+    : (Math.sin(globalSec * 0.72) * 0.65 + Math.sin(globalSec * 1.47 + 1.1) * 0.35) * width * 0.0028;
   const driftY = isStaticCamera
     ? 0
-    : (Math.cos(globalSec * 0.61 + 0.5) * 0.7 + Math.sin(globalSec * 1.19) * 0.3) * height * 0.0015;
+    : (Math.cos(globalSec * 0.61 + 0.5) * 0.7 + Math.sin(globalSec * 1.19) * 0.3) * height * 0.0028;
   const driftRollRad = isStaticCamera
     ? 0
-    : Math.sin(globalSec * 0.53 + 0.9) * ((0.08 * Math.PI) / 180);
+    : Math.sin(globalSec * 0.53 + 0.9) * ((0.14 * Math.PI) / 180);
+  // Deterministic lightning strike camera-shake jolt (damped 4-10px micro-impulse)
+  const lightningStrikeState =
+    shot.ambientEffect === 'lightning' ? computeLightningStrikeState(globalSec) : null;
+  const strikeShakeX = lightningStrikeState ? lightningStrikeState.shakeX : 0;
+  const strikeShakeY = lightningStrikeState ? lightningStrikeState.shakeY : 0;
 
   // Angle preset defaults for 2.5D pitch / roll / orbit
   const presetPitchDeg =
@@ -1584,11 +1589,11 @@ export function computeCinematicCameraFrame(params: {
       const pivotY = hasDutchZoomTilt ? height * 0.68 : height * 0.5;
       const maxPanX = width * Math.max(0.45, 0.58 * stageScale);
       const maxPanY = height * Math.max(0.45, 0.62 * stageScale);
-      const offsetX = clamp(focusShiftX + driftX, -maxPanX, maxPanX);
+      const offsetX = clamp(focusShiftX + driftX + strikeShakeX, -maxPanX, maxPanX);
       const dutchCaptionSafeLiftY = hasDutchZoomTilt
         ? -Math.min(height * 0.11, height * (stageScale - 1.0) * 0.28 + Math.abs(rotDeg) * 1.1)
         : 0;
-      const offsetY = clamp(focusShiftY + driftY + dutchCaptionSafeLiftY, -maxPanY, maxPanY);
+      const offsetY = clamp(focusShiftY + driftY + dutchCaptionSafeLiftY + strikeShakeY, -maxPanY, maxPanY);
       const panMarginPad = 1 + Math.max(Math.abs(offsetX) / Math.max(1, width), Math.abs(offsetY) / Math.max(1, height)) * 1.15;
       const bgScale = Math.max(1.04 * rotBgPad * fx25d.orbitBgPad, stageScale * rotBgPad * fx25d.orbitBgPad, panMarginPad);
 
@@ -1683,25 +1688,25 @@ export function computeCinematicCameraFrame(params: {
   if (move === 'static_crisp' || move === 'static') {
     moveScale = 1.0;
   } else if (move === 'zoom_out' || move === 'zoom_out_reveal') {
-    moveScale = 1.18 - eased * 0.16;
+    moveScale = 1.22 - eased * 0.20;
   } else if (move === 'zoom_in' || move === 'dolly_in' || move === 'push_in') {
-    moveScale = 1.0 + eased * 0.18;
+    moveScale = 1.0 + eased * 0.22;
   } else if (move === 'pan_left') {
-    moveScale = 1.14;
-    moveOffsetX = (0.5 - eased) * width * 0.105 * depthMetrics.stageParallax;
+    moveScale = 1.16;
+    moveOffsetX = (0.5 - eased) * width * 0.125 * depthMetrics.stageParallax;
   } else if (move === 'pan_right' || move === 'executive_pan') {
-    moveScale = 1.14;
-    moveOffsetX = (eased - 0.5) * width * 0.105 * depthMetrics.stageParallax;
+    moveScale = 1.16;
+    moveOffsetX = (eased - 0.5) * width * 0.125 * depthMetrics.stageParallax;
   } else if (move === 'parallax_glide') {
-    moveScale = 1.10 + eased * 0.06;
-    moveOffsetX = (eased - 0.5) * width * 0.068 * depthMetrics.stageParallax;
-    moveOffsetY = (0.5 - eased) * height * 0.048 * depthMetrics.stageParallax;
+    moveScale = 1.12 + eased * 0.08;
+    moveOffsetX = (eased - 0.5) * width * 0.085 * depthMetrics.stageParallax;
+    moveOffsetY = (0.5 - eased) * height * 0.06 * depthMetrics.stageParallax;
   } else if (move === 'beat_pulse' || move === 'kinetic_push') {
-    moveScale = 1.03 + eased * 0.11 + pulse * 0.036;
+    moveScale = 1.04 + eased * 0.14 + pulse * 0.048;
   } else if (move === 'orbit360' || move === 'orbit_360' || move === '360_orbit') {
-    moveScale = 1.08 + Math.sin(eased * Math.PI) * 0.055;
+    moveScale = 1.10 + Math.sin(eased * Math.PI) * 0.07;
   } else {
-    moveScale = 1.0 + eased * 0.135;
+    moveScale = 1.0 + eased * 0.18;
   }
 
   // 2. Angle preset modifiers
@@ -1853,8 +1858,8 @@ export function computeCinematicCameraFrame(params: {
   // Compute safe pan offset, then clamp pan_left / pan_right / orbit360 so active subjects remain inside safe margins
   const rawPanMaxX = Math.max(width * 0.08, (bgScale - 1) * width * 0.42);
   const rawPanMaxY = Math.max(height * 0.08, (bgScale - 1) * height * 0.42);
-  let offsetX = clamp(moveOffsetX + speakerFocusAdj.panOffsetX + targetOffsetX + driftX, -rawPanMaxX, rawPanMaxX);
-  const offsetY = clamp(moveOffsetY + verticalShiftY + driftY, -rawPanMaxY, rawPanMaxY);
+  let offsetX = clamp(moveOffsetX + speakerFocusAdj.panOffsetX + targetOffsetX + driftX + strikeShakeX, -rawPanMaxX, rawPanMaxX);
+  const offsetY = clamp(moveOffsetY + verticalShiftY + driftY + strikeShakeY, -rawPanMaxY, rawPanMaxY);
 
   const isPanOrOrbit =
     move === 'pan_left' ||
@@ -2283,6 +2288,86 @@ export function drawLightingMoodAtmosphere(params: {
   ctx.restore();
 }
 
+export interface LightningStrikeState {
+  cycleIdx: number;
+  cyclePhase: number;
+  flashEnv: number;
+  shakeX: number;
+  shakeY: number;
+  isStrike: boolean;
+}
+
+/**
+ * Shared deterministic double-flicker storm lightning envelope driving bolt bloom,
+ * subtle full-frame screen flash, character electric rim spikes, and damped camera-shake jolts.
+ */
+export function computeLightningStrikeState(globalSec: number): LightningStrikeState {
+  const safeSec = Number.isFinite(globalSec) ? Math.max(0, globalSec) : 0;
+  const cycleLen = 3.2;
+  const cycleIdx = Math.floor(safeSec / cycleLen);
+  const cyclePhase = (safeSec % cycleLen) / cycleLen;
+  // Dramatic double-flicker strike across phase 0.12..0.29 of each storm cycle
+  let flashEnv = 0;
+  if (cyclePhase > 0.12 && cyclePhase < 0.29) {
+    const primary =
+      cyclePhase < 0.21
+        ? Math.sin(((cyclePhase - 0.12) / 0.09) * Math.PI) * (0.72 + 0.28 * Math.sin(cyclePhase * 165))
+        : 0;
+    const aftershock =
+      cyclePhase > 0.205 && cyclePhase < 0.29
+        ? Math.sin(((cyclePhase - 0.205) / 0.085) * Math.PI) * 0.78
+        : 0;
+    flashEnv = clamp(Math.max(primary, aftershock), 0, 1);
+  }
+  const isStrike = flashEnv > 0.08;
+  // Damped 4-10px camera-shake jolt during active strike
+  const joltAmp = isStrike ? (4 + 6 * flashEnv) * flashEnv : 0;
+  const dirSign = detHash(cycleIdx * 13.7 + 3) > 0.5 ? 1 : -1;
+  const shakeX = isStrike
+    ? Math.sin(safeSec * 72 + cycleIdx * 1.9) * joltAmp * dirSign
+    : 0;
+  const shakeY = isStrike
+    ? Math.cos(safeSec * 89 + cycleIdx * 3.1) * joltAmp * 0.72
+    : 0;
+  return { cycleIdx, cyclePhase, flashEnv, shakeX, shakeY, isStrike };
+}
+
+/**
+ * Post-stage atmospheric lightning flash veil (strictly <= 0.30 alpha, additive screen pass)
+ * illuminating both sky and subjects simultaneously during active strikes.
+ */
+export function drawLightningFlashOverlay(params: {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  globalSec: number;
+  glowIntensity?: number;
+}): void {
+  const { ctx, width, height, globalSec, glowIntensity = 1.0 } = params;
+  const state = computeLightningStrikeState(globalSec);
+  if (state.flashEnv <= 0.06) return;
+  const glowMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.4, 1.8);
+  const veilAlpha = Math.min(0.3, state.flashEnv * 0.22 * glowMul);
+  const skyOriginX = width * (0.14 + detHash(state.cycleIdx * 17.3 + 5) * 0.72);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  const radialFlash = ctx.createRadialGradient(
+    skyOriginX,
+    height * 0.08,
+    Math.min(width, height) * 0.03,
+    skyOriginX,
+    height * 0.28,
+    Math.max(width, height) * 0.92,
+  );
+  radialFlash.addColorStop(0, `rgba(224, 242, 254, ${Math.min(0.3, veilAlpha * 1.15).toFixed(3)})`);
+  radialFlash.addColorStop(0.45, `rgba(125, 211, 252, ${(veilAlpha * 0.56).toFixed(3)})`);
+  radialFlash.addColorStop(1, `rgba(14, 165, 233, ${(veilAlpha * 0.16).toFixed(3)})`);
+  ctx.fillStyle = radialFlash;
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+}
+
 /**
  * Lightweight post-stage directional rim/mood wash rendered AFTER characters & props
  * (strictly beneath HUD/captions) so `lightingMood` unifies subjects and stage at 60 FPS
@@ -2294,37 +2379,39 @@ export function drawPostStageLightingMoodWash(params: {
   height: number;
   mood: BlueprintLightingMood | undefined;
   globalSec: number;
+  glowIntensity?: number;
 }): void {
-  const { ctx, width, height, mood, globalSec } = params;
+  const { ctx, width, height, mood, globalSec, glowIntensity = 1.0 } = params;
   if (!mood || mood === 'auto') return;
+  const gMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.45, 1.65);
 
   ctx.save();
   if (mood === 'golden_hour') {
     const rim = ctx.createLinearGradient(width, 0, 0, height);
-    rim.addColorStop(0, 'rgba(251, 146, 60, 0.15)');
-    rim.addColorStop(0.55, 'rgba(245, 158, 11, 0.05)');
-    rim.addColorStop(1, 'rgba(120, 53, 15, 0.08)');
+    rim.addColorStop(0, `rgba(251, 146, 60, ${Math.min(0.34, 0.21 * gMul).toFixed(3)})`);
+    rim.addColorStop(0.55, `rgba(245, 158, 11, ${Math.min(0.18, 0.08 * gMul).toFixed(3)})`);
+    rim.addColorStop(1, `rgba(120, 53, 15, ${Math.min(0.24, 0.13 * gMul).toFixed(3)})`);
     ctx.fillStyle = rim;
     ctx.fillRect(0, 0, width, height);
   } else if (mood === 'dramatic_night') {
     const vig = ctx.createRadialGradient(
       width * 0.5,
       height * 0.46,
-      Math.min(width, height) * 0.28,
+      Math.min(width, height) * 0.24,
       width * 0.5,
       height * 0.46,
-      Math.max(width, height) * 0.74,
+      Math.max(width, height) * 0.72,
     );
-    vig.addColorStop(0, 'rgba(30, 58, 138, 0.02)');
-    vig.addColorStop(0.68, 'rgba(15, 23, 42, 0.14)');
-    vig.addColorStop(1, 'rgba(2, 6, 23, 0.28)');
+    vig.addColorStop(0, 'rgba(30, 58, 138, 0.04)');
+    vig.addColorStop(0.64, `rgba(15, 23, 42, ${Math.min(0.34, 0.20 * gMul).toFixed(3)})`);
+    vig.addColorStop(1, `rgba(2, 6, 23, ${Math.min(0.52, 0.38 * gMul).toFixed(3)})`);
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
   } else if (mood === 'neon') {
     const split = ctx.createLinearGradient(0, height * 0.2, width, height * 0.8);
-    split.addColorStop(0, 'rgba(34, 211, 238, 0.14)');
-    split.addColorStop(0.5, 'rgba(15, 23, 42, 0.02)');
-    split.addColorStop(1, 'rgba(232, 121, 249, 0.14)');
+    split.addColorStop(0, `rgba(34, 211, 238, ${Math.min(0.32, 0.20 * gMul).toFixed(3)})`);
+    split.addColorStop(0.5, 'rgba(15, 23, 42, 0.03)');
+    split.addColorStop(1, `rgba(232, 121, 249, ${Math.min(0.32, 0.20 * gMul).toFixed(3)})`);
     ctx.fillStyle = split;
     ctx.fillRect(0, 0, width, height);
   } else if (mood === 'divine_glow') {
@@ -2335,17 +2422,17 @@ export function drawPostStageLightingMoodWash(params: {
       12,
       width * 0.5,
       height * 0.26,
-      Math.max(width, height) * 0.56 * pulse,
+      Math.max(width, height) * 0.58 * pulse,
     );
-    topGlow.addColorStop(0, 'rgba(254, 240, 138, 0.16)');
-    topGlow.addColorStop(0.55, 'rgba(251, 191, 36, 0.05)');
+    topGlow.addColorStop(0, `rgba(254, 240, 138, ${Math.min(0.34, 0.24 * gMul).toFixed(3)})`);
+    topGlow.addColorStop(0.55, `rgba(251, 191, 36, ${Math.min(0.18, 0.08 * gMul).toFixed(3)})`);
     topGlow.addColorStop(1, 'rgba(251, 191, 36, 0)');
     ctx.fillStyle = topGlow;
     ctx.fillRect(0, 0, width, height);
   } else if (mood === 'daylight') {
     const air = ctx.createLinearGradient(0, 0, width * 0.7, height * 0.8);
-    air.addColorStop(0, 'rgba(255, 251, 235, 0.12)');
-    air.addColorStop(1, 'rgba(224, 242, 254, 0.04)');
+    air.addColorStop(0, `rgba(255, 251, 235, ${Math.min(0.24, 0.15 * gMul).toFixed(3)})`);
+    air.addColorStop(1, `rgba(224, 242, 254, ${Math.min(0.12, 0.05 * gMul).toFixed(3)})`);
     ctx.fillStyle = air;
     ctx.fillRect(0, 0, width, height);
   }
@@ -2365,8 +2452,19 @@ export function drawDeterministicAmbientEffect(params: {
   accent: string;
   metallic: string;
   topHeaderClearY?: number;
+  glowIntensity?: number;
 }): void {
-  const { ctx, width, height, effect, globalSec, accent, metallic, topHeaderClearY = 0 } = params;
+  const {
+    ctx,
+    width,
+    height,
+    effect,
+    globalSec,
+    accent,
+    metallic,
+    topHeaderClearY = 0,
+    glowIntensity = 1.0,
+  } = params;
   if (!effect || effect === 'none') return;
 
   const scaleUnit = Math.max(0.85, Math.min(2.0, Math.min(width, height) / 720));
@@ -2607,52 +2705,63 @@ export function drawDeterministicAmbientEffect(params: {
       ctx.restore();
     }
   } else if (effect === 'lightning') {
-    // Periodic deterministic forked sky lightning bolts confined strictly to the upper sky (never cutting across characters/mid-frame)
-    const cycleLen = 3.2;
-    const cycleIdx = Math.floor(globalSec / cycleLen);
-    const cyclePhase = (globalSec % cycleLen) / cycleLen;
-    // Brief dramatic double-flicker strike near phase 0.14..0.28 of each storm cycle
-    const flashEnv =
-      cyclePhase > 0.13 && cyclePhase < 0.27
-        ? Math.max(
-            0,
-            Math.sin(((cyclePhase - 0.13) / 0.14) * Math.PI) *
-              (0.65 + 0.35 * Math.sin(cyclePhase * 110)),
-          )
-        : 0;
-    if (flashEnv > 0.12) {
-      // Soft atmospheric top sky illumination (subtle, never a harsh blinding white flash)
-      const skyFlash = ctx.createLinearGradient(0, 0, 0, height * 0.44);
-      skyFlash.addColorStop(0, `rgba(224, 242, 254, ${(flashEnv * 0.14).toFixed(3)})`);
-      skyFlash.addColorStop(1, 'rgba(186, 230, 253, 0)');
-      ctx.fillStyle = skyFlash;
-      ctx.fillRect(0, 0, width, height * 0.44);
-
-      // Jagged main bolt + short upper fork strictly inside top 18%..32% sky band with soft tip fade-out
+    // Cinematic double-flicker forked lightning bolts with additive bloom halos
+    const strike = computeLightningStrikeState(globalSec);
+    const { cycleIdx, flashEnv } = strike;
+    const glowMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.4, 1.8);
+    if (flashEnv > 0.08) {
       const startX = width * (0.14 + detHash(cycleIdx * 17.3 + 5) * 0.72);
-      const boltH = height * (0.18 + detHash(cycleIdx * 9.1 + 2) * 0.14);
-      const segs = 7;
+      const boltH = height * (0.36 + detHash(cycleIdx * 9.1 + 2) * 0.16);
+
+      // Additive upper sky bloom anchoring the storm discharge
+      ctx.globalCompositeOperation = 'screen';
+      const skyFlash = ctx.createRadialGradient(
+        startX,
+        0,
+        Math.min(width, height) * 0.02,
+        startX,
+        boltH * 0.35,
+        Math.max(width, height) * 0.65,
+      );
+      skyFlash.addColorStop(0, `rgba(224, 242, 254, ${Math.min(0.28, flashEnv * 0.22 * glowMul).toFixed(3)})`);
+      skyFlash.addColorStop(0.5, `rgba(56, 189, 248, ${Math.min(0.16, flashEnv * 0.12 * glowMul).toFixed(3)})`);
+      skyFlash.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      ctx.fillStyle = skyFlash;
+      ctx.fillRect(0, 0, width, height * 0.72);
+
+      // Jagged main bolt with organic multi-segment midpoint deviation
+      const segs = 9;
       const pts: Array<[number, number]> = [[startX, 0]];
       let curX = startX;
       let curY = 0;
       for (let s = 1; s <= segs; s++) {
-        const jitter = (detHash(cycleIdx * 41 + s * 7.7) - 0.5) * width * 0.065;
-        curX = clamp(curX + jitter, width * 0.08, width * 0.92);
+        const jitter = (detHash(cycleIdx * 41 + s * 7.7) - 0.5) * width * 0.085;
+        curX = clamp(curX + jitter, width * 0.07, width * 0.93);
         curY = (s / segs) * boltH;
         pts.push([curX, curY]);
       }
 
+      const bloomGrad = ctx.createLinearGradient(0, 0, 0, boltH * 1.12);
+      bloomGrad.addColorStop(0, `rgba(56, 189, 248, ${Math.min(0.45, flashEnv * 0.34 * glowMul).toFixed(3)})`);
+      bloomGrad.addColorStop(0.68, `rgba(125, 211, 252, ${Math.min(0.30, flashEnv * 0.22 * glowMul).toFixed(3)})`);
+      bloomGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+
       const outerGrad = ctx.createLinearGradient(0, 0, 0, boltH * 1.08);
-      outerGrad.addColorStop(0, `rgba(125, 211, 252, ${(flashEnv * 0.50).toFixed(3)})`);
-      outerGrad.addColorStop(0.72, `rgba(125, 211, 252, ${(flashEnv * 0.34).toFixed(3)})`);
+      outerGrad.addColorStop(0, `rgba(125, 211, 252, ${Math.min(0.85, flashEnv * 0.68 * glowMul).toFixed(3)})`);
+      outerGrad.addColorStop(0.75, `rgba(186, 230, 253, ${Math.min(0.62, flashEnv * 0.44 * glowMul).toFixed(3)})`);
       outerGrad.addColorStop(1, 'rgba(125, 211, 252, 0)');
 
       const coreGrad = ctx.createLinearGradient(0, 0, 0, boltH * 1.05);
-      coreGrad.addColorStop(0, `rgba(248, 250, 252, ${(flashEnv * 0.92).toFixed(3)})`);
-      coreGrad.addColorStop(0.75, `rgba(248, 250, 252, ${(flashEnv * 0.55).toFixed(3)})`);
-      coreGrad.addColorStop(1, 'rgba(248, 250, 252, 0)');
+      coreGrad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, flashEnv * 0.98).toFixed(3)})`);
+      coreGrad.addColorStop(0.78, `rgba(240, 249, 255, ${Math.min(0.85, flashEnv * 0.72).toFixed(3)})`);
+      coreGrad.addColorStop(1, 'rgba(240, 249, 255, 0)');
 
-      const strokeBolt = (pathPts: Array<[number, number]>, outerW: number, coreW: number) => {
+      const strokeBolt = (
+        pathPts: Array<[number, number]>,
+        bloomW: number,
+        outerW: number,
+        coreW: number,
+      ) => {
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
@@ -2660,6 +2769,9 @@ export function drawDeterministicAmbientEffect(params: {
           if (idx === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
+        ctx.strokeStyle = bloomGrad;
+        ctx.lineWidth = bloomW;
+        ctx.stroke();
         ctx.strokeStyle = outerGrad;
         ctx.lineWidth = outerW;
         ctx.stroke();
@@ -2668,19 +2780,32 @@ export function drawDeterministicAmbientEffect(params: {
         ctx.stroke();
       };
 
-      const scaleUnit = Math.max(1, Math.min(width, height) / 720);
-      strokeBolt(pts, 6.8 * scaleUnit, 2.1 * scaleUnit);
+      const boltScaleUnit = Math.max(1, Math.min(width, height) / 720);
+      strokeBolt(pts, 18 * boltScaleUnit, 7.2 * boltScaleUnit, 2.4 * boltScaleUnit);
 
-      // Short upper sky branch staying well above character heads
+      // Upper dramatic fork branch
       const branchRoot = pts[2];
       if (branchRoot) {
         const dir = detHash(cycleIdx * 23.1) > 0.5 ? 1 : -1;
         const branchPts: Array<[number, number]> = [
           branchRoot,
-          [branchRoot[0] + dir * width * 0.036, Math.min(boltH * 0.96, branchRoot[1] + boltH * 0.14)],
-          [branchRoot[0] + dir * width * 0.064, Math.min(boltH * 1.02, branchRoot[1] + boltH * 0.28)],
+          [branchRoot[0] + dir * width * 0.045, Math.min(boltH * 0.9, branchRoot[1] + boltH * 0.14)],
+          [branchRoot[0] + dir * width * 0.082, Math.min(boltH * 0.98, branchRoot[1] + boltH * 0.28)],
+          [branchRoot[0] + dir * width * 0.11, Math.min(boltH * 1.04, branchRoot[1] + boltH * 0.39)],
         ];
-        strokeBolt(branchPts, 3.8 * scaleUnit, 1.2 * scaleUnit);
+        strokeBolt(branchPts, 10 * boltScaleUnit, 4.1 * boltScaleUnit, 1.3 * boltScaleUnit);
+      }
+
+      // Secondary opposite lower fork for cinematic realism
+      const lowerRoot = pts[5];
+      if (lowerRoot) {
+        const dir2 = detHash(cycleIdx * 23.1) > 0.5 ? -1 : 1;
+        const branchPts2: Array<[number, number]> = [
+          lowerRoot,
+          [lowerRoot[0] + dir2 * width * 0.036, Math.min(boltH * 1.02, lowerRoot[1] + boltH * 0.12)],
+          [lowerRoot[0] + dir2 * width * 0.068, Math.min(boltH * 1.08, lowerRoot[1] + boltH * 0.22)],
+        ];
+        strokeBolt(branchPts2, 7.5 * boltScaleUnit, 3.0 * boltScaleUnit, 1.0 * boltScaleUnit);
       }
     }
   } else if (effect === 'fireflies') {
@@ -5340,15 +5465,25 @@ export function drawVolumetricLightShafts(
     lightColor: string;
     isWarmSky: boolean;
     hasExplicitMoodShafts?: boolean;
+    glowIntensity?: number;
   },
 ): void {
   const layers = Math.max(0, Math.min(6, Math.round(opts.volumetricLayers)));
   if (layers <= 0) return;
 
-  const { width, height, globalSec, lightColor, isWarmSky, hasExplicitMoodShafts = false } = opts;
+  const {
+    width,
+    height,
+    globalSec,
+    lightColor,
+    isWarmSky,
+    hasExplicitMoodShafts = false,
+    glowIntensity = 1.0,
+  } = opts;
   const rgb = parseFxColorRgb(lightColor) || (isWarmSky ? [255, 224, 158] : [186, 224, 255]);
   const rgbStr = `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`;
-  const intensityScale = hasExplicitMoodShafts ? 0.52 : 1.0;
+  const glowMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.35, 1.85);
+  const intensityScale = (hasExplicitMoodShafts ? 0.72 : 1.0) * glowMul;
 
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -5362,10 +5497,10 @@ export function drawVolumetricLightShafts(
     width * 0.02,
     sourceX,
     sourceY,
-    Math.max(width, height) * 0.58,
+    Math.max(width, height) * 0.62,
   );
-  sourceBloom.addColorStop(0, `rgba(${rgbStr}, ${(0.12 * intensityScale).toFixed(3)})`);
-  sourceBloom.addColorStop(0.55, `rgba(${rgbStr}, ${(0.04 * intensityScale).toFixed(3)})`);
+  sourceBloom.addColorStop(0, `rgba(${rgbStr}, ${Math.min(0.32, 0.20 * intensityScale).toFixed(3)})`);
+  sourceBloom.addColorStop(0.55, `rgba(${rgbStr}, ${Math.min(0.14, 0.07 * intensityScale).toFixed(3)})`);
   sourceBloom.addColorStop(1, `rgba(${rgbStr}, 0)`);
   ctx.fillStyle = sourceBloom;
   ctx.fillRect(0, 0, width, height);
@@ -5374,18 +5509,18 @@ export function drawVolumetricLightShafts(
   const slantDir = isWarmSky ? -1 : 1;
   for (let i = 0; i < layers; i++) {
     const frac = layers === 1 ? 0.5 : i / (layers - 1);
-    const drift = Math.sin(globalSec * (0.34 + i * 0.07) + i * 1.45) * width * 0.024;
+    const drift = Math.sin(globalSec * (0.34 + i * 0.07) + i * 1.45) * width * 0.028;
     const breath = 0.78 + 0.22 * Math.sin(globalSec * 0.55 + i * 1.9);
     const topX = (isWarmSky ? width * (0.32 + frac * 0.64) : width * (0.04 + frac * 0.64)) + drift;
-    const topW = width * (0.055 + (i % 3) * 0.024);
-    const botX = topX + slantDir * width * (0.26 + frac * 0.14);
-    const botW = topW * 2.35;
-    const shaftH = height * (0.68 + (i % 2) * 0.14);
+    const topW = width * (0.062 + (i % 3) * 0.026);
+    const botX = topX + slantDir * width * (0.28 + frac * 0.14);
+    const botW = topW * 2.45;
+    const shaftH = height * (0.72 + (i % 2) * 0.14);
 
-    const peakAlpha = clamp((0.068 - i * 0.006) * breath * intensityScale, 0.022, 0.082);
+    const peakAlpha = clamp((0.115 - i * 0.011) * breath * intensityScale, 0.045, 0.185);
     const shaftGrad = ctx.createLinearGradient(topX, 0, botX, shaftH);
     shaftGrad.addColorStop(0, `rgba(${rgbStr}, ${peakAlpha.toFixed(3)})`);
-    shaftGrad.addColorStop(0.45, `rgba(${rgbStr}, ${(peakAlpha * 0.52).toFixed(3)})`);
+    shaftGrad.addColorStop(0.45, `rgba(${rgbStr}, ${(peakAlpha * 0.56).toFixed(3)})`);
     shaftGrad.addColorStop(1, `rgba(${rgbStr}, 0)`);
 
     ctx.fillStyle = shaftGrad;
@@ -5562,17 +5697,17 @@ export function drawStudioOpticalVignette(
 ): void {
   const { width, height, isDaylight, isLightBlankCanvas } = opts;
   ctx.save();
-  const outerAlpha = isLightBlankCanvas ? 0.08 : isDaylight ? 0.22 : 0.36;
+  const outerAlpha = isLightBlankCanvas ? 0.08 : isDaylight ? 0.26 : 0.42;
   const vig = ctx.createRadialGradient(
     width * 0.5,
     height * 0.46,
-    Math.min(width, height) * 0.29,
+    Math.min(width, height) * 0.27,
     width * 0.5,
     height * 0.46,
-    Math.max(width, height) * 0.74,
+    Math.max(width, height) * 0.73,
   );
   vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(0.68, isLightBlankCanvas ? 'rgba(4, 8, 20, 0.02)' : 'rgba(4, 8, 20, 0.08)');
+  vig.addColorStop(0.66, isLightBlankCanvas ? 'rgba(4, 8, 20, 0.02)' : 'rgba(4, 8, 20, 0.11)');
   vig.addColorStop(1, `rgba(4, 8, 20, ${outerAlpha.toFixed(3)})`);
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
