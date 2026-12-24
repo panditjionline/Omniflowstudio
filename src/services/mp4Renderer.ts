@@ -18,7 +18,7 @@ export const VIDEO_ASPECT_DIMENSIONS: Record<
 
 export const MAX_TOTAL_VIDEO_DURATION_SEC = 60;
 export const MAX_REEL_SCENES = 6;
-export const DEFAULT_VIDEO_FPS = 60;
+export const DEFAULT_VIDEO_FPS = 30;
 
 export const DEFAULT_REEL_VFX: ReelVfxOptions = {
   goldenParticles: true,
@@ -1248,7 +1248,7 @@ export async function renderStoryboardToMp4(options: RenderMp4Options): Promise<
     signal,
     onProgress,
   } = options;
-  const fps = Math.max(30, options.fps || DEFAULT_VIDEO_FPS);
+  const fps = Math.max(24, options.fps || DEFAULT_VIDEO_FPS);
   const dims = VIDEO_ASPECT_DIMENSIONS[aspect];
 
   const totalDuration = Math.min(

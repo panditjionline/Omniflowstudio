@@ -9177,11 +9177,11 @@ export function CreatorRenderStudio({
       setAspectRatio(snap.aspectRatio || '9:16');
       setAspectRatioLocked(Boolean(snap.aspectRatioLocked));
       setResolution(snap.resolution || '1080p');
-      setFps(snap.fps || 60);
+      setFps(snap.fps || 30);
       saveRenderOutputPrefs({
         aspectRatio: snap.aspectRatio || '9:16',
         resolution: snap.resolution || '1080p',
-        fps: snap.fps || 60,
+        fps: snap.fps || 30,
         aspectRatioLocked: Boolean(snap.aspectRatioLocked),
       });
       setVisualStyleMode(snap.visualStyleMode || 'auto_cinema_mix');
@@ -9331,11 +9331,11 @@ export function CreatorRenderStudio({
       setAspectRatio(snap.aspectRatio || '9:16');
       setAspectRatioLocked(Boolean(snap.aspectRatioLocked));
       setResolution(snap.resolution || '1080p');
-      setFps(snap.fps || 60);
+      setFps(snap.fps || 30);
       saveRenderOutputPrefs({
         aspectRatio: snap.aspectRatio || '9:16',
         resolution: snap.resolution || '1080p',
-        fps: snap.fps || 60,
+        fps: snap.fps || 30,
         aspectRatioLocked: Boolean(snap.aspectRatioLocked),
       });
       setVisualStyleMode(snap.visualStyleMode || 'auto_cinema_mix');

@@ -24,18 +24,23 @@ import {
   canCacheBackgroundBandShapes,
   computeCalmedAmbientMotionDelta,
   computeProportionalBgStrokeScale,
+  getBackgroundShapeNumericZIndex,
   hasExplicitAuthoredShapeCoords,
   isAmbientGlowBackdropShape,
+  isBackgroundTextOrBadgeShape,
   isPairableLabelBackdropKind,
   resolveCinemaDefaultLightingMood,
   resolveCinemaDefaultVolumetricLayers,
+  resolveGroundedPropTargetY,
   resolveMobileShadowBlurCap,
   resolvePairedChildParallaxSpeed,
   resolvePropTrajectoryRotationDeg,
   resolveUprightTextTransformCorrection,
+  shouldClampPropVerticalSafeZone,
   shouldLockTextLabelToWorldParent,
   shouldPreserveBgArrayOrderForBands,
   shouldPromoteTextShapeToHudOverlay,
+  sortBackgroundShapesForDraw,
 } from './exportPipelineHelpers';
 import { mergeVaultIntoAssetLibrary } from './customAssetVaultService';
 import {
@@ -2352,7 +2357,7 @@ export function measurePropVisualExtents(params: {
   propSize: number;
   effScale: number;
   isCustomVehicleProp?: boolean;
-}): { halfW: number; halfHTop: number; halfHBot: number; labelExtraBot: number } {
+}): { halfW: number; halfHTop: number; halfHBot: number; artworkHalfHBot: number; labelExtraBot: number } {
   const { prop, propSize, effScale, isCustomVehicleProp = false } = params;
   const safeScale = Math.max(0.3, Math.min(3.5, effScale || 1));
   const propTypeLower = String(prop.type || '').toLowerCase();
@@ -2365,10 +2370,17 @@ export function measurePropVisualExtents(params: {
       : 0;
   const defaultHalfFactor = isKundali ? 0.525 : 0.48;
   const fallbackHalf = propSize * defaultHalfFactor * safeScale;
+  const defaultBuiltinArtworkBot = propSize * 0.34 * safeScale;
 
   const shapes = resolveEntityMultiViewShapes(prop).shapes;
   if (!Array.isArray(shapes) || shapes.length === 0) {
-    return { halfW: fallbackHalf, halfHTop: fallbackHalf, halfHBot: fallbackHalf + labelExtraBot, labelExtraBot };
+    return {
+      halfW: fallbackHalf,
+      halfHTop: fallbackHalf,
+      halfHBot: fallbackHalf + labelExtraBot,
+      artworkHalfHBot: defaultBuiltinArtworkBot,
+      labelExtraBot,
+    };
   }
 
   const measureRaw = (list: BlueprintCustomShape[]) => {
@@ -2427,7 +2439,13 @@ export function measurePropVisualExtents(params: {
 
   const rawBounds = measureRaw(shapes);
   if (!rawBounds || Math.max(rawBounds.spanX, rawBounds.spanY) < 4) {
-    return { halfW: fallbackHalf, halfHTop: fallbackHalf, halfHBot: fallbackHalf + labelExtraBot, labelExtraBot };
+    return {
+      halfW: fallbackHalf,
+      halfHTop: fallbackHalf,
+      halfHBot: fallbackHalf + labelExtraBot,
+      artworkHalfHBot: defaultBuiltinArtworkBot,
+      labelExtraBot,
+    };
   }
   const rawLooksPercent =
     rawBounds.minX >= -1 &&
@@ -2451,16 +2469,28 @@ export function measurePropVisualExtents(params: {
       : normalizeEntityCustomShapes(shapes, 52, 52);
   const nb = measureRaw(normalized);
   if (!nb) {
-    return { halfW: fallbackHalf, halfHTop: fallbackHalf, halfHBot: fallbackHalf + labelExtraBot, labelExtraBot };
+    return {
+      halfW: fallbackHalf,
+      halfHTop: fallbackHalf,
+      halfHBot: fallbackHalf + labelExtraBot,
+      artworkHalfHBot: defaultBuiltinArtworkBot,
+      labelExtraBot,
+    };
   }
-  const localToStage = safeScale * Math.max(0.15, (propSize * 0.94) / 116);
+  const localToStage =
+    safeScale *
+    Math.max(
+      0.15,
+      !isCustomVehicleProp && safeScale >= 1.5 ? (propSize * 1.02) / 108 : (propSize * 0.94) / 116,
+    );
+  const exactHalfHBot = Math.max(0, nb.maxY) * localToStage;
   const rawHalfW = Math.max(fallbackHalf * 0.65, Math.max(Math.abs(nb.minX), Math.abs(nb.maxX)) * localToStage);
   const rawHalfHTop = Math.max(fallbackHalf * 0.55, Math.max(0, -nb.minY) * localToStage);
-  const rawHalfHBot = Math.max(fallbackHalf * 0.55, Math.max(0, nb.maxY) * localToStage);
+  const rawHalfHBot = Math.max(fallbackHalf * 0.55, exactHalfHBot);
   const halfW = isKundali ? Math.max(fallbackHalf, rawHalfW) : rawHalfW;
   const halfHTop = isKundali ? Math.max(fallbackHalf, rawHalfHTop) : rawHalfHTop;
   const halfHBot = (isKundali ? Math.max(fallbackHalf, rawHalfHBot) : rawHalfHBot) + labelExtraBot;
-  return { halfW, halfHTop, halfHBot, labelExtraBot };
+  return { halfW, halfHTop, halfHBot, artworkHalfHBot: exactHalfHBot, labelExtraBot };
 }
 
 /**
@@ -7381,18 +7411,8 @@ function resolveActiveSpeakerIndex(
       });
       if (fuzzyById >= 0) return fuzzyById;
     }
-    if (characters.length === 1) {
-      const only = characters[0];
-      const onlyId = normalizeSpeakerMatchId(only.characterId || only.id);
-      if (
-        onlyId &&
-        onlyId !== targetCharId &&
-        (only.action === 'idle' || only.action === 'thinking' || only.action === 'meditating')
-      ) {
-        return -1;
-      }
-      return 0;
-    }
+    // Explicit speakerCharacterId does not match any character present on screen -> off-screen speaker (-1)
+    return -1;
   }
 
   // Omitted speakerCharacterId with a single active character always defaults to that character for lip-sync
@@ -17910,7 +17930,14 @@ function drawClampedCustomShapes(
       : shapes.slice(0, maxShapes);
   const ordered = cappedShapes
     .map((s, idx) => ({ s, idx }))
-    .sort((a, b) => (a.s.zIndex ?? 0) - (b.s.zIndex ?? 0) || a.idx - b.idx);
+    .sort((a, b) => {
+      const zDiff = getBackgroundShapeNumericZIndex(a.s) - getBackgroundShapeNumericZIndex(b.s);
+      if (zDiff !== 0) return zDiff;
+      const tDiff =
+        (isBackgroundTextOrBadgeShape(a.s) ? 1 : 0) - (isBackgroundTextOrBadgeShape(b.s) ? 1 : 0);
+      if (tDiff !== 0) return tDiff;
+      return a.idx - b.idx;
+    });
 
   // Pre-index sibling shape anchors by `id` (local container pixel space) so `kind: "connector"`
   // shapes with `fromId`/`toId` render inside entity `customShapes` and `backgroundShapes[]`.
@@ -21873,18 +21900,29 @@ function drawArticulatedCustomCharacter2D(
       buckets.front_right_leg.length > 0 ||
       buckets.back_left_leg.length > 0 ||
       buckets.back_right_leg.length > 0;
+    const decorGroundFootShapes =
+      spec.lockFeetToGround === true
+        ? buckets.decor.filter((s) => {
+            if (!s || isAmbientGlowBackdropShape(s)) return false;
+            const roleStr = `${s.partRole || ''} ${s.id || ''}`.toLowerCase();
+            return /\b(shoe|shoes|boot|boots|foot|feet|sole|heel|sandal|paduka|paw|hoof|claw|base)\b/.test(
+              roleStr,
+            );
+          })
+        : [];
     const groundCandidates = hasQuadLegs
       ? [
           ...buckets.front_left_leg,
           ...buckets.front_right_leg,
           ...buckets.back_left_leg,
           ...buckets.back_right_leg,
+          ...decorGroundFootShapes,
         ]
       : buckets.left_leg.length > 0 || buckets.right_leg.length > 0
-        ? [...buckets.left_leg, ...buckets.right_leg]
+        ? [...buckets.left_leg, ...buckets.right_leg, ...decorGroundFootShapes]
         : hasVehicleRigPartsCustom
           ? [...buckets.pelvis, ...buckets.body_mid, ...buckets.torso, ...buckets.decor, ...buckets.tail]
-          : [...buckets.pelvis, ...buckets.body_mid, ...buckets.torso, ...buckets.tail];
+          : [...buckets.pelvis, ...buckets.body_mid, ...buckets.torso, ...buckets.tail, ...decorGroundFootShapes];
     if (groundCandidates.length > 0) {
       let maxBottomY = -Infinity;
       for (const gs of groundCandidates) {
@@ -21892,7 +21930,13 @@ function drawArticulatedCustomCharacter2D(
         if (Number.isFinite(by) && by > maxBottomY) maxBottomY = by;
       }
       if (Number.isFinite(maxBottomY)) {
-        customGroundOffsetY = Math.max(-56, Math.min(112, 98.5 - maxBottomY));
+        const targetLocalFootY = spec.lockFeetToGround === true ? 98.0 : 98.5;
+        const minOffsetClamp = spec.lockFeetToGround === true ? -120 : -56;
+        const maxOffsetClamp = spec.lockFeetToGround === true ? 140 : 112;
+        customGroundOffsetY = Math.max(
+          minOffsetClamp,
+          Math.min(maxOffsetClamp, targetLocalFootY - maxBottomY),
+        );
       }
     }
   }
@@ -27434,11 +27478,12 @@ function drawBackgroundCustomShapes(
     return changed ? out : inputShapes;
   };
 
-  const drawSpaceShapes = usesNormalizedUnitCoords
+  const rawDrawSpaceShapes = usesNormalizedUnitCoords
     ? resolveStageTopLeftRects(shapes, 1)
     : usesCenteredCoords
       ? shapes
       : clampStrayNegativePolygonY(resolveStageTopLeftRects(shapes, 100));
+  const drawSpaceShapes = sortBackgroundShapesForDraw(rawDrawSpaceShapes, true);
   const drawOpts = {
     clipRect: [0, 0, width, height] as [number, number, number, number],
     offsetX: usesCenteredCoords ? width * 0.5 : 0,
@@ -36119,9 +36164,10 @@ function drawBoundSpeechBubble(
     targetY: number;
     accentColor: string;
     viewportBounds?: { minX: number; maxX: number; minY: number; maxY: number };
+    noTail?: boolean;
   },
 ): void {
-  const { bubble, boxX, boxY, boxW, boxH, lines, fontPx, lineHeight, targetX, targetY, accentColor, viewportBounds } = opts;
+  const { bubble, boxX, boxY, boxW, boxH, lines, fontPx, lineHeight, targetX, targetY, accentColor, viewportBounds, noTail = false } = opts;
   const style = bubble.style || 'speech';
   const fill = bubble.bgColor || (style === 'shout' ? '#FEF3C7' : '#FFFDF7');
   const stroke = bubble.borderColor || (style === 'shout' ? '#DC2626' : '#0F172A');
@@ -36129,7 +36175,19 @@ function drawBoundSpeechBubble(
   const radius = Math.min(20, Math.round(boxH * 0.34));
 
   ctx.save();
-  if (style === 'shout') {
+  if (noTail) {
+    // Clean centered narration pill (no pointer tail aimed at any character)
+    ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
+    ctx.shadowBlur = Math.max(4, fontPx * 0.45);
+    ctx.shadowOffsetY = Math.max(1.5, fontPx * 0.16);
+    drawRoundedRect(ctx, boxX, boxY, boxW, boxH, radius);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.1, fontPx * 0.085);
+    ctx.stroke();
+  } else if (style === 'shout') {
     // Dynamic spiky starburst comic callout
     const cx = boxX + boxW * 0.5;
     const cy = boxY + boxH * 0.5;
@@ -39298,7 +39356,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     const jsonPropH = resolveJsonDim(prop.height, height);
     if (jsonPropX !== undefined) px = jsonPropX;
     if (jsonPropY !== undefined) {
-      if (isLargeGround && !isPropIntentionallyFloating(prop)) {
+      if (isLargeGround && prop.lockFeetToGround !== false && !isPropIntentionallyFloating(prop)) {
         // Clamp non-floating heavy ground props flush near ground plane footY (never floating mid-air!)
         py = Math.max(footY - height * 0.04, Math.min(safeStageBottomY, jsonPropY));
       } else {
@@ -39417,6 +39475,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       effScale: effClampScale,
       isCustomVehicleProp: isCustomVehicle,
     });
+    const isPropExplicitGroundLocked =
+      prop.lockFeetToGround === true && !prop.attachTo && !isPropIntentionallyFloating(prop);
+    const shouldClampVerticalProp = shouldClampPropVerticalSafeZone({
+      lockFeetToGround: prop.lockFeetToGround,
+      hasExplicitY: jsonPropY !== undefined,
+      hasPropTravel,
+    });
     const isStaticExplicitMidProp =
       !hasPropTravel &&
       !prop.attachTo &&
@@ -39427,7 +39492,15 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       authoredPropYNorm !== undefined &&
       authoredPropYNorm >= 0.25 &&
       authoredPropYNorm <= 0.74;
-    if (!isStaticExplicitMidProp) {
+    if (isPropExplicitGroundLocked && !hasPropTravel) {
+      const bottomArtworkExtentPx = isLargeGround ? 0 : clampExtents.artworkHalfHBot;
+      py = resolveGroundedPropTargetY({
+        footY,
+        bottomArtworkExtentPx,
+        isLargeGround,
+      });
+      startPy = py;
+    } else if (!isStaticExplicitMidProp && shouldClampVerticalProp) {
       const clampedPropPy = clampPropVerticalBoundsByAspectRatio({
         py,
         propSize,
@@ -39580,7 +39653,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         const minY = propTopGuardY + Math.max(finalExtents.halfHTop, propSize * (isGlowingRayProp ? 0.58 : 0.48) * effScale);
         const maxY = Math.max(minY, propSafeBottomY - bottomSpan);
         px = Math.max(minX, Math.min(maxX, px));
-        py = Math.max(minY, Math.min(maxY, py));
+        if (isPropExplicitGroundLocked) {
+          py = resolveGroundedPropTargetY({
+            footY,
+            bottomArtworkExtentPx: finalExtents.artworkHalfHBot,
+            isLargeGround: false,
+          });
+          startPy = py;
+        } else if (shouldClampVerticalProp) {
+          py = Math.max(minY, Math.min(maxY, py));
+        }
       } else if ((isCustomVehicle || isQuadrupedProp) && !isLargeGround) {
         // Life-size custom vehicle/carriage or quadruped prop: preserve authored scale parity vs riders across 9:16 & 16:9
         const maxAllowedSize = Math.floor(Math.min(width * 0.96, height * 0.92) / effScale);
@@ -39891,6 +39973,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   const tablePropInScene = resolvedProps.find((rp) => rp.prop.type === 'table');
   resolvedProps.forEach((rp) => {
     if (rp.prop.type !== 'plant') return;
+    if (rp.prop.lockFeetToGround === false && typeof rp.prop.y === 'number' && Number.isFinite(rp.prop.y)) return;
     if (isStaticAuthoredStageProp(rp) && camFrame.hasCameraKeyframes) return;
     const hasPlantTravel =
       typeof rp.prop.fromY === 'number' || typeof rp.prop.toY === 'number';
@@ -41173,9 +41256,11 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         ? safeStageTopY + height * 0.45
         : preserveAuthoredRowY
           ? safeStageTopY + height * 0.18
-          : Math.max(safeStageTopY + height * 0.2, footY - height * 0.022);
+          : charSpec.lockFeetToGround === true
+            ? footY
+            : Math.max(safeStageTopY + height * 0.2, footY - height * 0.022);
       const bottomSafeFootY = clampCharacterBottomSafeFootY({
-        rawFootY: Math.max(minGroundFootY, charFootY),
+        rawFootY: Math.max(minGroundFootY, charSpec.lockFeetToGround === true && !preserveAuthoredRowY ? footY : charFootY),
         height,
         hideHud: hideHudMode,
         hideCaption: _insideSplitPanel && _splitPanelSafeBounds ? true : shot.hideCaption,
@@ -45107,6 +45192,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       stageAnchorHalfW: number,
       ownerFaceIdx: number,
       alphaMul: number,
+      noTail = false,
     ) => {
       const bubble = normalizeSpeechBubbleSpec(rawBubble);
       if (!bubble) return;
@@ -45132,6 +45218,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         Math.round(width * (_insideSplitPanel ? 0.86 : isPortrait ? 0.80 : 0.50)),
       );
       const isOffCenterMultiCharSpeaker =
+        !noTail &&
         !_insideSplitPanel &&
         solvedChars.length >= 2 &&
         Math.abs(anchorX - width * 0.5) > width * 0.08;
@@ -45171,7 +45258,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       );
       const tailGap = Math.max(Math.round(fontPx * 0.55), Math.round(minDim * 0.014));
 
-      const placement = bubble.placement || 'auto';
+      const placement = noTail ? 'top' : bubble.placement || 'auto';
       const ownerCrownTopY =
         ownerFaceIdx >= 0 && screenFaceObstacleBoxes[ownerFaceIdx]
           ? screenFaceObstacleBoxes[ownerFaceIdx].y
@@ -45182,18 +45269,20 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       const ownerOwnPill =
         ownerPillIdx >= 0
           ? placedScreenNamePillBoxes[ownerPillIdx]
-          : placedScreenNamePillBoxes.find(
-              (pb) =>
-                Math.abs(pb.x + pb.w * 0.5 - anchorX) <= Math.max(pb.w * 0.85, 64) &&
-                pb.y + pb.h >= ownerCrownTopY - 84 &&
-                pb.y <= ownerCrownTopY + 18,
-            );
+          : ownerFaceIdx >= 0
+            ? placedScreenNamePillBoxes.find(
+                (pb) =>
+                  Math.abs(pb.x + pb.w * 0.5 - anchorX) <= Math.max(pb.w * 0.85, 64) &&
+                  pb.y + pb.h >= ownerCrownTopY - 84 &&
+                  pb.y <= ownerCrownTopY + 18,
+              )
+            : undefined;
       const bubbleAnchorTopY = ownerOwnPill ? Math.min(ownerCrownTopY, ownerOwnPill.y) : ownerCrownTopY;
       const bubbleObstaclePad = Math.max(8, Math.round(minDim * 0.012));
       const effTailGap = Math.max(14, tailGap, ownerOwnPill ? bubbleObstaclePad + 2 : 14);
 
-      const spikePadX = bubble.style === 'shout' && bubbleSafeW > boxW + 24 ? Math.ceil(boxW * 0.065) : 0;
-      const spikePadY = bubble.style === 'shout' && bubbleSafeH > boxH + 20 ? Math.ceil(boxH * 0.125) : 0;
+      const spikePadX = !noTail && bubble.style === 'shout' && bubbleSafeW > boxW + 24 ? Math.ceil(boxW * 0.065) : 0;
+      const spikePadY = !noTail && bubble.style === 'shout' && bubbleSafeH > boxH + 20 ? Math.ceil(boxH * 0.125) : 0;
       const effSafeMinX = bubbleSafeMinX + spikePadX;
       const effSafeMaxX = Math.max(effSafeMinX + boxW, bubbleSafeMaxX - spikePadX);
       const headerSafeBubbleTop = !_insideSplitPanel
@@ -45252,24 +45341,54 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         ...floatingPropObstacleBoxes,
         ...compactSkyShapeObstacles,
       ];
-      const solvedBubblePos = solveClampedBubblePosition({
-        anchorX,
-        anchorTopY: bubbleAnchorTopY,
-        anchorHalfW,
-        boxW,
-        boxH,
-        safeMinX: effSafeMinX,
-        safeMaxX: effSafeMaxX,
-        safeMinY: effSafeMinY,
-        safeMaxY: effSafeMaxY,
-        placement,
-        tailGap: effTailGap,
-        obstaclePad: bubbleObstaclePad,
-        obstacleBoxes: allSpeechObstacles,
-        cardBoxes: activeSceneCardBox ? [activeSceneCardBox] : [],
-      });
-      const finalX = Math.max(effSafeMinX, Math.min(Math.max(effSafeMinX, effSafeMaxX - boxW), solvedBubblePos.x));
-      const finalY = Math.max(effSafeMinY, Math.min(Math.max(effSafeMinY, effSafeMaxY - boxH), solvedBubblePos.y));
+      let finalX: number;
+      let finalY: number;
+      if (noTail) {
+        finalX = Math.max(
+          effSafeMinX,
+          Math.min(Math.max(effSafeMinX, effSafeMaxX - boxW), width * 0.5 - boxW * 0.5),
+        );
+        const topBandStart = effSafeMinY + Math.max(4, Math.round(height * 0.012));
+        const topBandMaxY = Math.min(effSafeMaxY - boxH, effSafeMinY + Math.max(boxH * 1.4, height * 0.14));
+        const noTailObstacles = [
+          ...placedScreenSpeechBoxes,
+          ...placedScreenNamePillBoxes,
+          ...screenPropLabelBoxes,
+          ...compactSkyShapeObstacles,
+        ];
+        finalY = topBandStart;
+        for (const ob of noTailObstacles) {
+          const hit =
+            finalX < ob.x + ob.w + bubbleObstaclePad &&
+            finalX + boxW + bubbleObstaclePad > ob.x &&
+            finalY < ob.y + ob.h + bubbleObstaclePad &&
+            finalY + boxH + bubbleObstaclePad > ob.y;
+          const nextY = ob.y + ob.h + bubbleObstaclePad;
+          if (hit && nextY <= topBandMaxY) {
+            finalY = nextY;
+          }
+        }
+        finalY = Math.max(effSafeMinY, Math.min(Math.max(effSafeMinY, effSafeMaxY - boxH), finalY));
+      } else {
+        const solvedBubblePos = solveClampedBubblePosition({
+          anchorX,
+          anchorTopY: bubbleAnchorTopY,
+          anchorHalfW,
+          boxW,
+          boxH,
+          safeMinX: effSafeMinX,
+          safeMaxX: effSafeMaxX,
+          safeMinY: effSafeMinY,
+          safeMaxY: effSafeMaxY,
+          placement,
+          tailGap: effTailGap,
+          obstaclePad: bubbleObstaclePad,
+          obstacleBoxes: allSpeechObstacles,
+          cardBoxes: activeSceneCardBox ? [activeSceneCardBox] : [],
+        });
+        finalX = Math.max(effSafeMinX, Math.min(Math.max(effSafeMinX, effSafeMaxX - boxW), solvedBubblePos.x));
+        finalY = Math.max(effSafeMinY, Math.min(Math.max(effSafeMinY, effSafeMaxY - boxH), solvedBubblePos.y));
+      }
       placedScreenSpeechBoxes.push({ x: finalX, y: finalY, w: boxW, h: boxH });
 
       const clampedTargetX = Math.max(bubbleSafeMinX, Math.min(bubbleSafeMaxX, screenAnchor.x));
@@ -45296,6 +45415,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         targetX: clampedTargetX,
         targetY: clampedTargetY,
         accentColor,
+        noTail,
         viewportBounds: {
           minX: bubbleSafeMinX,
           maxX: bubbleSafeMaxX,
@@ -45306,9 +45426,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       ctx.restore();
     };
 
+    const hasTurnSchedule = Array.isArray(shot.dialogueTurns) && shot.dialogueTurns.length > 0;
+    const hasExplicitMissingShotSpeaker =
+      Boolean(effectiveSpeakerCharId && effectiveSpeakerCharId.trim()) && activeSpeakerIndex === -1;
+
     if (effectiveCharOpacity > 0.01) {
+      let offscreenOrphanBubble: BlueprintCharacterSpec['speechBubble'] | undefined;
       solvedChars.forEach((sc, sIdx) => {
-        const hasTurnSchedule = Array.isArray(shot.dialogueTurns) && shot.dialogueTurns.length > 0;
         const turnBubble =
           hasTurnSchedule &&
           sc.isActiveSpeaker &&
@@ -45329,9 +45453,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           !sc.charSpec.speechBubble && !turnBubble && isThinkingChar
             ? { text: '?', style: 'thought' as const }
             : undefined;
+        // When an explicit speakerCharacterId is NOT on screen, never pin dialogue over a wrong character's head
+        if (hasExplicitMissingShotSpeaker && !hasTurnSchedule && sc.charSpec.speechBubble && !offscreenOrphanBubble) {
+          offscreenOrphanBubble = sc.charSpec.speechBubble;
+          return;
+        }
         // Drive multi-turn dialogue bubbles strictly from live `dialogueTurns[]` so stale Turn-1 static text never lingers
         const effectiveBubble = hasTurnSchedule
-          ? (shot.dialogueTurns!.length > 1 ? turnBubble : turnBubble || sc.charSpec.speechBubble) || thinkingBubble
+          ? (shot.dialogueTurns!.length > 1 || hasExplicitMissingShotSpeaker
+              ? turnBubble
+              : turnBubble || sc.charSpec.speechBubble) || thinkingBubble
           : sc.charSpec.speechBubble || thinkingBubble;
         if (!effectiveBubble) return;
         renderScreenSpeechBubble(
@@ -45341,8 +45472,59 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           sc.estHalfW,
           sIdx,
           effectiveCharOpacity,
+          false,
         );
       });
+
+      // Off-screen active speaker: render dialogue as a clean centered top-middle narration pill
+      const offscreenTurnText =
+        hasTurnSchedule &&
+        activeSpeakerIndex === -1 &&
+        activeDialogueTurn &&
+        !isEmptyOrPunctuationOnlyDialogue(activeDialogueTurn.text)
+          ? normalizeDevanagariDigits(activeDialogueTurn.text).trim().slice(0, 160)
+          : '';
+      const rawShotDialogue =
+        typeof (shot as { dialogue?: unknown }).dialogue === 'string'
+          ? ((shot as { dialogue?: string }).dialogue || '').trim()
+          : '';
+      const offscreenNarrationText =
+        offscreenTurnText ||
+        (hasExplicitMissingShotSpeaker && rawShotDialogue
+          ? normalizeDevanagariDigits(rawShotDialogue).slice(0, 160)
+          : '');
+      const narrationPillSpec = offscreenNarrationText
+        ? {
+            text: offscreenNarrationText,
+            style: 'speech' as const,
+            bgColor: 'rgba(15, 23, 42, 0.90)',
+            borderColor: accentColor,
+            textColor: '#F8FAFC',
+          }
+        : hasExplicitMissingShotSpeaker && offscreenOrphanBubble
+          ? (() => {
+              const norm = normalizeSpeechBubbleSpec(offscreenOrphanBubble);
+              return norm
+                ? {
+                    ...norm,
+                    bgColor: norm.bgColor || 'rgba(15, 23, 42, 0.90)',
+                    borderColor: norm.borderColor || accentColor,
+                    textColor: norm.textColor || '#F8FAFC',
+                  }
+                : undefined;
+            })()
+          : undefined;
+      if (narrationPillSpec) {
+        renderScreenSpeechBubble(
+          narrationPillSpec,
+          width * 0.5,
+          height * 0.14,
+          width * 0.3,
+          -1,
+          effectiveCharOpacity,
+          true,
+        );
+      }
     }
     for (const rp of resolvedProps) {
       if (!rp.prop.speechBubble) continue;

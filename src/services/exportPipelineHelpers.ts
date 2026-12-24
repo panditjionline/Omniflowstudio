@@ -587,4 +587,102 @@ export function resolvePropTrajectoryRotationDeg(params: {
   return fallbackRotationDeg;
 }
 
+/**
+ * Extracts a finite numeric `zIndex` from a shape record (default `0`).
+ */
+export function getBackgroundShapeNumericZIndex(
+  sh?: { zIndex?: unknown } | null,
+): number {
+  if (!sh) return 0;
+  const raw = sh.zIndex;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+/**
+ * Returns true when a custom/background shape renders text or a badge (`kind: "text" | "badge"`
+ * or shape carrying non-empty `text` without another primary geometric kind).
+ */
+export function isBackgroundTextOrBadgeShape(
+  sh?: { kind?: unknown; type?: unknown; d?: unknown; text?: unknown } | null,
+): boolean {
+  if (!sh) return false;
+  const k = String(sh.kind ?? sh.type ?? (sh.d ? 'path' : sh.text ? 'text' : ''))
+    .trim()
+    .toLowerCase();
+  return k === 'text' || k === 'badge';
+}
+
+/**
+ * Stably sorts background/custom shapes by numeric `zIndex` (default `0`), always ordering
+ * `text` and `badge` shapes above non-text shapes (`rect`, `rounded_rect`, etc.) when they share
+ * the exact same numeric `zIndex` so signboard labels never render behind their backdrop boxes.
+ */
+export function sortBackgroundShapesForDraw<
+  T extends { zIndex?: unknown; kind?: unknown; type?: unknown; d?: unknown; text?: unknown },
+>(shapes: readonly T[], prioritizeTextOverRectAtSameZ = true): T[] {
+  if (!Array.isArray(shapes) || shapes.length <= 1) {
+    return Array.isArray(shapes) ? [...shapes] : [];
+  }
+  return shapes
+    .map((sh, idx) => ({ sh, idx }))
+    .sort((a, b) => {
+      const zDiff = getBackgroundShapeNumericZIndex(a.sh) - getBackgroundShapeNumericZIndex(b.sh);
+      if (zDiff !== 0) return zDiff;
+      if (prioritizeTextOverRectAtSameZ) {
+        const rankA = isBackgroundTextOrBadgeShape(a.sh) ? 1 : 0;
+        const rankB = isBackgroundTextOrBadgeShape(b.sh) ? 1 : 0;
+        if (rankA !== rankB) return rankA - rankB;
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.sh);
+}
+
+/**
+ * Aligns a prop's center `py` so its bottom-most artwork edge sits flush on `footY`
+ * when `lockFeetToGround: true` is active.
+ */
+export function resolveGroundedPropTargetY(params: {
+  footY: number;
+  bottomArtworkExtentPx: number;
+  isLargeGround?: boolean;
+}): number {
+  const { footY, bottomArtworkExtentPx, isLargeGround = false } = params;
+  if (isLargeGround) return footY;
+  const safeExtent = Number.isFinite(bottomArtworkExtentPx) ? Math.max(0, bottomArtworkExtentPx) : 0;
+  return footY - safeExtent;
+}
+
+/**
+ * Determines whether the 2D renderer should clamp a prop's Y coordinate vertically.
+ * When `lockFeetToGround` is `false` or `undefined` and the prop was authored with explicit `y`
+ * or keyframe travel, leave it strictly where authored (never lift or clamp airborne/close-up props).
+ */
+export function shouldClampPropVerticalSafeZone(params: {
+  lockFeetToGround?: boolean;
+  hasExplicitY: boolean;
+  hasPropTravel: boolean;
+}): boolean {
+  const { lockFeetToGround, hasExplicitY, hasPropTravel } = params;
+  if (lockFeetToGround === true) return false;
+  if (hasExplicitY || hasPropTravel) return false;
+  return true;
+}
+
+/**
+ * Normalizes camelCase, hyphenated, and space-separated easing strings (e.g. `"easeInOut"` -> `"ease_in_out"`)
+ * into canonical snake_case identifiers.
+ */
+export function normalizeBlueprintEasingAlias(easing?: unknown): string {
+  const raw = typeof easing === 'string' && easing.trim() ? easing.trim() : 'ease_in_out';
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+}
 

@@ -104,6 +104,7 @@ export function InChatMp4RenderCard({
   );
   const [enableCinemaSfx, setEnableCinemaSfx] = useState<boolean>(true);
   const [renderResolution, setRenderResolution] = useState<BrowserExportResolution>('1080p');
+  const badgeFps: 30 | 60 = /"fps"\s*:\s*60\b/.test(config.storyboardJson || '') ? 60 : 30;
   const [persistedCustomBgmName, setPersistedCustomBgmName] = useState<string | null>(null);
   const [smartLibraryTrackName, setSmartLibraryTrackName] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -445,7 +446,7 @@ export function InChatMp4RenderCard({
           ? (rawFmtRes as BrowserExportResolution)
           : renderResolution;
       const effectiveFps: 30 | 60 =
-        storyboard.format?.fps === 30 ? 30 : 60;
+        storyboard.format?.fps === 60 ? 60 : 30;
       const effectiveAutoSfx =
         typeof storyboard.audio?.cinemaSfx === 'boolean'
           ? storyboard.audio.cinemaSfx
@@ -697,7 +698,7 @@ export function InChatMp4RenderCard({
               prev === '1080p' ? '480p' : prev === '480p' ? '720p' : '1080p',
             )
           }
-          title="Switch between 1080p 60fps Master, 480p 60fps Fast Draft, and 720p 60fps"
+          title={`Switch between 1080p ${badgeFps}fps Master, 480p ${badgeFps}fps Fast Draft, and 720p ${badgeFps}fps`}
           className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors disabled:opacity-50 ${
             renderResolution === '1080p'
               ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-100'
@@ -708,10 +709,10 @@ export function InChatMp4RenderCard({
         >
           <span>
             {renderResolution === '1080p'
-              ? '🎬 1080p 60fps Master'
+              ? `🎬 1080p ${badgeFps}fps Master`
               : renderResolution === '480p'
-                ? '⚡ 480p 60fps Fast Draft'
-                : '720p 60fps'}
+                ? `⚡ 480p ${badgeFps}fps Fast Draft`
+                : `720p ${badgeFps}fps`}
           </span>
         </button>
         {mediaRouteBadges.map((b) => (

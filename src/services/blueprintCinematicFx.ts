@@ -1043,6 +1043,7 @@ export function evaluateBlueprintEasing(
   const c = Math.max(0, Math.min(1, t));
   const norm = String(easing || 'ease_in_out')
     .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
   switch (norm) {

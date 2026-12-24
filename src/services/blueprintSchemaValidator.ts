@@ -216,6 +216,7 @@ const GROUND_ANCHORED_PROP_HINT_RE =
 
 function isGroundAnchoredPropRecord(pr: Record<string, unknown>): boolean {
   if (pr.attachTo && typeof pr.attachTo === 'object') return true;
+  if (pr.lockFeetToGround === true) return true;
   if (pr.gravity === true) return true;
   const typeStr = String(pr.type ?? '').trim().toLowerCase();
   if (GROUND_ANCHORED_PROP_TYPES.has(typeStr)) return true;
@@ -3490,7 +3491,12 @@ export function validateAndAutoFixBlueprint(
               }
             }
 
-            if (typeof pr.y === 'number' && Number.isFinite(pr.y) && !isGroundAnchoredPropRecord(pr)) {
+            if (
+              typeof pr.y === 'number' &&
+              Number.isFinite(pr.y) &&
+              pr.lockFeetToGround !== false &&
+              !isGroundAnchoredPropRecord(pr)
+            ) {
               if (pr.y > 0.78 && pr.y <= 1.5) {
                 const origY = pr.y;
                 pr.y = 0.76;

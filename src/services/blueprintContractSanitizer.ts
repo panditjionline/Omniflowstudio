@@ -2594,7 +2594,13 @@ export function sanitizeBlueprintShotSpec(
             repairs.push(`${shotLabel}: clamped prop "${prop.type}" X inside safe zone (0.08..0.92).`);
           }
         }
-        if (typeof prop.y === 'number' && Number.isFinite(prop.y) && prop.y >= 0 && prop.y <= 1) {
+        if (
+          prop.lockFeetToGround === true &&
+          typeof prop.y === 'number' &&
+          Number.isFinite(prop.y) &&
+          prop.y >= 0 &&
+          prop.y <= 1
+        ) {
           const cyProp = round3(clampNum(prop.y, safePropMinY, safePropMaxY));
           if (Math.abs(cyProp - prop.y) > 0.005) {
             prop.y = cyProp;

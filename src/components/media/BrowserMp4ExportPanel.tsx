@@ -334,7 +334,7 @@ export function BrowserMp4ExportPanel({
   const [presetModeDraft, setPresetModeDraft] = useState<CustomExportMode>('mp4');
   const [presetWidthDraft, setPresetWidthDraft] = useState('1080');
   const [presetHeightDraft, setPresetHeightDraft] = useState('1350');
-  const [presetFpsDraft, setPresetFpsDraft] = useState<CustomExportFps>(60);
+  const [presetFpsDraft, setPresetFpsDraft] = useState<CustomExportFps>(30);
   const [presetBitrateDraft, setPresetBitrateDraft] = useState('8');
 
   useEffect(() => {
@@ -1641,8 +1641,8 @@ export function BrowserMp4ExportPanel({
           <button
             type="button"
             disabled={!canExport || isRendering}
-            onClick={() => onStartExport('480p', 60)}
-            title="Render a fast 480p constant-60fps mobile preview draft to verify lip-sync & animation timing in seconds"
+            onClick={() => onStartExport('480p', 30)}
+            title="Render a fast 480p constant-30fps mobile preview draft to verify lip-sync & animation timing in seconds"
             className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-500/20 px-4 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
           >
             {isRendering ? (
@@ -1653,7 +1653,7 @@ export function BrowserMp4ExportPanel({
             ) : (
               <>
                 <Zap className="h-4 w-4 text-amber-300" />
-                <span>480p 60fps Fast Draft</span>
+                <span>480p 30fps Fast Draft</span>
               </>
             )}
           </button>

@@ -3083,7 +3083,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       if (!rawRole) continue;
       const rawT = typeof kRec.t === 'number' && Number.isFinite(kRec.t) ? kRec.t : 0;
       const normT = Number(Math.max(0, Math.min(1, rawT > 1 && rawT <= 100 ? rawT / 100 : rawT)).toFixed(4));
-      const easeRaw = String(kRec.easing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const easeRaw = String(kRec.easing ?? '')
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
       const easeNorm =
         easeRaw === 'spring'
           ? 'spring_soft'
@@ -3483,7 +3487,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       typeof rec.rotationDeg === 'number' && Number.isFinite(rec.rotationDeg)
         ? Number(Math.max(-360, Math.min(360, rec.rotationDeg)).toFixed(2))
         : undefined;
-    const rawCharTravelEasing = String(rec.travelEasing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const rawCharTravelEasing = String(rec.travelEasing ?? '')
+      .trim()
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
     const validCharEasings: BlueprintMotionEasing[] = [
       'linear',
       'ease_in',
@@ -3511,7 +3519,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       const mpToX = sanitizeLayoutCoord(mpRec.toX);
       const mpFromY = sanitizeLayoutCoord(mpRec.fromY);
       const mpToY = sanitizeLayoutCoord(mpRec.toY);
-      const rawMpEasing = String(mpRec.easing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const rawMpEasing = String(mpRec.easing ?? '')
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
       const mpEasing: BlueprintMotionEasing | undefined = validCharEasings.includes(
         rawMpEasing as BlueprintMotionEasing,
       )
@@ -4503,7 +4515,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       typeof rec.rotationDeg === 'number' && Number.isFinite(rec.rotationDeg)
         ? Number(Math.max(-360, Math.min(360, rec.rotationDeg)).toFixed(2))
         : undefined;
-    const rawPropTravelEasing = String(rec.travelEasing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const rawPropTravelEasing = String(rec.travelEasing ?? '')
+      .trim()
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
     const validPropEasings: BlueprintMotionEasing[] = [
       'linear',
       'ease_in',
@@ -4527,7 +4543,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       const mpToX = sanitizePropCoord(mpRec.toX);
       const mpFromY = sanitizePropCoord(mpRec.fromY);
       const mpToY = sanitizePropCoord(mpRec.toY);
-      const rawMpEasing = String(mpRec.easing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const rawMpEasing = String(mpRec.easing ?? '')
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
       const mpEasing: BlueprintMotionEasing | undefined = validPropEasings.includes(
         rawMpEasing as BlueprintMotionEasing,
       )
@@ -4618,7 +4638,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       const flatToX = sanitizePropCoord(tRec.toX);
       const flatToY = sanitizePropCoord(tRec.toY);
       const tTo = parsePt(tRec.to) ?? (flatToX !== undefined && flatToY !== undefined ? { x: flatToX, y: flatToY } : undefined);
-      const tEaseRaw = String(tRec.easing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const tEaseRaw = String(tRec.easing ?? '')
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
       const tEasing = validPropEasings.includes(tEaseRaw as BlueprintMotionEasing)
         ? (tEaseRaw as BlueprintMotionEasing)
         : undefined;
@@ -4648,6 +4672,9 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     const openDoor = typeof rec.openDoor === 'boolean' ? rec.openDoor : undefined;
     const propFloating = typeof rec.floating === 'boolean' ? rec.floating : undefined;
     const propGravity = typeof rec.gravity === 'boolean' ? rec.gravity : undefined;
+    const rawPropLockFeet = rec.lockFeetToGround ?? rec.lock_feet_to_ground;
+    const propLockFeetToGround =
+      typeof rawPropLockFeet === 'boolean' ? rawPropLockFeet : undefined;
     const rawPropFacing = String(rec.facing ?? '').trim().toLowerCase();
     const propFacing: BlueprintPropSpec['facing'] =
       rawPropFacing === 'front' || rawPropFacing === 'left' || rawPropFacing === 'right' || rawPropFacing === 'back'
@@ -4784,6 +4811,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(carryState !== undefined ? { carryState } : {}),
       ...(propFloating !== undefined ? { floating: propFloating } : {}),
       ...(propGravity !== undefined ? { gravity: propGravity } : {}),
+      ...(propLockFeetToGround !== undefined ? { lockFeetToGround: propLockFeetToGround } : {}),
       ...(typeof rec.extrudeDepth === 'number' && Number.isFinite(rec.extrudeDepth)
         ? { extrudeDepth: Number(Math.max(0.2, Math.min(2.5, rec.extrudeDepth)).toFixed(3)) }
         : {}),
@@ -5555,7 +5583,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         ? (rawDepthPreset as BlueprintDepthPreset)
         : undefined;
 
-      const rawEasing = String(rec.easing ?? rec.motionEasing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+      const rawEasing = String(rec.easing ?? rec.motionEasing ?? '')
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .toLowerCase()
+        .replace(/[\s-]+/g, '_');
       const validEasings: BlueprintMotionEasing[] = [
         'linear',
         'ease_in',
@@ -5902,7 +5934,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
                     : undefined;
               if (rawKfT === undefined) return null;
               const normKfT = Number(Math.max(0, Math.min(1, rawKfT > 1 ? rawKfT / 100 : rawKfT)).toFixed(3));
-              const kfEaseRaw = String(kRec.easing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+              const kfEaseRaw = String(kRec.easing ?? '')
+                .trim()
+                .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+                .toLowerCase()
+                .replace(/[\s-]+/g, '_');
               const kfEasing = validEasings.includes(kfEaseRaw as BlueprintMotionEasing)
                 ? (kfEaseRaw as BlueprintMotionEasing)
                 : undefined;
@@ -7443,7 +7479,7 @@ export function buildCurrentStudioPresetFile(params: {
     renderMode: explicitRenderMode,
     aspectRatio = '9:16',
     resolution = '1080p',
-    fps = 60,
+    fps = 30,
     glowIntensity = style.glowIntensity ?? 0.88,
     captionPillStyle = style.captionPillStyle ?? 'glass_cinema',
     defaultLayout = style.defaultLayout || 'auto',
@@ -7702,7 +7738,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     format: {
       aspectRatio: '9:16',
       resolution: '1080p',
-      fps: 60,
+      fps: 30,
     },
     lighting: {
       volumetricLayers: 4,
@@ -8119,7 +8155,11 @@ export function sanitizeBlueprintShapeMotion(raw: unknown): BlueprintShapeMotion
     'spring_soft',
     'snappy_expo',
   ];
-  const rawEasing = String(rec.easing ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const rawEasing = String(rec.easing ?? '')
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
   const easing = validEasings.includes(rawEasing as BlueprintMotionEasing)
     ? (rawEasing as BlueprintMotionEasing)
     : undefined;

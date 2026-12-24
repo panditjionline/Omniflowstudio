@@ -1381,6 +1381,8 @@ export interface BlueprintPropSpec {
   floating?: boolean;
   /** Default true for heavy/world props: locks bottom base cleanly onto footY ground plane with flush shadow */
   gravity?: boolean;
+  /** When true, aligns prop bottom-most artwork edge onto footY; when false or omitted, leaves authored Y unclamped */
+  lockFeetToGround?: boolean;
   /** Set true to carry recurring data prop state forward; set false to explicitly reset state on this shot */
   carryState?: boolean;
   customShapes?: BlueprintCustomShape[];
@@ -2113,7 +2115,7 @@ export interface RenderOutputSettings {
   resolution: RenderResolution;
   width: number;
   height: number;
-  fps: 60;
+  fps: 24 | 30 | 60;
 }
 
 const STORAGE_BRAND_KEY = 'omniflow_creator_brand_v1';
@@ -2172,7 +2174,7 @@ export function resolveRenderOutputSettings(
     resolution: safeRes,
     width: dims.width,
     height: dims.height,
-    fps: 60,
+    fps: 30,
   };
 }
 
@@ -2215,11 +2217,11 @@ export function loadSavedRenderOutputPrefs(): {
 } {
   try {
     if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-      return { aspectRatio: '9:16', resolution: '1080p', fps: 60, aspectRatioLocked: false };
+      return { aspectRatio: '9:16', resolution: '1080p', fps: 30, aspectRatioLocked: false };
     }
     const raw = window.localStorage.getItem(STORAGE_OUTPUT_FORMAT_KEY);
     if (!raw) {
-      return { aspectRatio: '9:16', resolution: '1080p', fps: 60, aspectRatioLocked: false };
+      return { aspectRatio: '9:16', resolution: '1080p', fps: 30, aspectRatioLocked: false };
     }
     const parsed = JSON.parse(raw) as Partial<{
       aspectRatio: RenderAspectRatio;
@@ -2228,7 +2230,7 @@ export function loadSavedRenderOutputPrefs(): {
       aspectRatioLocked: boolean;
     }>;
     const rawFps = Number(parsed.fps);
-    const fps: 24 | 30 | 60 = rawFps === 24 || rawFps === 30 || rawFps === 60 ? rawFps : 60;
+    const fps: 24 | 30 | 60 = rawFps === 24 || rawFps === 30 || rawFps === 60 ? rawFps : 30;
     return {
       aspectRatio:
         parsed.aspectRatio === '16:9'
@@ -2246,7 +2248,7 @@ export function loadSavedRenderOutputPrefs(): {
       aspectRatioLocked: parsed.aspectRatioLocked === true,
     };
   } catch {
-    return { aspectRatio: '9:16', resolution: '1080p', fps: 60, aspectRatioLocked: false };
+    return { aspectRatio: '9:16', resolution: '1080p', fps: 30, aspectRatioLocked: false };
   }
 }
 
