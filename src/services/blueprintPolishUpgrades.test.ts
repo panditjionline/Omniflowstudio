@@ -9229,7 +9229,7 @@ test('116. Exact 2D affine matrix verification for F08-S02 single forearm rotati
   const upperCap = s02.arcs.find((a) => a.fill === '#7c3aed');
   const handArcs = s02.arcs.filter((a) => a.fill === '#22c55e');
   assert.ok(upperCap && Math.abs(upperCap.angDeg - -45) <= 6, `Expected right_upper_arm near -45deg, got ${upperCap?.angDeg?.toFixed(1)}`);
-  assert.ok(handArcs.length >= 2, `Expected wrist cap + hand circle inside forearm transform, got ${handArcs.length}`);
+  assert.equal(handArcs.length, 1, `Expected single authored hand circle (no duplicate wrist cap), got ${handArcs.length}`);
   for (const ha of handArcs) {
     assert.ok(Math.abs(ha.angDeg - -165) <= 6, `Expected hand/wrist nested inside single -120deg forearm bend (~-165deg, NOT double-rotated), got ${ha.angDeg.toFixed(1)}`);
   }

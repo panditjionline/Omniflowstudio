@@ -5,6 +5,7 @@ import {
   shouldSuppressHeadAttachedPartKeyframe,
 } from './customFaceRigHelpers';
 import {
+  advanceMediaRecorderFrameDeadline,
   analyzeBackgroundShapesComplexity,
   canCacheBackgroundBandShapes,
   computeCalmedAmbientMotionDelta,
@@ -20,10 +21,12 @@ import {
   resolvePairedChildParallaxSpeed,
   resolvePropTrajectoryRotationDeg,
   resolveUprightTextTransformCorrection,
+  sampleEnvelopeLinear,
   selectPreferredMediaRecorderMime,
   shouldLockTextLabelToWorldParent,
   shouldPreserveBgArrayOrderForBands,
   shouldPromoteTextShapeToHudOverlay,
+  shouldUseStaticBackgroundBake,
   isPairableLabelBackdropKind,
 } from './exportPipelineHelpers';
 
@@ -438,6 +441,89 @@ test('resolvePropTrajectoryRotationDeg honors explicit spinDegPerSec: 0 without 
   });
   assert.ok(typeof heading === 'number' && Math.abs(heading - 180) < 1e-6);
 });
+
+test('shouldUseStaticBackgroundBake disables coarse stage bake on moving cameras and animated skies/water', () => {
+  const staticArgs = {
+    hasExplicitBgParallax: false,
+    bg: 'minimal_studio',
+    areBgShapesStatic: true,
+    cameraMove: 'static_crisp',
+    cameraAngle: 'medium',
+    hasCameraKeyframes: false,
+    hasOrbitSweep: false,
+    hasSpeakerAutoFocus: false,
+    ambientEffect: 'none',
+  };
+  assert.equal(shouldUseStaticBackgroundBake(staticArgs), true);
+
+  // Moving camera presets must bypass coarse threshold bake so background moves at 60fps in lockstep with characters
+  for (const move of ['slow_dolly', 'zoom_in', 'pan_left', 'pan_right', 'parallax_glide', 'orbit360', 'beat_pulse']) {
+    assert.equal(
+      shouldUseStaticBackgroundBake({ ...staticArgs, cameraMove: move }),
+      false,
+      `moving camera ${move} must not use coarse static bake`,
+    );
+  }
+  assert.equal(shouldUseStaticBackgroundBake({ ...staticArgs, hasCameraKeyframes: true }), false);
+  assert.equal(shouldUseStaticBackgroundBake({ ...staticArgs, hasOrbitSweep: true }), false);
+  assert.equal(shouldUseStaticBackgroundBake({ ...staticArgs, hasSpeakerAutoFocus: true }), false);
+  assert.equal(shouldUseStaticBackgroundBake({ ...staticArgs, ambientEffect: 'lightning' }), false);
+
+  // Animated background presets (`nature_hills`, `temple`, `cosmos`, `ocean`, etc.) update per-frame
+  for (const animBg of ['cosmos', 'abstract_glow', 'nature_hills', 'temple', 'ocean']) {
+    assert.equal(
+      shouldUseStaticBackgroundBake({ ...staticArgs, bg: animBg }),
+      false,
+      `animated bg ${animBg} must animate every frame`,
+    );
+  }
+});
+
+test('sampleEnvelopeLinear interpolates smoothly between adjacent 60Hz bins without quantization steps', () => {
+  const env = new Float32Array([0.0, 0.4, 0.8, 0.2]);
+  assert.equal(sampleEnvelopeLinear(env, 0, 60), 0.0);
+  // Halfway between bin 0 (0.0) and bin 1 (0.4) at t = 0.5/60
+  assert.ok(Math.abs(sampleEnvelopeLinear(env, 0.5 / 60, 60) - 0.2) < 1e-5);
+  // Quarter-way between bin 1 (0.4) and bin 2 (0.8) at t = 1.25/60
+  assert.ok(Math.abs(sampleEnvelopeLinear(env, 1.25 / 60, 60) - 0.5) < 1e-5);
+  // Clamps safely at ends
+  assert.ok(Math.abs(sampleEnvelopeLinear(env, 10, 60) - 0.2) < 1e-5);
+  assert.equal(sampleEnvelopeLinear(null, 1, 60), 0);
+});
+
+test('advanceMediaRecorderFrameDeadline paces 90Hz/120Hz rAF ticks onto steady monotonic target intervals', () => {
+  const interval = 1000 / 30; // 33.33ms
+  // Early 120Hz tick at +8.3ms should wait
+  const early = advanceMediaRecorderFrameDeadline({
+    nowWallMs: 8.3,
+    nextTargetWallMs: interval,
+    frameIntervalMs: interval,
+    isFinalFrame: false,
+  });
+  assert.equal(early.shouldDraw, false);
+  assert.equal(early.nextTargetWallMs, interval);
+
+  // Tick arriving slightly early inside 18% tolerance (~29ms) hits slot cleanly and increments target by exact interval
+  const onTime = advanceMediaRecorderFrameDeadline({
+    nowWallMs: 29.0,
+    nextTargetWallMs: interval,
+    frameIntervalMs: interval,
+    isFinalFrame: false,
+  });
+  assert.equal(onTime.shouldDraw, true);
+  assert.ok(Math.abs(onTime.nextTargetWallMs - interval * 2) < 1e-5);
+
+  // Late spike recovers cleanly without queuing bursts
+  const recovered = advanceMediaRecorderFrameDeadline({
+    nowWallMs: 200,
+    nextTargetWallMs: interval,
+    frameIntervalMs: interval,
+    isFinalFrame: false,
+  });
+  assert.equal(recovered.shouldDraw, true);
+  assert.ok(Math.abs(recovered.nextTargetWallMs - (200 + interval)) < 1e-5);
+});
+
 
 
 

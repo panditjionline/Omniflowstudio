@@ -494,6 +494,7 @@ export function BrowserMp4ExportPanel({
         previewTimelineCfg.shouldPreserveAuthoredDurations,
         null,
         isExternalUploadedAudio,
+        previewTimelineCfg.minAuthoredDurationFloor,
       ),
     [
       storyboard,

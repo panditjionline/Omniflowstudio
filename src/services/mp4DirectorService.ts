@@ -744,7 +744,7 @@ export interface BlueprintCustomShape {
   kind?: BlueprintCustomShapeKind;
   /** Alias for `kind` so blueprints using `"type": "path" | "bezier" | "circle"` render seamlessly */
   type?: BlueprintCustomShapeKind;
-  layer?: 'background' | 'foreground' | 'hud_overlay' | string;
+  layer?: 'background' | 'mid' | 'foreground' | 'hud_overlay' | string;
   x?: number;
   y?: number;
   /** Optional explicit origin anchor for rect/rounded_rect (`"center"` default) */
@@ -796,6 +796,8 @@ export interface BlueprintCustomShape {
   rotation?: number;
   rotationDeg?: number;
   zIndex?: number;
+  /** Optional SVG/Canvas fill rule (`'evenodd'` enables clean window/door cutouts inside path shapes). */
+  fillRule?: 'nonzero' | 'evenodd';
   shadowColor?: string;
   shadowBlur?: number;
   shadowOffsetX?: number;
@@ -971,7 +973,8 @@ export type BlueprintLightingMood =
   | 'golden_hour'
   | 'dramatic_night'
   | 'neon'
-  | 'divine_glow';
+  | 'divine_glow'
+  | 'dramatic_rim';
 
 export type BlueprintAmbientEffect =
   | 'none'
@@ -1227,6 +1230,8 @@ export interface BlueprintCharacterSpec {
   views?: BlueprintMultiViewShapes;
   /** Optional keyframed per-partRole transforms interpolated cleanly across shot progress (0..1) */
   partKeyframes?: BlueprintPartKeyframe[];
+  /** Optional stage-space rectangular/rounded-rect clip mask (supports 0..1 normalized, 0..100 %, or px) */
+  clipRect?: { x: number; y: number; w: number; h: number; rx?: number };
   /** Optional 2-segment inverse kinematics (IK) hand/foot reach targets (0..1 normalized viewport coords, or local offsets) */
   ikTargets?: {
     leftHand?: { x: number; y: number };
@@ -1823,6 +1828,8 @@ export interface BlueprintShotSpec {
   lighting?: {
     volumetricLayers?: number;
     glowIntensity?: number;
+    lightDirection?: number | string;
+    lightDirectionDeg?: number;
     /** 6-digit hex key light tint (#RRGGBB) — paired with keyIntensity opacity */
     keyColor?: string;
     keyIntensity?: number;
@@ -4441,9 +4448,13 @@ export function createStarterStoryboard(
             duration_sec: 3.8,
             durationSec: 3.8,
             kicker: brandTitleShort.slice(0, 22),
-            caption: ctaTarget,
-            narration: `Save this guide and explore deeper personal Kundali insights anytime at ${ctaTarget}!`,
-            elevenlabs_script: `<break time="0.5s" /> Save this guide and explore deeper personal Kundali insights anytime at ${ctaTarget}!`,
+            caption: ctaTarget || brandTitleShort,
+            narration: ctaTarget
+              ? `Save this guide and explore deeper personal Kundali insights anytime at ${ctaTarget}!`
+              : `Save this guide and follow ${brandTitleShort} for deeper personal Kundali insights!`,
+            elevenlabs_script: ctaTarget
+              ? `<break time="0.5s" /> Save this guide and explore deeper personal Kundali insights anytime at ${ctaTarget}!`
+              : `<break time="0.5s" /> Save this guide and follow ${brandTitleShort} for deeper personal Kundali insights!`,
             houses: [],
             accent_keyword: accent,
           },
@@ -4543,9 +4554,13 @@ export function createStarterStoryboard(
             duration_sec: 3.8,
             durationSec: 3.8,
             kicker: brandTitleShort.slice(0, 22),
-            caption: ctaTarget,
-            narration: `ऐसी ही रोचक कहानियों और सटीक जानकारी के लिए अभी जुड़ें — ${ctaTarget}!`,
-            elevenlabs_script: `<break time="0.5s" /> ऐसी ही रोचक कहानियों और सटीक जानकारी के लिए अभी जुड़ें — ${ctaTarget}!`,
+            caption: ctaTarget || brandTitleShort,
+            narration: ctaTarget
+              ? `ऐसी ही रोचक कहानियों और सटीक जानकारी के लिए अभी जुड़ें — ${ctaTarget}!`
+              : `ऐसी ही रोचक कहानियों और सटीक जानकारी के लिए ${brandTitleShort} से अभी जुड़ें!`,
+            elevenlabs_script: ctaTarget
+              ? `<break time="0.5s" /> ऐसी ही रोचक कहानियों और सटीक जानकारी के लिए अभी जुड़ें — ${ctaTarget}!`
+              : `<break time="0.5s" /> ऐसी ही रोचक कहानियों और सटीक जानकारी के लिए ${brandTitleShort} से अभी जुड़ें!`,
             houses: [],
             accent_keyword: 'budh',
           },
@@ -4642,9 +4657,13 @@ export function createStarterStoryboard(
             duration_sec: 3.8,
             durationSec: 3.8,
             kicker: brandTitleShort.slice(0, 22),
-            caption: ctaTarget,
-            narration: `Follow and explore more crisp explainers and real stories anytime at ${ctaTarget}!`,
-            elevenlabs_script: `<break time="0.5s" /> Follow and explore more crisp explainers and real stories anytime at ${ctaTarget}!`,
+            caption: ctaTarget || brandTitleShort,
+            narration: ctaTarget
+              ? `Follow and explore more crisp explainers and real stories anytime at ${ctaTarget}!`
+              : `Follow ${brandTitleShort} for more crisp explainers and real stories!`,
+            elevenlabs_script: ctaTarget
+              ? `<break time="0.5s" /> Follow and explore more crisp explainers and real stories anytime at ${ctaTarget}!`
+              : `<break time="0.5s" /> Follow ${brandTitleShort} for more crisp explainers and real stories!`,
             houses: [],
             accent_keyword: 'budh',
           },

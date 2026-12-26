@@ -686,3 +686,111 @@ export function normalizeBlueprintEasingAlias(easing?: unknown): string {
     .replace(/[\s-]+/g, '_');
 }
 
+const ANIMATED_BG_PRESETS_FOR_BAKE = new Set([
+  'cosmos',
+  'abstract_glow',
+  'sunrise_peak',
+  'nature_hills',
+  'temple',
+  'village',
+  'forest',
+  'river_bank',
+  'ocean',
+  'water',
+]);
+
+/**
+ * Determines when the static background offscreen bake cache can be safely reused
+ * without causing 3-FPS foreground/background desync or staircase snapping.
+ * Only truly static-camera shots with non-animated backgrounds should freeze & reuse
+ * the baked background stage; moving cameras (`slow_dolly`, `pan_left`, `zoom_in`, `orbit360`,
+ * camera keyframes, speaker auto-focus, or lightning shake) must transform smoothly at 60 FPS.
+ */
+export function shouldUseStaticBackgroundBake(params: {
+  hasExplicitBgParallax: boolean;
+  bg: string;
+  areBgShapesStatic: boolean;
+  cameraMove?: string;
+  cameraAngle?: string;
+  hasCameraKeyframes?: boolean;
+  hasOrbitSweep?: boolean;
+  hasSpeakerAutoFocus?: boolean;
+  ambientEffect?: string;
+}): boolean {
+  const {
+    hasExplicitBgParallax,
+    bg,
+    areBgShapesStatic,
+    cameraMove,
+    cameraAngle,
+    hasCameraKeyframes = false,
+    hasOrbitSweep = false,
+    hasSpeakerAutoFocus = false,
+    ambientEffect,
+  } = params;
+
+  if (hasExplicitBgParallax || !areBgShapesStatic) return false;
+  if (ANIMATED_BG_PRESETS_FOR_BAKE.has((bg || '').toLowerCase())) return false;
+  if (hasCameraKeyframes || hasOrbitSweep || hasSpeakerAutoFocus) return false;
+  if (ambientEffect === 'lightning') return false;
+
+  const normalizedMove = (cameraMove || 'slow_dolly').toLowerCase().replace(/[\s-]+/g, '_');
+  if (normalizedMove !== 'static' && normalizedMove !== 'static_crisp') {
+    return false;
+  }
+  const normalizedAngle = (cameraAngle || '').toLowerCase().replace(/[\s-]+/g, '_');
+  if (normalizedAngle === 'orbit360' || normalizedAngle === 'orbit_360') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Smoothly samples a fixed-rate audio envelope (default 60Hz) using linear interpolation
+ * so voice glow, mouth modulation, and `beat_pulse` camera scale never step/quantize.
+ */
+export function sampleEnvelopeLinear(
+  envelope: Float32Array | readonly number[] | undefined | null,
+  tSec: number,
+  sampleHz = 60,
+): number {
+  if (!envelope || envelope.length === 0 || !Number.isFinite(tSec) || !Number.isFinite(sampleHz) || sampleHz <= 0) {
+    return 0;
+  }
+  const pos = Math.max(0, tSec * sampleHz);
+  const i0 = Math.min(envelope.length - 1, Math.floor(pos));
+  const i1 = Math.min(envelope.length - 1, i0 + 1);
+  const frac = pos - i0;
+  const v0 = Number(envelope[i0]) || 0;
+  const v1 = Number(envelope[i1]) || 0;
+  return v0 + (v1 - v0) * frac;
+}
+
+/**
+ * Monotonic deadline accumulator for MediaRecorder requestAnimationFrame capture on
+ * 60Hz / 90Hz / 120Hz LTPO displays, avoiding variable-refresh pacing drift.
+ */
+export function advanceMediaRecorderFrameDeadline(params: {
+  nowWallMs: number;
+  nextTargetWallMs: number;
+  frameIntervalMs: number;
+  isFinalFrame: boolean;
+}): { shouldDraw: boolean; nextTargetWallMs: number } {
+  const { nowWallMs, nextTargetWallMs, frameIntervalMs, isFinalFrame } = params;
+  const safeInterval = Math.max(4, Number.isFinite(frameIntervalMs) ? frameIntervalMs : 1000 / 30);
+  if (isFinalFrame) {
+    return { shouldDraw: true, nextTargetWallMs: nowWallMs + safeInterval };
+  }
+  // Allow 18% early rAF phase tolerance so 60Hz/90Hz/120Hz ticks hit their nearest frame slot cleanly
+  const toleranceMs = safeInterval * 0.18;
+  if (nowWallMs + toleranceMs < nextTargetWallMs) {
+    return { shouldDraw: false, nextTargetWallMs };
+  }
+  let advanced = nextTargetWallMs + safeInterval;
+  if (advanced <= nowWallMs - safeInterval * 0.5) {
+    advanced = nowWallMs + safeInterval;
+  }
+  return { shouldDraw: true, nextTargetWallMs: advanced };
+}
+
+

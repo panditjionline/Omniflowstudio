@@ -2204,6 +2204,10 @@ export function refineCloseUpCameraFrameForSubjectHead(params: {
     deltaY = Math.min(minCrownY - curScreenHeadTopY, maxEyeY - curScreenEyeY);
   }
 
+  // Smoothstep ramp across stageScale [1.35..1.45] prevents single-frame vertical camera snapping
+  const closeUpBlendT = clamp((s - 1.35) / 0.10, 0, 1);
+  deltaY *= closeUpBlendT * closeUpBlendT * (3 - 2 * closeUpBlendT);
+
   if (Math.abs(deltaY) < 1.5) {
     return { frame, adjusted: false };
   }
@@ -2271,6 +2275,8 @@ export function resolveLightingMood(
       return { mood: 'neon', rimColor: '#38BDF8', isDaylight: false };
     case 'divine_glow':
       return { mood: 'divine_glow', rimColor: '#FDE68A', isDaylight: false };
+    case 'dramatic_rim':
+      return { mood: 'dramatic_rim', rimColor: '#FDBA74', isDaylight: false };
     case 'auto':
     default:
       return { mood: 'auto', rimColor: intrinsicRim, isDaylight: isIntrinsicDaylight };
@@ -2622,6 +2628,20 @@ export function drawPostStageLightingMoodWash(params: {
     air.addColorStop(0, `rgba(255, 251, 235, ${Math.min(0.24, 0.15 * gMul).toFixed(3)})`);
     air.addColorStop(1, `rgba(224, 242, 254, ${Math.min(0.12, 0.05 * gMul).toFixed(3)})`);
     ctx.fillStyle = air;
+    ctx.fillRect(0, 0, width, height);
+  } else if (mood === 'dramatic_rim') {
+    const vig = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.44,
+      Math.min(width, height) * 0.22,
+      width * 0.5,
+      height * 0.44,
+      Math.max(width, height) * 0.72,
+    );
+    vig.addColorStop(0, 'rgba(253, 186, 116, 0.05)');
+    vig.addColorStop(0.62, `rgba(15, 23, 42, ${Math.min(0.28, 0.16 * gMul).toFixed(3)})`);
+    vig.addColorStop(1, `rgba(2, 6, 23, ${Math.min(0.46, 0.32 * gMul).toFixed(3)})`);
+    ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
   }
   ctx.restore();
@@ -5309,19 +5329,26 @@ export interface ResolvedLightDirectionVector {
 export function resolveLightDirectionVector(shot?: {
   lightDirection?: number | string;
   lightDirectionDeg?: number;
+  lighting?: {
+    lightDirection?: number | string;
+    lightDirectionDeg?: number;
+  };
 }): ResolvedLightDirectionVector {
   const defaultDeg = 225;
   let angleDeg = defaultDeg;
   let hasExplicit = false;
 
-  if (typeof shot?.lightDirectionDeg === 'number' && Number.isFinite(shot.lightDirectionDeg)) {
-    angleDeg = ((shot.lightDirectionDeg % 360) + 360) % 360;
+  const rawDeg = shot?.lightDirectionDeg ?? shot?.lighting?.lightDirectionDeg;
+  const rawDir = shot?.lightDirection ?? shot?.lighting?.lightDirection;
+
+  if (typeof rawDeg === 'number' && Number.isFinite(rawDeg)) {
+    angleDeg = ((rawDeg % 360) + 360) % 360;
     hasExplicit = true;
-  } else if (typeof shot?.lightDirection === 'number' && Number.isFinite(shot.lightDirection)) {
-    angleDeg = ((shot.lightDirection % 360) + 360) % 360;
+  } else if (typeof rawDir === 'number' && Number.isFinite(rawDir)) {
+    angleDeg = ((rawDir % 360) + 360) % 360;
     hasExplicit = true;
-  } else if (typeof shot?.lightDirection === 'string' && shot.lightDirection.trim()) {
-    const key = shot.lightDirection.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  } else if (typeof rawDir === 'string' && rawDir.trim()) {
+    const key = rawDir.trim().toLowerCase().replace(/[\s-]+/g, '_');
     const cardinalMap: Record<string, number> = {
       right: 0,
       east: 0,

@@ -2,8 +2,10 @@ import { ArrayBufferTarget, Muxer, StreamTarget } from 'mp4-muxer';
 import { CreatorBrandProfile, VisualPresetId } from '../data/creatorPresets';
 import { ChunkedStreamMp4Buffer, computeExportSegments } from './segmentedMp4Concat';
 import {
+  advanceMediaRecorderFrameDeadline,
   analyzeBackgroundShapesComplexity,
   computeSmoothMediaRecorderClockSec,
+  sampleEnvelopeLinear,
   selectPreferredMediaRecorderMime,
 } from './exportPipelineHelpers';
 import {
@@ -1289,6 +1291,8 @@ export function resolveStoryboardTimelineLeadTrail(params: {
 }): {
   exactShotDurationsLocked: boolean;
   shouldPreserveAuthoredDurations: boolean;
+  /** True when authored shot durationSec values must act as a minimum floor (prevents 31.6s -> 28.5s shrink). */
+  minAuthoredDurationFloor: boolean;
   leadInSec: number;
   trailOutSec: number;
 } {
@@ -1308,12 +1312,14 @@ export function resolveStoryboardTimelineLeadTrail(params: {
   const shouldPreserveAuthoredDurations = !hasPerShot && !isExternal;
   const exactShotDurationsLocked =
     !anyShotAutoExtend && !isExternal && allScenesHaveExplicitDur;
+  const minAuthoredDurationFloor = exactShotDurationsLocked;
   const activeAudio = params.hasAudioSelected && params.hasActualAudioBufferOrDuration;
   const leadInSec = !activeAudio || exactShotDurationsLocked ? 0 : AUDIO_LEAD_IN_SEC;
   const trailOutSec = !activeAudio || exactShotDurationsLocked ? 0 : AUDIO_TRAIL_OUT_SEC;
   return {
     exactShotDurationsLocked,
     shouldPreserveAuthoredDurations,
+    minAuthoredDurationFloor,
     leadInSec,
     trailOutSec,
   };
@@ -1337,6 +1343,7 @@ export function compileTimedStoryboard(
   preserveAuthoredDurations = false,
   whisperShotWordsMap?: Map<number, TimedWordToken[]> | null,
   isExternalUploadedAudio = false,
+  lockMinAuthoredDuration = false,
 ): {
   scenes: CompiledTimelineScene[];
   totalDurationSec: number;
@@ -1411,7 +1418,10 @@ export function compileTimedStoryboard(
           (idx === 0 ? effectiveLeadInSec : 0) +
           (isLast ? 0 : pauseBetweenShots);
         const turnCount = sc.customAnim?.blueprintShot?.dialogueTurns?.length ?? 0;
-        if (!isExternalUploadedAudio && (preserveAuthoredDurations || turnCount >= 8)) {
+        if (
+          !isExternalUploadedAudio &&
+          (preserveAuthoredDurations || lockMinAuthoredDuration || turnCount >= 8)
+        ) {
           return Math.max(weights[idx].explicitDur, audioSlot);
         }
         return audioSlot;
@@ -1441,9 +1451,9 @@ export function compileTimedStoryboard(
     const lockedSlotSum = lockedPerShotSlotTotals.reduce((a, b) => a + b, 0);
     spokenDurationSec = Math.max(0.1, lockedSlotSum - effectiveLeadInSec);
     effectiveTrailOutSec = Math.min(0.25, Math.max(0, trailOutSec));
-  } else if (preserveAuthoredDurations) {
-    // Honor authored JSON per-shot durationSec cleanly when rendering without external uploaded audio or per-shot TTS
-    spokenDurationSec = Math.max(sumExplicit, rawSpokenDurationSec);
+  } else if (preserveAuthoredDurations || (lockMinAuthoredDuration && !isExternalUploadedAudio)) {
+    // Honor authored JSON per-shot durationSec cleanly as minimum floor when exact shot durations are locked
+    spokenDurationSec = Math.max(sumExplicit - effectiveLeadInSec, rawSpokenDurationSec);
     effectiveTrailOutSec = Math.min(0.25, Math.max(0, trailOutSec));
   } else if (hasHighTurnShot) {
     // High-dialogue shots (e.g., 40 turns / 16.0s) must never truncate below authored total durationSec (e.g. 60.0s)
@@ -1459,7 +1469,7 @@ export function compileTimedStoryboard(
   const totalDurationSec = Number(
     Math.max(
       0.5,
-      (preserveAuthoredDurations || hasHighTurnShot) && !hasLockedPerShotDurations ? sumExplicit : 0,
+      (preserveAuthoredDurations || (lockMinAuthoredDuration && !isExternalUploadedAudio) || hasHighTurnShot) && !hasLockedPerShotDurations ? sumExplicit : 0,
       spokenEndSec + effectiveTrailOutSec,
     ).toFixed(3),
   );
@@ -2866,6 +2876,7 @@ function collectExplicitShotSfxCues(scenes: CompiledTimelineScene[]): StudioSfxC
 interface SelectedVideoCodecConfig {
   codec: string;
   hardwareAcceleration: HardwareAcceleration;
+  latencyMode?: LatencyMode;
 }
 
 async function selectSupportedH264Config(
@@ -2902,22 +2913,30 @@ async function selectSupportedH264Config(
       ? preferredHwModes
       : ['prefer-hardware', 'no-preference', 'prefer-software'];
 
+  // Prefer `latencyMode: 'realtime'` so hardware H.264 encoders emit strict IPPP frames without B-frame reordering judder
   for (const hardwareAcceleration of hwModes) {
     for (const codec of codecCandidates) {
-      try {
-        const res = await VideoEncoder.isConfigSupported({
-          codec,
-          width,
-          height,
-          bitrate,
-          framerate: fps,
-          hardwareAcceleration,
-        });
-        if (res.supported) {
-          return { codec, hardwareAcceleration };
+      for (const latencyMode of ['realtime', undefined] as Array<LatencyMode | undefined>) {
+        try {
+          const res = await VideoEncoder.isConfigSupported({
+            codec,
+            width,
+            height,
+            bitrate,
+            framerate: fps,
+            hardwareAcceleration,
+            ...(latencyMode ? { latencyMode } : {}),
+          });
+          if (res.supported) {
+            return {
+              codec,
+              hardwareAcceleration,
+              ...(latencyMode ? { latencyMode } : {}),
+            };
+          }
+        } catch {
+          // try next candidate
         }
-      } catch {
-        // try next candidate
       }
     }
   }
@@ -4115,6 +4134,7 @@ export async function exportBrowserNativeMp4(
         timelineLeadTrail.shouldPreserveAuthoredDurations,
         null,
         isExternalUploadedAudio,
+        timelineLeadTrail.minAuthoredDurationFloor,
       );
 
     // Optional client-side Whisper WASM word-level alignment (automatically falls back cleanly on mobile/unavailable WASM)
@@ -4184,11 +4204,8 @@ export async function exportBrowserNativeMp4(
         }
       }
     }
-    const getAudioPulseAt = (tSec: number): number => {
-      if (!voiceEnvelope || voiceEnvelope.length === 0) return 0;
-      const idx = Math.max(0, Math.min(voiceEnvelope.length - 1, Math.floor(tSec * 60)));
-      return voiceEnvelope[idx] || 0;
-    };
+    const getAudioPulseAt = (tSec: number): number =>
+      sampleEnvelopeLinear(voiceEnvelope, tSec, 60);
 
     const hasPerShotAudioMood = scenes.some((sc) =>
       Boolean(sc.scene?.customAnim?.blueprintShot?.audioMood),
@@ -4486,6 +4503,7 @@ export async function exportBrowserNativeMp4(
                   bitrate: activeCodec.attemptBitrate,
                   framerate: attemptFps,
                   hardwareAcceleration: activeCodec.hardwareAcceleration,
+                  ...(activeCodec.latencyMode ? { latencyMode: activeCodec.latencyMode } : {}),
                 });
 
                 let lastYieldWall = performance.now();
@@ -4913,7 +4931,7 @@ export async function exportBrowserNativeMp4(
 
       const startWall = performance.now();
       const frameIntervalMs = 1000 / recorderFps;
-      let lastDrawnWall = -frameIntervalMs;
+      let nextDrawWallMs = startWall + frameIntervalMs;
       let lastPreviewWall = 0;
       let lastProgressWall = 0;
       let prevRecorderElapsedSec = 0;
@@ -4944,11 +4962,17 @@ export async function exportBrowserNativeMp4(
             const clamped = Math.min(totalDurationSec, elapsedSec);
 
             const isFinalFrame = elapsedSec >= totalDurationSec;
-            if (!isFinalFrame && nowWall - lastDrawnWall < frameIntervalMs * 0.85) {
+            const deadlineStep = advanceMediaRecorderFrameDeadline({
+              nowWallMs: nowWall,
+              nextTargetWallMs: nextDrawWallMs,
+              frameIntervalMs,
+              isFinalFrame,
+            });
+            nextDrawWallMs = deadlineStep.nextTargetWallMs;
+            if (!deadlineStep.shouldDraw) {
               window.requestAnimationFrame(step);
               return;
             }
-            lastDrawnWall = nowWall;
 
             const curScFallback =
               scenes.find((s) => clamped >= s.startSec && clamped < s.endSec) ||

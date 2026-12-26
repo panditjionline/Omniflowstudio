@@ -902,6 +902,11 @@ export function CreatorRenderStudio({
     const nextMode: BlueprintRenderMode = nextEnabled ? 'volumetric_25d' : '2d';
     setVolumetricRenderMode(nextMode);
     saveVolumetricRenderMode(nextMode);
+    setProBlueprintConfig((prevCfg) => {
+      const nextCfg: ProBlueprintCompilerConfig = { ...prevCfg, renderMode: nextMode };
+      saveProBlueprintConfig(nextCfg);
+      return nextCfg;
+    });
     setStyleRethemeNotice(
       nextEnabled
         ? 'Volumetric 3D-Look is ON — directional 3-stop volume shading, rim highlights, foot/wheel contact shadows, prop extrusions & seamless orbit360 wrap.'
@@ -1539,10 +1544,11 @@ export function CreatorRenderStudio({
     const nextDocMode = jsonReport.normalized.renderMode;
     if (nextDocMode !== prevJsonRenderModeRef.current) {
       prevJsonRenderModeRef.current = nextDocMode;
-      const resolved: BlueprintRenderMode =
-        nextDocMode === 'volumetric_25d' ? 'volumetric_25d' : '2d';
-      setVolumetricRenderMode(resolved);
-      saveVolumetricRenderMode(resolved);
+      // Preserve the user's active Volumetric 3D-Look toggle whenever a JSON omits `renderMode`
+      if (nextDocMode === 'volumetric_25d' || nextDocMode === '2d') {
+        setVolumetricRenderMode(nextDocMode);
+        saveVolumetricRenderMode(nextDocMode);
+      }
     }
   }, [jsonReport.normalized.renderMode]);
 
@@ -6266,11 +6272,9 @@ export function CreatorRenderStudio({
 
       const importedRenderMode: BlueprintRenderMode | undefined =
         preset.renderMode ?? preset.blueprintConfig?.renderMode;
-      if (importedRenderMode || !isStyleOnlyImport) {
-        const nextVolMode: BlueprintRenderMode =
-          importedRenderMode === 'volumetric_25d' ? 'volumetric_25d' : '2d';
-        setVolumetricRenderMode(nextVolMode);
-        saveVolumetricRenderMode(nextVolMode);
+      if (importedRenderMode === 'volumetric_25d' || importedRenderMode === '2d') {
+        setVolumetricRenderMode(importedRenderMode);
+        saveVolumetricRenderMode(importedRenderMode);
       }
 
       // 1d. Sync 2.5D Depth Preset, Typography & 1080x1920 Safe-Zone Blueprint Config
@@ -7909,6 +7913,7 @@ export function CreatorRenderStudio({
           storyboard: workingDoc,
           config: {
             ...proBlueprintConfig,
+            renderMode: volumetricRenderMode,
             bgmEnabled: bgmMode !== 'none',
             bgmMode,
           },
@@ -8849,6 +8854,7 @@ export function CreatorRenderStudio({
       const nextCfg: ProBlueprintCompilerConfig = {
         ...proBlueprintConfig,
         ...patch,
+        renderMode: patch.renderMode ?? volumetricRenderMode,
         bgmEnabled: bgmMode !== 'none',
         bgmMode,
       };
@@ -8938,6 +8944,7 @@ export function CreatorRenderStudio({
     );
     const effectiveCfg: ProBlueprintCompilerConfig = {
       ...proBlueprintConfig,
+      renderMode: volumetricRenderMode,
       bgmEnabled: bgmMode !== 'none',
       bgmMode,
     };

@@ -229,7 +229,7 @@ function isGroundAnchoredPropRecord(pr: Record<string, unknown>): boolean {
 
 export interface AiBuilderContractSpec {
   version: 'omniflow-ai-contract-v4.4';
-  schemaVersion: 'omniflow-master-blueprint-v4';
+  schemaVersion: 'omniflow-master-blueprint-v4' | 'omniflow-master-blueprint-v5';
   presetKind: 'master_video_blueprint';
   coreRules: string[];
   workflow: {
@@ -335,7 +335,7 @@ export interface AiBuilderContractSpec {
 export function createCompactAiBuilderContract(): AiBuilderContractSpec {
   return {
     version: 'omniflow-ai-contract-v4.4',
-    schemaVersion: 'omniflow-master-blueprint-v4',
+    schemaVersion: 'omniflow-master-blueprint-v5',
     presetKind: 'master_video_blueprint',
     coreRules: [
       'ONE FILE, OPTIONAL CONTRACT & TRUE ASSET REUSE: Keep language, format (9:16|16:9|1:1|4:5), audio, style, assetLibrary (backgrounds/characters/props/media/fonts), seo ({title,description,hashtags}) & shots[] in ONE JSON (_aiBuilderContract is optional on Lite imports and always accepted when present). Define reusable characters ONCE in assetLibrary.characters and keep per-shot character entries minimal ({characterId,assetRef,x/y/position,action,pose,expression,facialExpression,facing,turnYaw,fromX/toX}) instead of repeating full character objects across shots.',
@@ -349,14 +349,20 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       'AUDIO, BRAND & VOICE LOCK: Always include top-level narration on every shot even when using dialogueTurns[] (clean spoken text, no JSON keys, ~2.4-2.8 wps). Always update audio.voiceMode to match language (en->en_neerja_india, mr->mr_marathi, gu->gu_gujarati, bn->bn_bengali, hi->hi_*). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + canonical voiceProfile (male_deep|male_youth|male_elder|female_warm|female_bright|child_voice) in assetLibrary.characters instead of duplicating top-level shot.speaker or per-turn voiceProfile (legacy shot.speaker and aliases like female_soft->female_warm are auto-normalized). Set explicit brandName and footerHandle (or "" to hide them cleanly).',
       'PARTICLES, CLEAN BEAT TITLES & SAFE ZONES: Author particleEmitters x,y,width,height in 0..1 viewport fractions with layer:"behind_characters"|"foreground". Keep title:"" and badge:"" empty on clean visual/story/narration beats unless a script-derived headline is needed — NEVER emit generic filler labels. Keep all backgroundShapes y and polygon points >= 0 (no negative-Y off-canvas rays), non-ground props at y<=0.76 (above bottom captions), arrange >2 badges in a spacious 2x2 grid (not a cramped 4-badge row), and keep custom pill+text pairs clear of top headers (bubbles y>=headerBottom+14px), bottom captions (y<=78), and active subjects.',
       'EDIT PRESERVATION: Preserve shots[], x, y, scale, customShapes, partRole & durationSec on edits.',
+      'NO 8-DIGIT HEX COLORS: Never use 8-digit hex strings like #00000030 or #E5737355. Always use 6-digit hex (#FFFFFF, #F59E0B) plus a separate numeric "opacity" key.',
+      'ACCURACY & ANTI-TEMPLATE ORIGINALITY: Every visual, symbol, colour, and fact must logically match the script (verify facts or mark unverified; never present beliefs as guaranteed claims). Rotate narrative arc, hook style, visual mood, and colour palette every video so two videos never feel like copies of the same template.',
+      'HIGH-CTR THUMBNAIL (shot_1): Rotate between Layout A (Classic Poster), Layout B (Split Contrast), Layout C (Action Close-up), and Layout D (Minimal Editorial). Keep 6–8% clearance between text and hero head (zero overlap), include soft rim halo (opacity 0.18–0.25) + 2–3 relevant props, and hold camera zoom: 1.0 for 0–0.15s before a gentle push-in (1.05–1.07).',
+      'RETENTION PACING & SFX: Meaningful visual change every 1.5–2.2s, re-hook at 40–60%, no frame frozen >1s, natural ending (seamless loop only if story fits). Use SFX only on big hits with sfxVolume 0.20–0.30. Keep safe zones x 0.15–0.85, y 0.18–0.76 and bottom captions clear of faces/props.',
+      'DETAILED CHARACTERS & PROPS: Avoid flat 1–2 shape props or stick-like limbs. Build multi-layer props (4–6 shapes: base silhouette, frame/bevel, highlight/shadow, functional detail, radial halo opacity 0.18–0.28 for glowing props). Follow our verified single-hierarchy limb rig and exact coordinate origin cleanly with expressive eyes (white sclera + pupil + catchlight), layered hair, clothing details (collar/zipper/belt/dupatta), and consistent skin/shadow shades.',
+      'WINDOW & FOREGROUND Z-ORDER: Setting y/lockFeetToGround:false/floating:true only stops ground snapping; to place a character behind a wall/window frame, set character.zIndex (e.g. 5) lower than the wall/frame zIndex (e.g. 15) and mark the wall/frame with layer:"mid" or fillRule:"evenodd" (outer wall + inner window cutout path).',
     ],
     workflow: {
-      turn1: 'No topic yet? Do NOT echo JSON. Ask: (1) Language, (2) Brand/Handle or keep, (3) Topic, length & aspect (9:16/16:9/1:1/4:5), (4) Custom visuals (default) or saved style.',
-      turn2: 'Return ONE valid omniflow-master-blueprint-v4 JSON (zero broken $refs, 100% custom blank_canvas scenes, reusable assetLibrary.characters via assetRef, fresh topic-matched language/format.aspectRatio/visualPreset/style/audio.bgmMode/seo with zero copied sample text) + copy-ready SEO title, description & hashtags.',
+      turn1: 'Before outputting JSON, return a short Step 1 plan: Fact & Logic Check, Idea Score (out of 10), Template-Risk Check, 3 Hooks (question / scene / myth-bust), 3 Thumbnail Concepts (Layout A/B/C/D), Shot Table (Time | Narration | Visual | Camera | SFX | Retention Hook), and Limitations. Wait for user "OK".',
+      turn2: 'After user "OK", return ONE complete, valid downloadable omniflow-master-blueprint-v5 JSON (no placeholders, no truncation, zero broken $refs, 100% custom blank_canvas scenes, reusable assetLibrary.characters via assetRef) plus a short Audit (syntax, no 8-digit hex, SFX, duration, narration match, text-vs-hero clearance, anti-template variety) and SEO title/description/hashtags.',
     },
     coords: {
-      backgroundShapes: '0..100% canvas (keep all polygon/path points & y strictly >= 0 — no negative-Y off-canvas rays); rect/rounded_rect/text/badge use center-origin (anchor:"center"); parallaxSpeed 0.0 sky->1.2 fg.',
-      entityCustomShapes: 'Local units around (0,0) (0..100 auto-normalized); pivotX/Y, partRole (including 16-joint limb sub-roles), motion.',
+      backgroundShapes: '0..100% canvas (keep all polygon/path points & y strictly >= 0 — no negative-Y off-canvas rays); rect/rounded_rect/text/badge use center-origin (anchor:"center"); parallaxSpeed 0.0 sky->1.2 fg; use layer:"mid" or fillRule:"evenodd" with zIndex > char.zIndex to interleave foreground walls/windows over characters.',
+      entityCustomShapes: 'Torso-relative character-local units around (0,0) (NEVER per-joint (0,0)! head negative Y, torso ~0, legs positive Y, left_* negative X, right_* positive X; 0..100 auto-normalized); pivotX/Y, partRole (including 16-joint limb sub-roles), motion.',
       stagePosition: 'Numeric 0..1 viewport (safeX 0.12..0.88, crowd 10-24 0.06..0.94, footY 0.78..0.88, seated rider y 0.45..0.88, skyY 0.20..0.40) OR named position ("left"|"center"|"right"|"top_left"|"top_right"|"bottom_left"|"bottom_right").',
     },
     shapes: {

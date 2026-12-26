@@ -610,3 +610,71 @@ test('Batch 6: seamless orbit360 and horizontal pan wrapping cover full [0..widt
     assert.ok(cam.bgScale >= 1.0);
   }
 });
+
+test('Batch 6: extended character styles (anime, chibi, corporate_flat) receive full Volumetric 3D-Look shading & rim halos', () => {
+  for (const style of ['anime', 'chibi', 'corporate_flat'] as const) {
+    const extShot: BlueprintShotSpec = {
+      narration: 'Extended Volumetric Check',
+      durationSec: 4,
+      background: 'office',
+      cameraMove: 'static_crisp',
+      characters: [
+        {
+          id: `hero_${style}`,
+          name: 'Hero',
+          style,
+          position: 'center',
+          action: 'speaking',
+          expression: 'confident',
+        },
+      ],
+    };
+
+    const flatSpy = createVolumetricSpyCtx(1080, 1920);
+    drawBlueprint2dScene({
+      ctx: flatSpy.ctx,
+      width: 1080,
+      height: 1920,
+      shot: extShot,
+      driverState: baseDriver,
+      globalSec: 1.0,
+      localSec: 1.0,
+      sceneProgress: 0.4,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      accentColor: '#F59E0B',
+      metallicAccent: '#FDE68A',
+      renderMode: '2d',
+    });
+
+    const volSpy = createVolumetricSpyCtx(1080, 1920);
+    drawBlueprint2dScene({
+      ctx: volSpy.ctx,
+      width: 1080,
+      height: 1920,
+      shot: extShot,
+      driverState: baseDriver,
+      globalSec: 1.0,
+      localSec: 1.0,
+      sceneProgress: 0.4,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      accentColor: '#F59E0B',
+      metallicAccent: '#FDE68A',
+      renderMode: 'volumetric_25d',
+    });
+
+    assert.deepEqual(flatSpy.getBalance(), { saveDepth: 0, minDepth: 0 });
+    assert.deepEqual(volSpy.getBalance(), { saveDepth: 0, minDepth: 0 });
+    assert.ok(
+      volSpy.gradients.length > flatSpy.gradients.length,
+      `expected volumetric gradients on ${style} (${volSpy.gradients.length} > ${flatSpy.gradients.length})`,
+    );
+    assert.ok(
+      volSpy.gradients.filter((g) => g.stops.length === 4).length >
+        flatSpy.gradients.filter((g) => g.stops.length === 4).length,
+      `expected 2-tone cel rim 4-stop gradients on ${style}`,
+    );
+  }
+});
+

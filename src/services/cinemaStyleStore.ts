@@ -3928,6 +3928,28 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           },
         };
       })(),
+      ...(() => {
+        const rawClip = (rec.clipRect ?? rec.clip_rect) as Record<string, unknown> | undefined;
+        if (!rawClip || typeof rawClip !== 'object' || Array.isArray(rawClip)) return {};
+        const { x, y, w, h, rx } = rawClip;
+        if (
+          typeof x === 'number' && Number.isFinite(x) &&
+          typeof y === 'number' && Number.isFinite(y) &&
+          typeof w === 'number' && Number.isFinite(w) && w > 0 &&
+          typeof h === 'number' && Number.isFinite(h) && h > 0
+        ) {
+          return {
+            clipRect: {
+              x: Number(x.toFixed(4)),
+              y: Number(y.toFixed(4)),
+              w: Number(w.toFixed(4)),
+              h: Number(h.toFixed(4)),
+              ...(typeof rx === 'number' && Number.isFinite(rx) && rx > 0 ? { rx: Number(rx.toFixed(3)) } : {}),
+            },
+          };
+        }
+        return {};
+      })(),
       ...(spriteUrl ? { spriteUrl } : {}),
       ...(baseSpriteId ? { baseSpriteId } : {}),
       ...(libraryPosePackId ? { libraryPosePackId } : {}),
@@ -8689,6 +8711,21 @@ export function sanitizeBlueprintCustomShapes(
 
     if (typeof rec.extrudeDepth === 'number' && Number.isFinite(rec.extrudeDepth)) {
       shape.extrudeDepth = Number(Math.max(0.2, Math.min(2.5, rec.extrudeDepth)).toFixed(3));
+    }
+
+    if (typeof rec.layer === 'string' && rec.layer.trim()) {
+      const normLayer = rec.layer.trim().toLowerCase().replace(/[\s-]+/g, '_');
+      if (normLayer === 'mid' || normLayer === 'mid_stage' || normLayer === 'midground') {
+        shape.layer = 'mid';
+      } else if (normLayer === 'foreground' || normLayer === 'in_front' || normLayer === 'front' || normLayer === 'above_characters') {
+        shape.layer = 'foreground';
+      } else if (normLayer === 'hud_overlay' || normLayer === 'hud' || normLayer === 'overlay') {
+        shape.layer = 'hud_overlay';
+      } else if (normLayer === 'background' || normLayer === 'behind' || normLayer === 'back') {
+        shape.layer = 'background';
+      } else {
+        shape.layer = normLayer.slice(0, 32);
+      }
     }
 
     cleaned.push(shape);

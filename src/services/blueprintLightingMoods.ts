@@ -602,6 +602,6 @@ export function resolveCharacterPracticalLighting(
         ? '#93C5FD'
         : '#FDE68A',
     rimOpacity: Math.max(base.rimOpacity, bestOpposite ? 0.28 : 0.22),
-    lightDir,
+    lightDir: base.lightDir.hasExplicit ? base.lightDir : lightDir,
   };
 }

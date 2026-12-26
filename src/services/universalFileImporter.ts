@@ -300,7 +300,7 @@ function buildPresetFromShots(params: {
       segmentationMode: cfg.segmentationMode,
       safeZoneLock1080x1920: cfg.safeZoneLock1080x1920,
       devanagariAutoShrink: cfg.devanagariAutoShrink,
-      renderMode: cfg.renderMode || '2d',
+      renderMode: cfg.renderMode || 'volumetric_25d',
     },
     audio: {
       voiceMode: 'hi_dialogue_swara_madhur',

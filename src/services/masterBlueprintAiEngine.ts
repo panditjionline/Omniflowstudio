@@ -2983,7 +2983,7 @@ function parseDeterministicPatches(instruction: string): {
   return { shotPatch, globalPatch };
 }
 
-function sanitizeAiCharacters(raw: unknown): BlueprintCharacterSpec[] | undefined {
+export function sanitizeAiCharacters(raw: unknown): BlueprintCharacterSpec[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const cleaned: BlueprintCharacterSpec[] = [];
   for (let i = 0; i < Math.min(raw.length, 6); i++) {
@@ -3182,6 +3182,25 @@ function sanitizeAiCharacters(raw: unknown): BlueprintCharacterSpec[] | undefine
       ...(typeof obj.inWater === 'boolean' ? { inWater: obj.inWater } : {}),
       ...(typeof obj.walkOnWater === 'boolean' ? { walkOnWater: obj.walkOnWater } : {}),
       ...(typeof obj.hideNamePill === 'boolean' ? { hideNamePill: obj.hideNamePill } : {}),
+      ...(typeof obj.showNamePill === 'boolean' ? { showNamePill: obj.showNamePill } : {}),
+      ...(typeof obj.namePillPosition === 'string' &&
+      ['top', 'bottom', 'hidden', 'speaking_only'].includes(obj.namePillPosition)
+        ? { namePillPosition: obj.namePillPosition as BlueprintCharacterSpec['namePillPosition'] }
+        : {}),
+      ...(Array.isArray(obj.partKeyframes) && obj.partKeyframes.length > 0
+        ? { partKeyframes: obj.partKeyframes as BlueprintCharacterSpec['partKeyframes'] }
+        : {}),
+      ...(obj.clipRect &&
+      typeof obj.clipRect === 'object' &&
+      !Array.isArray(obj.clipRect) &&
+      typeof (obj.clipRect as Record<string, unknown>).x === 'number' &&
+      typeof (obj.clipRect as Record<string, unknown>).y === 'number' &&
+      typeof (obj.clipRect as Record<string, unknown>).w === 'number' &&
+      typeof (obj.clipRect as Record<string, unknown>).h === 'number' &&
+      ((obj.clipRect as Record<string, unknown>).w as number) > 0 &&
+      ((obj.clipRect as Record<string, unknown>).h as number) > 0
+        ? { clipRect: obj.clipRect as BlueprintCharacterSpec['clipRect'] }
+        : {}),
       ...(typeof obj.autoFit === 'boolean' ? { autoFit: obj.autoFit } : {}),
       ...(() => {
         const bubble = normalizeSpeechBubbleSpec(obj.speechBubble ?? obj.bubbleText);

@@ -775,7 +775,7 @@ export function drawPill(
 
   if (opts.shadowColor) {
     ctx.shadowColor = opts.shadowColor;
-    ctx.shadowBlur = 18;
+    ctx.shadowBlur = 6;
     ctx.shadowOffsetY = 6;
   }
 
@@ -1686,8 +1686,8 @@ function drawNorthIndianKundaliVector(
     const bx = inv * inv * x1 + 2 * inv * tBead * 0 + tBead * tBead * x2;
     const by = inv * inv * y1 + 2 * inv * tBead * (-s * 0.15) + tBead * tBead * y2;
     ctx.fillStyle = '#FFFBEB';
-    ctx.shadowColor = '#FACC15';
-    ctx.shadowBlur = 12;
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
     ctx.beginPath();
     ctx.arc(bx, by, 4.5, 0, Math.PI * 2);
     ctx.fill();
@@ -1800,7 +1800,7 @@ function drawVedicVivahVector(
   const ringOffset = r * 0.34 + Math.sin(globalSec * 2.2) * r * 0.03;
   ctx.save();
   ctx.shadowColor = gold;
-  ctx.shadowBlur = 14;
+  ctx.shadowBlur = 4;
   ctx.lineWidth = 5.5;
   ctx.strokeStyle = brightGold;
   ctx.beginPath();
@@ -1883,8 +1883,8 @@ function drawVedicVivahVector(
   ctx.translate(0, -r * 0.84);
   ctx.scale(starPulse, starPulse);
   ctx.fillStyle = '#FFFBEB';
-  ctx.shadowColor = brightGold;
-  ctx.shadowBlur = 16;
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
   ctx.beginPath();
   for (let k = 0; k < 8; k++) {
     const a = (k * Math.PI) / 4;
@@ -2268,7 +2268,7 @@ function drawVedicGrahaMandalaVector(
   coreGrad.addColorStop(1, '#EA580C');
   ctx.fillStyle = coreGrad;
   ctx.shadowColor = '#F59E0B';
-  ctx.shadowBlur = 18;
+  ctx.shadowBlur = 4;
   ctx.beginPath();
   ctx.arc(0, 0, coreR, 0, Math.PI * 2);
   ctx.fill();
@@ -2293,7 +2293,7 @@ function drawVedicGrahaMandalaVector(
   ctx.save();
   ctx.translate(sx, sy);
   ctx.shadowColor = '#F472B6';
-  ctx.shadowBlur = 16;
+  ctx.shadowBlur = 4;
   const shukraGrad = ctx.createRadialGradient(-shukraR * 0.3, -shukraR * 0.3, 2, 0, 0, shukraR);
   shukraGrad.addColorStop(0, '#FFFFFF');
   shukraGrad.addColorStop(0.45, '#FBCFE8');
@@ -2327,7 +2327,7 @@ function drawVedicGrahaMandalaVector(
   ctx.save();
   ctx.translate(gx, gy);
   ctx.shadowColor = '#F59E0B';
-  ctx.shadowBlur = 20;
+  ctx.shadowBlur = 4;
   const guruGrad = ctx.createRadialGradient(-guruR * 0.3, -guruR * 0.3, 2, 0, 0, guruR);
   guruGrad.addColorStop(0, '#FFFBEB');
   guruGrad.addColorStop(0.4, '#FCD34D');
@@ -2469,8 +2469,8 @@ function drawVedicSriYantraVector(
   // Glowing Central Sacred Bindu
   const pulse = 1 + Math.sin(globalSec * 4.5) * 0.22;
   ctx.fillStyle = '#FFFFFF';
-  ctx.shadowColor = brightGold;
-  ctx.shadowBlur = 16;
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
   ctx.beginPath();
   ctx.arc(0, 0, 5.5 * pulse, 0, Math.PI * 2);
   ctx.fill();
@@ -2533,8 +2533,8 @@ function drawVedicJapaMalaVector(
     if (isActive) {
       ctx.save();
       ctx.fillStyle = '#FFFBEB';
-      ctx.shadowColor = '#FACC15';
-      ctx.shadowBlur = 16;
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
       ctx.beginPath();
       ctx.arc(bx, by, baseBeadR * 2.15, 0, Math.PI * 2);
       ctx.fill();
@@ -2587,7 +2587,7 @@ function drawVedicJapaMalaVector(
   ctx.font = `800 ${Math.round(r * 0.86)}px ${STUDIO_FONT_FAMILY}`;
   ctx.fillStyle = brightGold;
   ctx.shadowColor = '#F59E0B';
-  ctx.shadowBlur = 22;
+  ctx.shadowBlur = 4;
   drawOpticallyCenteredText(ctx, 'ॐ', 0, 2);
   ctx.restore();
 
@@ -2783,7 +2783,7 @@ function drawCustomOverlayGraphicCenterpiece(
   }
 
   ctx.shadowColor = withAlpha(style.accent, 0x66 / 255);
-  ctx.shadowBlur = 22;
+  ctx.shadowBlur = 6;
   ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
 }
@@ -3243,7 +3243,7 @@ function drawContextVectorArt(
     ctx.strokeStyle = '#FCD34D';
     ctx.lineWidth = 2.4;
     ctx.shadowColor = '#F59E0B';
-    ctx.shadowBlur = 16 + audioPulse * 10;
+    ctx.shadowBlur = 4 + audioPulse * 2;
 
     // Crossed Lotus Legs
     ctx.beginPath();
@@ -4231,10 +4231,10 @@ function drawKineticKaraokeCaptions(
           ? 'rgba(0,0,0,0.55)'
           : 'rgba(28,25,23,0.16)';
       ctx.shadowBlur = isNeonPill
-        ? 20
+        ? 8
         : customPillStyle === 'minimal_dark' || isCleanSubtitle || isMinimalBar
-          ? 12
-          : 22;
+          ? 4
+          : 6;
       ctx.shadowOffsetY = isNeonPill ? 3 : 5;
       drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, cornerR);
       ctx.fillStyle = customBg
@@ -4275,7 +4275,7 @@ function drawKineticKaraokeCaptions(
       ctx.save();
       ctx.fillStyle = accentStrokeColor;
       ctx.shadowColor = withAlpha(accentStrokeColor, 0x88 / 255);
-      ctx.shadowBlur = 10;
+      ctx.shadowBlur = 4;
       drawRoundedRectPath(ctx, barX, boxY + 3, barW, boxH - 6, barW / 2);
       ctx.fill();
       ctx.restore();
@@ -4294,7 +4294,7 @@ function drawKineticKaraokeCaptions(
       ctx.lineWidth = isNeonPill || customPillStyle === 'gold_outline' ? 2.5 : 1.6;
       if (isNeonPill) {
         ctx.shadowColor = withAlpha(accentStrokeColor, 0x88 / 255);
-        ctx.shadowBlur = 14;
+        ctx.shadowBlur = 6;
       }
       drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, cornerR);
       ctx.stroke();
@@ -4363,7 +4363,7 @@ function drawKineticKaraokeCaptions(
         ctx.scale(popScale, popScale);
         if (isTextPopOnly) {
           ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
-          ctx.shadowBlur = isNoneVariant ? 12 : 8;
+          ctx.shadowBlur = isNoneVariant ? 4 : 2;
           ctx.shadowOffsetY = isNoneVariant ? 2 : 1;
           const activePopColor = customHighlight || style.karaokeWordActiveBg || '#FACC15';
           ctx.fillStyle = activePopColor;
@@ -4389,7 +4389,7 @@ function drawKineticKaraokeCaptions(
             : customHighlight
               ? withAlpha(customHighlight, 0x77 / 255)
               : 'rgba(251, 191, 36, 0.45)';
-          ctx.shadowBlur = isComicBubble ? 4 : 10 + clamp01(audioPulse) * 14;
+          ctx.shadowBlur = isComicBubble ? 0 : 4 + clamp01(audioPulse) * 3;
           drawRoundedRectPath(ctx, -pw / 2, -ph / 2, pw, ph, activePillRadius);
           ctx.fillStyle = activeBgFill;
           ctx.fill();
@@ -4412,7 +4412,7 @@ function drawKineticKaraokeCaptions(
         ctx.save();
         if (isBgHidden || isNoneVariant) {
           ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-          ctx.shadowBlur = isNoneVariant ? 11 : 8;
+          ctx.shadowBlur = isNoneVariant ? 4 : 2;
           ctx.shadowOffsetY = isNoneVariant ? 2 : 1;
         }
         ctx.fillStyle = customText
@@ -4504,7 +4504,7 @@ function drawSplitCompareLayout(opts: {
     ctx.scale(pop, pop);
 
     ctx.shadowColor = style.isDark || hasAiImage ? 'rgba(0,0,0,0.45)' : 'rgba(28,25,23,0.14)';
-    ctx.shadowBlur = 24;
+    ctx.shadowBlur = 6;
     drawRoundedRectPath(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 26);
     ctx.fillStyle = style.isDark || hasAiImage ? 'rgba(10, 15, 28, 0.84)' : style.cardBg;
     ctx.fill();
@@ -4636,7 +4636,7 @@ function drawBulletList123Layout(opts: {
     const ry = centerY - cardH / 2 + (1 - eased) * 24;
 
     ctx.shadowColor = style.isDark || hasAiImage ? 'rgba(0,0,0,0.42)' : 'rgba(28,25,23,0.12)';
-    ctx.shadowBlur = 20;
+    ctx.shadowBlur = 6;
     drawRoundedRectPath(ctx, rx, ry, cardW, cardH, 22);
     ctx.fillStyle = style.isDark || hasAiImage ? 'rgba(10, 15, 28, 0.86)' : style.cardBg;
     ctx.fill();
@@ -4681,7 +4681,7 @@ function drawBulletList123Layout(opts: {
     ctx.save();
     ctx.globalAlpha = eased;
     ctx.shadowColor = style.isDark || hasAiImage ? 'rgba(0,0,0,0.42)' : 'rgba(28,25,23,0.12)';
-    ctx.shadowBlur = 18;
+    ctx.shadowBlur = 6;
     drawRoundedRectPath(ctx, rx, ry, cardW, rowH, 20);
     ctx.fillStyle = style.isDark || hasAiImage ? 'rgba(10, 15, 28, 0.84)' : style.cardBg;
     ctx.fill();
@@ -5251,8 +5251,8 @@ function drawCinema3dCosmicSpaceStage(params: {
     const sy = Math.sin(ang) * sat.rx * orbitTilt;
     const depthScale = 0.8 + (Math.sin(ang) + 1) * 0.22;
     ctx.save();
-    ctx.shadowColor = sat.glow;
-    ctx.shadowBlur = 18 + voiceEnergy * 10;
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
     ctx.fillStyle = sat.color;
     ctx.beginPath();
     ctx.arc(sx, sy, sat.r * depthScale, 0, Math.PI * 2);
@@ -6706,7 +6706,7 @@ function drawSingleSceneLayer(opts: {
     ctx.fillStyle = style.ink;
     if (style.isDark || hasAiImage) {
       ctx.shadowColor = 'rgba(0,0,0,0.75)';
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = 4;
     }
     const slideOffset = (1 - easeOutCubic(Math.min(1, localSec / 0.32))) * 22;
     drawOpticallyCenteredText(
@@ -7022,7 +7022,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     goldProg.addColorStop(0.55, '#FDE68A');
     goldProg.addColorStop(1, '#FBBF24');
     ctx.shadowColor = 'rgba(251, 191, 36, 0.65)';
-    ctx.shadowBlur = 10;
+    ctx.shadowBlur = 4;
     ctx.fillStyle = goldProg;
     ctx.fillRect(0, height - bottomBarH, width * progressRatio, bottomBarH);
     ctx.restore();
@@ -7243,7 +7243,11 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       explicitBpTransition === 'slide_left' ||
       explicitBpTransition === 'wipe_up' ||
       explicitBpTransition === 'iris_circle';
-    const shouldFadeHudDuringTransition = isCrossDissolveFamily || isWipeFamily;
+    const shouldFadeHudDuringTransition =
+      isCrossDissolveFamily ||
+      isWipeFamily ||
+      explicitBpTransition === 'whip_pan' ||
+      explicitBpTransition === 'glitch_cut';
     // Prevent double-text ghosting during cross-dissolves AND mid-word badge slicing during hard wipes:
     // fade outgoing HUD text/badges/cards cleanly to 0 by t = 0.28, then bring incoming HUD in cleanly from t = 0.28 -> 0.60.
     const prevHudAlpha = shouldFadeHudDuringTransition ? Math.max(0, 1 - t / 0.28) : 1;
@@ -7373,17 +7377,30 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         ctx.restore();
       }
     } else if (explicitBpTransition === 'whip_pan') {
-      // High-energy horizontal whip-pan: outgoing slides off left while incoming slides in from right (zero overlap)
+      // High-energy horizontal whip-pan: hard-clipped outgoing slides off left while incoming slides in from right (zero overlap / zero blank gap)
       const panOffset = Math.round(width * easedMotion);
-      ctx.save();
-      ctx.translate(-panOffset, 0);
-      drawPrev();
-      ctx.restore();
+      const prevVisibleW = Math.max(0, width - panOffset);
+      if (prevVisibleW > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, prevVisibleW, height);
+        ctx.clip();
+        ctx.translate(-panOffset, 0);
+        drawPrev();
+        ctx.restore();
+      }
 
-      ctx.save();
-      ctx.translate(width - panOffset, 0);
-      activeStyle = drawNext();
-      ctx.restore();
+      if (panOffset > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(prevVisibleW, 0, Math.max(0, width - prevVisibleW), height);
+        ctx.clip();
+        ctx.translate(prevVisibleW, 0);
+        activeStyle = drawNext();
+        ctx.restore();
+      } else {
+        activeStyle = drawNext();
+      }
 
       // Soft motion-streak accent peaks gently at the whip midpoint (never harsh white bars)
       const streakAlpha = Math.sin(t * Math.PI) * 0.14;
@@ -7397,26 +7414,50 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         ctx.restore();
       }
     } else if (explicitBpTransition === 'glitch_cut') {
-      // Crisp horizontal scanline slice glitch swap (every slice is 100% opaque prev OR next — zero ghosting!)
+      // Crisp horizontal scanline slice glitch swap: render prev once + next once into scratch buffer (2 passes instead of 13!)
       const sliceCount = 12;
       const sliceH = Math.ceil(height / sliceCount);
       activeStyle = drawPrev();
-      for (let s = 0; s < sliceCount; s++) {
-        const hash = Math.abs(Math.sin((s + 1) * 19.37 + Math.floor(t * 14) * 7.13));
-        const showNext = t > 0.52 ? true : t < 0.12 ? false : hash < easedMotion;
-        const jitterX = Math.round((hash - 0.5) * Math.sin(t * Math.PI) * width * 0.085);
-        const sy = s * sliceH;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, sy, width, sliceH + 1);
-        ctx.clip();
-        ctx.translate(jitterX, 0);
-        if (showNext) {
-          activeStyle = drawNext();
-        } else {
-          activeStyle = drawPrev();
+      const glitchScratch = getTransitionScratchCanvas(width, height);
+      const glitchCtx = glitchScratch?.getContext('2d') ?? null;
+      if (glitchScratch && glitchCtx) {
+        glitchCtx.save();
+        glitchCtx.setTransform(1, 0, 0, 1, 0, 0);
+        glitchCtx.globalAlpha = 1;
+        glitchCtx.globalCompositeOperation = 'source-over';
+        glitchCtx.shadowColor = 'transparent';
+        glitchCtx.shadowBlur = 0;
+        glitchCtx.clearRect(0, 0, glitchScratch.width, glitchScratch.height);
+        activeStyle = drawNext(glitchCtx);
+        glitchCtx.restore();
+        for (let s = 0; s < sliceCount; s++) {
+          const hash = Math.abs(Math.sin((s + 1) * 19.37 + Math.floor(t * 14) * 7.13));
+          const showNext = t > 0.52 ? true : t < 0.12 ? false : hash < easedMotion;
+          if (!showNext) continue;
+          const jitterX = Math.round((hash - 0.5) * Math.sin(t * Math.PI) * width * 0.085);
+          const sy = s * sliceH;
+          const sh = Math.min(sliceH + 1, Math.max(0, height - sy));
+          if (sh <= 0) continue;
+          ctx.drawImage(glitchScratch, 0, sy, width, sh, jitterX, sy, width, sh);
         }
-        ctx.restore();
+      } else {
+        for (let s = 0; s < sliceCount; s++) {
+          const hash = Math.abs(Math.sin((s + 1) * 19.37 + Math.floor(t * 14) * 7.13));
+          const showNext = t > 0.52 ? true : t < 0.12 ? false : hash < easedMotion;
+          const jitterX = Math.round((hash - 0.5) * Math.sin(t * Math.PI) * width * 0.085);
+          const sy = s * sliceH;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, sy, width, sliceH + 1);
+          ctx.clip();
+          ctx.translate(jitterX, 0);
+          if (showNext) {
+            activeStyle = drawNext();
+          } else {
+            activeStyle = drawPrev();
+          }
+          ctx.restore();
+        }
       }
       // Subtle cyan/magenta digital scanline edge accent near midpoint
       const pulseEdge = Math.sin(t * Math.PI);
@@ -7941,7 +7982,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     goldLineGrad.addColorStop(0.55, '#FDE68A');
     goldLineGrad.addColorStop(1, '#FBBF24');
     ctx.shadowColor = 'rgba(251, 191, 36, 0.65)';
-    ctx.shadowBlur = 10;
+    ctx.shadowBlur = 4;
     ctx.fillStyle = goldLineGrad;
     const fillW = width * progressRatio;
     ctx.fillRect(0, height - bottomBarH, fillW, bottomBarH);
@@ -8104,7 +8145,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
 
     if (titleCoverAlpha >= 0.85) {
       ctx.shadowColor = 'rgba(245, 158, 11, 0.38)';
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = 4;
     } else {
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
@@ -8432,7 +8473,7 @@ export function drawHighContrastCoverThumbnail(params: {
     ctx.strokeText(line, textCenterX, ly, textMaxW);
 
     ctx.shadowColor = style.isDark || hasAiImage ? withAlpha(style.accent, 0x66 / 255) : 'rgba(28, 25, 23, 0.18)';
-    ctx.shadowBlur = 18;
+    ctx.shadowBlur = 6;
     ctx.fillStyle = idx === 0 && (style.isDark || hasAiImage) ? '#FEF08A' : style.ink;
     ctx.fillText(line, textCenterX, ly, textMaxW);
   });
