@@ -261,6 +261,162 @@ export function renderWithMobileSafeBlur(
   targetCtx.restore();
 }
 
+export interface StaticBgBakeCameraState {
+  stageScale: number;
+  bgScale: number;
+  offsetX: number;
+  offsetY: number;
+  orbitDeg: number;
+  pitchDeg: number;
+  rotationRad: number;
+  dofBlurPx: number;
+}
+
+interface StaticBgBakeMeta<TMeta> {
+  key: string;
+  width: number;
+  height: number;
+  cam: StaticBgBakeCameraState;
+  meta: TMeta;
+}
+
+let pooledStaticBgBakeCanvas: HTMLCanvasElement | null = null;
+let pooledStaticBgBakeCtx: CanvasRenderingContext2D | null = null;
+let lastStaticBgBakeMeta: StaticBgBakeMeta<unknown> | null = null;
+
+/**
+ * Releases the pooled static background + DoF offscreen bake canvas
+ * (called on blueprint import and after MP4 export to free GPU backing store).
+ */
+export function clearStaticBackgroundBakeCache(): void {
+  lastStaticBgBakeMeta = null;
+  if (pooledStaticBgBakeCanvas) {
+    try {
+      pooledStaticBgBakeCanvas.width = 0;
+      pooledStaticBgBakeCanvas.height = 0;
+    } catch {
+      // ignore detached canvas errors
+    }
+    pooledStaticBgBakeCanvas = null;
+    pooledStaticBgBakeCtx = null;
+  }
+}
+
+export function shouldRebakeStaticBackground(
+  prev: { key: string; width: number; height: number; cam: StaticBgBakeCameraState } | null,
+  nextKey: string,
+  width: number,
+  height: number,
+  nextCam: StaticBgBakeCameraState,
+): boolean {
+  if (!prev) return true;
+  if (prev.key !== nextKey || prev.width !== width || prev.height !== height) return true;
+  const p = prev.cam;
+  return (
+    Math.abs(p.stageScale - nextCam.stageScale) > 0.015 ||
+    Math.abs(p.bgScale - nextCam.bgScale) > 0.015 ||
+    Math.abs(p.offsetX - nextCam.offsetX) > 2.0 ||
+    Math.abs(p.offsetY - nextCam.offsetY) > 2.0 ||
+    Math.abs(p.orbitDeg - nextCam.orbitDeg) > 1.5 ||
+    Math.abs(p.pitchDeg - nextCam.pitchDeg) > 1.5 ||
+    Math.abs(p.rotationRad - nextCam.rotationRad) > 0.015 ||
+    Math.abs(p.dofBlurPx - nextCam.dofBlurPx) > 0.35
+  );
+}
+
+/**
+ * Pooled offscreen Static Background + DoF Bake Cache.
+ * Re-bakes the background stage + mobile-safe DoF blur ONLY when shot key or camera delta
+ * exceeds threshold; subsequent 60 FPS frames execute a single hardware-accelerated drawImage blit.
+ */
+export function renderCachedStaticBackgroundStage<TMeta>(
+  targetCtx: CanvasRenderingContext2D,
+  opts: {
+    key: string;
+    width: number;
+    height: number;
+    cam: StaticBgBakeCameraState;
+    enabled: boolean;
+    drawBg: (ctx: CanvasRenderingContext2D) => TMeta;
+  },
+): TMeta {
+  const { key, width, height, cam, enabled, drawBg } = opts;
+  const rw = Math.max(1, Math.round(width));
+  const rh = Math.max(1, Math.round(height));
+
+  if (!enabled || typeof document === 'undefined' || rw <= 8 || rh <= 8) {
+    let outMeta!: TMeta;
+    if (cam.dofBlurPx > 0.45) {
+      renderWithMobileSafeBlur(targetCtx, width, height, cam.dofBlurPx, (bCtx) => {
+        outMeta = drawBg(bCtx);
+      });
+    } else {
+      outMeta = drawBg(targetCtx);
+    }
+    return outMeta;
+  }
+
+  const needsRebake =
+    !pooledStaticBgBakeCanvas ||
+    !pooledStaticBgBakeCtx ||
+    shouldRebakeStaticBackground(lastStaticBgBakeMeta, key, rw, rh, cam);
+
+  if (needsRebake) {
+    if (!pooledStaticBgBakeCanvas) {
+      pooledStaticBgBakeCanvas = document.createElement('canvas');
+      pooledStaticBgBakeCtx = pooledStaticBgBakeCanvas.getContext('2d');
+    }
+    if (!pooledStaticBgBakeCanvas || !pooledStaticBgBakeCtx) {
+      let fallbackMeta!: TMeta;
+      if (cam.dofBlurPx > 0.45) {
+        renderWithMobileSafeBlur(targetCtx, width, height, cam.dofBlurPx, (bCtx) => {
+          fallbackMeta = drawBg(bCtx);
+        });
+      } else {
+        fallbackMeta = drawBg(targetCtx);
+      }
+      return fallbackMeta;
+    }
+    if (pooledStaticBgBakeCanvas.width !== rw || pooledStaticBgBakeCanvas.height !== rh) {
+      pooledStaticBgBakeCanvas.width = rw;
+      pooledStaticBgBakeCanvas.height = rh;
+    }
+    const bakeCtx = pooledStaticBgBakeCtx;
+    bakeCtx.save();
+    bakeCtx.setTransform(1, 0, 0, 1, 0, 0);
+    bakeCtx.clearRect(0, 0, rw, rh);
+    let bakedMeta!: TMeta;
+    if (cam.dofBlurPx > 0.45) {
+      renderWithMobileSafeBlur(bakeCtx, width, height, cam.dofBlurPx, (bCtx) => {
+        bakedMeta = drawBg(bCtx);
+      });
+    } else {
+      bakedMeta = drawBg(bakeCtx);
+    }
+    bakeCtx.restore();
+
+    lastStaticBgBakeMeta = {
+      key,
+      width: rw,
+      height: rh,
+      cam: {
+        stageScale: cam.stageScale,
+        bgScale: cam.bgScale,
+        offsetX: cam.offsetX,
+        offsetY: cam.offsetY,
+        orbitDeg: cam.orbitDeg,
+        pitchDeg: cam.pitchDeg,
+        rotationRad: cam.rotationRad,
+        dofBlurPx: cam.dofBlurPx,
+      },
+      meta: bakedMeta,
+    };
+  }
+
+  targetCtx.drawImage(pooledStaticBgBakeCanvas!, 0, 0, rw, rh, 0, 0, width, height);
+  return lastStaticBgBakeMeta!.meta as TMeta;
+}
+
 const CSS_NAMED_COLOR_HEX: Record<string, string> = {
   aliceblue: '#F0F8FF', antiquewhite: '#FAEBD7', aqua: '#00FFFF', aquamarine: '#7FFFD4',
   azure: '#F0FFFF', beige: '#F5F5DC', bisque: '#FFE4C4', black: '#000000',
@@ -1698,9 +1854,12 @@ export function computeCinematicCameraFrame(params: {
     moveScale = 1.16;
     moveOffsetX = (eased - 0.5) * width * 0.125 * depthMetrics.stageParallax;
   } else if (move === 'parallax_glide') {
-    moveScale = 1.12 + eased * 0.08;
-    moveOffsetX = (eased - 0.5) * width * 0.085 * depthMetrics.stageParallax;
-    moveOffsetY = (0.5 - eased) * height * 0.06 * depthMetrics.stageParallax;
+    const glideArc = Math.sin(eased * Math.PI);
+    moveScale = 1.11 + eased * 0.08 + glideArc * 0.015;
+    moveOffsetX = (eased - 0.5) * width * 0.092 * depthMetrics.stageParallax;
+    moveOffsetY =
+      (0.5 - eased) * height * 0.052 * depthMetrics.stageParallax -
+      glideArc * height * 0.012 * depthMetrics.stageParallax;
   } else if (move === 'beat_pulse' || move === 'kinetic_push') {
     moveScale = 1.04 + eased * 0.14 + pulse * 0.048;
   } else if (move === 'orbit360' || move === 'orbit_360' || move === '360_orbit') {
@@ -2223,18 +2382,21 @@ export function drawLightingMoodAtmosphere(params: {
     ctx.fillStyle = nightGrad;
     ctx.fillRect(0, 0, width, height);
 
-    const moonShaft = ctx.createLinearGradient(width * 0.85, 0, width * 0.35, height * 0.72);
-    moonShaft.addColorStop(0, 'rgba(147, 197, 253, 0.24)');
-    moonShaft.addColorStop(0.6, 'rgba(96, 165, 250, 0.09)');
-    moonShaft.addColorStop(1, 'rgba(59, 130, 246, 0)');
-    ctx.fillStyle = moonShaft;
-    ctx.beginPath();
-    ctx.moveTo(width * 0.72, 0);
-    ctx.lineTo(width, 0);
-    ctx.lineTo(width * 0.58, height * 0.76);
-    ctx.lineTo(width * 0.28, height * 0.76);
-    ctx.closePath();
-    ctx.fill();
+    // Soft feathered elliptical moonlight glow falling from upper-right (zero hard polygon edges!)
+    const moonR = Math.max(width, height) * 0.52;
+    const moonGlow = ctx.createRadialGradient(
+      width * 0.78,
+      height * 0.16,
+      moonR * 0.04,
+      width * 0.66,
+      height * 0.34,
+      moonR,
+    );
+    moonGlow.addColorStop(0, 'rgba(147, 197, 253, 0.16)');
+    moonGlow.addColorStop(0.52, 'rgba(96, 165, 250, 0.07)');
+    moonGlow.addColorStop(1, 'rgba(59, 130, 246, 0)');
+    ctx.fillStyle = moonGlow;
+    ctx.fillRect(0, 0, width, height);
   } else if (mood === 'neon') {
     // Dual cyber cyan (left) & magenta (right) atmospheric bounce
     const leftCyan = ctx.createRadialGradient(
@@ -2281,18 +2443,34 @@ export function drawLightingMoodAtmosphere(params: {
     ctx.fillStyle = halo;
     ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = withAlpha(metallic, 0x1c / 255);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
     const rayAngles = [-0.26, 0, 0.26];
     for (let i = 0; i < rayAngles.length; i++) {
       const spread = rayAngles[i] + Math.sin(globalSec * 0.55 + i) * 0.018;
+      const beamTopX = width * 0.5;
+      const beamBotX = width * (0.5 + spread);
+      const beamMidX = (beamTopX + beamBotX) * 0.5;
+      const beamMidY = height * 0.36;
+      const beamDx = beamBotX - beamTopX;
+      const beamDy = height * 0.72;
+      const beamLen = Math.hypot(beamDx, beamDy) * 0.58;
+      const beamHalfW = width * 0.11;
+      ctx.save();
+      ctx.translate(beamMidX, beamMidY);
+      ctx.rotate(Math.atan2(beamDy, beamDx));
+      ctx.scale(beamLen, beamHalfW);
+      const rayGrad = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+      rayGrad.addColorStop(0, withAlpha(metallic, 0.13));
+      rayGrad.addColorStop(0.48, withAlpha(metallic, 0.05));
+      rayGrad.addColorStop(1, withAlpha(metallic, 0));
+      ctx.fillStyle = rayGrad;
       ctx.beginPath();
-      ctx.moveTo(width * 0.5 - width * 0.03, 0);
-      ctx.lineTo(width * 0.5 + width * 0.03, 0);
-      ctx.lineTo(width * (0.5 + spread + 0.10), height * 0.76);
-      ctx.lineTo(width * (0.5 + spread - 0.10), height * 0.76);
-      ctx.closePath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
+    ctx.restore();
   }
 
   ctx.restore();
@@ -3484,6 +3662,75 @@ export function isClipToPreviousSupportedKind(kind: unknown): boolean {
   return CLIP_TO_PREVIOUS_SUPPORTED_KIND_SET.has(kind.trim().toLowerCase());
 }
 
+function traceLayerPolygonWithDeform(
+  ctx: CanvasRenderingContext2D,
+  sh: BlueprintCustomShape,
+  opts: {
+    boxW: number;
+    boxH: number;
+    scaleX: number;
+    scaleY: number;
+    isNormalized: boolean;
+    globalSec: number;
+  },
+): void {
+  const pts = sh.points;
+  if (!Array.isArray(pts) || pts.length < 3) return;
+  const { boxW, boxH, scaleX, scaleY, isNormalized, globalSec } = opts;
+  const surfMode = sh.surfaceDeform;
+  const dAmp = Math.max(0.1, Math.min(4, sh.deformAmp ?? 1));
+  const dSpd = Math.max(0.2, Math.min(8, sh.deformSpeed ?? 2.6));
+  const dimScale = isNormalized ? Math.min(boxW, boxH) * 0.01 : Math.min(Math.abs(scaleX), Math.abs(scaleY));
+
+  let minPy = Infinity;
+  let maxPy = -Infinity;
+  if (surfMode) {
+    for (let pi = 0; pi < pts.length; pi++) {
+      const pt = pts[pi];
+      const pty = Array.isArray(pt) ? pt[1] : pt.y;
+      const py = isNormalized ? (clamp(pty, -1, 1) * boxH) / 2 : (pty - (sh.y ?? 0)) * scaleY;
+      if (py < minPy) minPy = py;
+      if (py > maxPy) maxPy = py;
+    }
+  }
+  const spanPy = Math.max(4, maxPy - minPy);
+  const deformUnit = surfMode
+    ? surfMode === 'liquid'
+      ? Math.max(1.2, Math.min(spanPy * 0.02 * dAmp, spanPy * 0.045, 14 * dAmp))
+      : Math.min(spanPy * 0.24, Math.max(1.5, dimScale * 2.8) * dAmp)
+    : 0;
+
+  for (let idx = 0; idx < pts.length; idx++) {
+    const pt = pts[idx];
+    const ptx = Array.isArray(pt) ? pt[0] : pt.x;
+    const pty = Array.isArray(pt) ? pt[1] : pt.y;
+    let px = isNormalized ? (clamp(ptx, -1, 1) * boxW) / 2 : (ptx - (sh.x ?? 0)) * scaleX;
+    let py = isNormalized ? (clamp(pty, -1, 1) * boxH) / 2 : (pty - (sh.y ?? 0)) * scaleY;
+    if (surfMode && deformUnit > 0) {
+      if (surfMode === 'cloth') {
+        const pinWeight = Math.max(0, Math.min(1, (py - minPy) / spanPy));
+        px += Math.sin(globalSec * dSpd * 1.7 + idx * 1.1 + py * 0.04) * deformUnit * pinWeight;
+        py += Math.cos(globalSec * dSpd * 1.3 + idx * 0.9) * deformUnit * 0.35 * pinWeight;
+      } else if (surfMode === 'flame') {
+        const pinWeight = Math.max(0, Math.min(1, (maxPy - py) / spanPy));
+        px +=
+          (Math.sin(globalSec * dSpd * 3.2 + idx * 1.6) * 0.72 +
+            Math.cos(globalSec * dSpd * 5.3 + idx * 2.3) * 0.38) *
+          deformUnit *
+          pinWeight;
+        py -= Math.abs(Math.sin(globalSec * dSpd * 2.6 + idx * 1.2)) * deformUnit * 0.65 * pinWeight;
+      } else if (surfMode === 'liquid') {
+        const surfWeight = Math.max(0, Math.min(1, (maxPy - py) / spanPy));
+        py += Math.sin(globalSec * dSpd * 1.45 + px * 0.018 + idx * 0.85) * deformUnit * surfWeight;
+        px += Math.cos(globalSec * dSpd * 1.05 + idx * 0.7) * deformUnit * 0.22 * surfWeight;
+      }
+    }
+    if (idx === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
 interface LayerShapeClipSnapshot {
   sh: BlueprintCustomShape;
   shapeKind: string;
@@ -3591,15 +3838,7 @@ function applyPreviousLayerShapeClipInContainerSpace(
       }
       ctx.clip();
     } else if (shapeKind === 'polygon' && Array.isArray(sh.points) && sh.points.length >= 3) {
-      sh.points.forEach((pt, idx) => {
-        const ptx = Array.isArray(pt) ? pt[0] : pt.x;
-        const pty = Array.isArray(pt) ? pt[1] : pt.y;
-        const px = isNormalized ? (clamp(ptx, -1, 1) * boxW) / 2 : (ptx - (sh.x ?? 0)) * scaleX;
-        const py = isNormalized ? (clamp(pty, -1, 1) * boxH) / 2 : (pty - (sh.y ?? 0)) * scaleY;
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.closePath();
+      traceLayerPolygonWithDeform(ctx, sh, { boxW, boxH, scaleX, scaleY, isNormalized, globalSec });
       ctx.clip();
     } else if (shapeKind === 'star') {
       const rawSpikes =
@@ -3950,15 +4189,9 @@ function drawArbitraryLayerShapes(
         }
       : null;
 
-    if (sh.shadowColor && (sh.shadowBlur ?? 0) > 0) {
-      const safeShadowCol = sanitizeUniversalBlueprintColor(sh.shadowColor, false);
-      if (safeShadowCol) {
-        ctx.shadowColor = safeShadowCol;
-        ctx.shadowBlur = clamp(sh.shadowBlur ?? 8, 1, 18);
-        ctx.shadowOffsetX = sh.shadowOffsetX ?? 0;
-        ctx.shadowOffsetY = sh.shadowOffsetY ?? 4;
-      }
-    }
+    // Zero heavy ctx.shadowBlur for 60 FPS lock across mobile devices
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
 
     let fillStyle = buildLayerShapeFillStyle(ctx, sh, sw, shH, sr, accent);
     const hasLayerCustomGrad = Boolean(
@@ -4436,15 +4669,7 @@ function drawArbitraryLayerShapes(
         ctx.lineTo(last.px, last.py);
       }
     } else if (shapeKind === 'polygon' && Array.isArray(sh.points) && sh.points.length >= 3) {
-      sh.points.forEach((pt, idx) => {
-        const ptx = Array.isArray(pt) ? pt[0] : pt.x;
-        const pty = Array.isArray(pt) ? pt[1] : pt.y;
-        const px = isNormalized ? (clamp(ptx, -1, 1) * boxW) / 2 : (ptx - (sh.x ?? 0)) * scaleX;
-        const py = isNormalized ? (clamp(pty, -1, 1) * boxH) / 2 : (pty - (sh.y ?? 0)) * scaleY;
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.closePath();
+      traceLayerPolygonWithDeform(ctx, sh, { boxW, boxH, scaleX, scaleY, isNormalized, globalSec });
     } else if (shapeKind === 'star') {
       const rawSpikes = sh.spikes ?? (typeof (sh as unknown as { points?: unknown }).points === 'number' ? (sh as unknown as { points: number }).points : undefined);
       const spikes = typeof rawSpikes === 'number' && Number.isFinite(rawSpikes) ? Math.max(3, Math.min(24, Math.round(rawSpikes))) : 5;
@@ -4960,19 +5185,23 @@ export function drawBlueprintCustomLayers(params: {
 
       if (layer.bgColor || layer.borderColor) {
         ctx.save();
-        ctx.beginPath();
-        ctx.roundRect(-cardW * 0.5, -cardH * 0.5, cardW, cardH, Math.min(22, cardH * 0.32));
+        const cardRadius = Math.min(22, cardH * 0.32);
         if (layer.bgColor) {
+          // Soft 0-blur drop shadow pass behind callout card (60 FPS safe)
+          ctx.fillStyle = 'rgba(0,0,0,0.18)';
+          ctx.beginPath();
+          ctx.roundRect(-cardW * 0.5, -cardH * 0.5 + 4, cardW, cardH, cardRadius);
+          ctx.fill();
           ctx.fillStyle = layer.bgColor;
-          ctx.shadowColor = 'rgba(0,0,0,0.22)';
-          ctx.shadowBlur = 14;
-          ctx.shadowOffsetY = 4;
+          ctx.beginPath();
+          ctx.roundRect(-cardW * 0.5, -cardH * 0.5, cardW, cardH, cardRadius);
           ctx.fill();
         }
         if (layer.borderColor) {
-          ctx.shadowBlur = 0;
           ctx.strokeStyle = layer.borderColor;
           ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(-cardW * 0.5, -cardH * 0.5, cardW, cardH, cardRadius);
           ctx.stroke();
         }
         ctx.restore();
@@ -4990,10 +5219,7 @@ export function drawBlueprintCustomLayers(params: {
         textOutline: layer.textOutline,
         autoContrastOnBusyBg: !layer.bgColor,
       });
-      if (!layer.bgColor) {
-        ctx.shadowColor = 'rgba(0,0,0,0.45)';
-        ctx.shadowBlur = 10;
-      }
+      ctx.shadowBlur = 0;
       const startY = -((lines.length - 1) * lineHeight) * 0.5 + indicMetrics.middleBaselineOffsetY;
       lines.forEach((line, idx) => {
         drawCrispTextWithStroke(ctx, line, 0, startY + idx * lineHeight, maxTextW, calloutStroke);
@@ -5186,10 +5412,10 @@ export function drawStudioGroundContactShadow(
   ctx.scale(1, ry / rx);
   const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
   const shadowRgb = '0, 0, 0';
-  const peakAlpha = clamp((isDaylight ? 0.32 : 0.42) * alphaBase, 0, 0.56);
+  const peakAlpha = clamp((isDaylight ? 0.42 : 0.54) * alphaBase, 0, 0.68);
   grad.addColorStop(0, `rgba(${shadowRgb}, ${peakAlpha.toFixed(3)})`);
-  grad.addColorStop(0.38, `rgba(${shadowRgb}, ${(peakAlpha * 0.72).toFixed(3)})`);
-  grad.addColorStop(0.74, `rgba(${shadowRgb}, ${(peakAlpha * 0.24).toFixed(3)})`);
+  grad.addColorStop(0.42, `rgba(${shadowRgb}, ${(peakAlpha * 0.76).toFixed(3)})`);
+  grad.addColorStop(0.76, `rgba(${shadowRgb}, ${(peakAlpha * 0.28).toFixed(3)})`);
   grad.addColorStop(1, `rgba(${shadowRgb}, 0)`);
   ctx.fillStyle = grad;
   ctx.beginPath();
@@ -5298,20 +5524,7 @@ export function drawEnvironmentalRimSpill(
   ctx.beginPath();
   ctx.ellipse(cx, cy, bodyRx, bodyRy, 0, 0, Math.PI * 2);
   ctx.fill();
-
-  // Thin crisp directional rim arc along the lit silhouette flank for 3D depth separation
-  if (Math.abs(dirClamped) > 0.15) {
-    ctx.strokeStyle = `rgba(${rgbStr}, ${(effAlpha * 0.82).toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.8, Math.min(3.8, radiusX * 0.09));
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    if (dirClamped > 0) {
-      ctx.ellipse(cx, cy, bodyRx, bodyRy, 0, -Math.PI * 0.42, Math.PI * 0.36);
-    } else {
-      ctx.ellipse(cx, cy, bodyRx, bodyRy, 0, Math.PI * 0.64, Math.PI * 1.42);
-    }
-    ctx.stroke();
-  }
+  // Zero unclipped outer ellipse stroke — silhouette-locked spill only (no detached arcs in air!)
   ctx.restore();
 }
 
@@ -5572,7 +5785,7 @@ export function drawVolumetricLightShafts(
 
 /**
  * Renders subtle animated horizontal ripple glint bands across a `surfaceDeform: "liquid"`
- * water band (deterministic, lightweight, zero filter overhead).
+ * water band (deterministic, zero per-frame gradient allocations, zero filter overhead).
  */
 export function drawLiquidWaterShimmerHighlights(
   ctx: CanvasRenderingContext2D,
@@ -5594,7 +5807,7 @@ export function drawLiquidWaterShimmerHighlights(
 
   const rgb = parseFxColorRgb(tintColor) || [224, 244, 255];
   const rgbStr = `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`;
-  const rowCount = Math.max(4, Math.min(9, Math.round(absH / 34)));
+  const rowCount = Math.max(4, Math.min(8, Math.round(absH / 38)));
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -5603,6 +5816,7 @@ export function drawLiquidWaterShimmerHighlights(
     const y = top + absH * (0.09 + depthFrac * 0.78);
     const shimmerCount = r < 3 ? 3 : 2;
     const rowFade = (1 - depthFrac * 0.65) * 0.22;
+    const baseLineW = Math.max(1.1, Math.min(2.6, absH * 0.0085 * (1 - depthFrac * 0.35)));
 
     for (let s = 0; s < shimmerCount; s++) {
       const hSeed = (r + 1) * 3.17 + (s + 1) * 5.41 + seed * 1.73;
@@ -5613,16 +5827,19 @@ export function drawLiquidWaterShimmerHighlights(
       const pulse = 0.55 + 0.45 * Math.sin(globalSec * deformSpeed * 1.15 + hSeed * 1.4);
       const alpha = clamp(rowFade * pulse, 0.04, 0.24);
 
-      const lineGrad = ctx.createLinearGradient(cx - halfLen, y, cx + halfLen, y);
-      lineGrad.addColorStop(0, `rgba(${rgbStr}, 0)`);
-      lineGrad.addColorStop(0.5, `rgba(${rgbStr}, ${alpha.toFixed(3)})`);
-      lineGrad.addColorStop(1, `rgba(${rgbStr}, 0)`);
-
-      ctx.strokeStyle = lineGrad;
-      ctx.lineWidth = Math.max(1.1, Math.min(2.6, absH * 0.0085 * (1 - depthFrac * 0.35)));
+      // Zero-allocation tapered 2-stroke glint (soft outer span + crisp bright core)
+      ctx.strokeStyle = `rgba(${rgbStr}, ${(alpha * 0.42).toFixed(3)})`;
+      ctx.lineWidth = baseLineW * 1.25;
       ctx.beginPath();
       ctx.moveTo(cx - halfLen, y);
       ctx.lineTo(cx + halfLen, y);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(${rgbStr}, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = baseLineW * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(cx - halfLen * 0.48, y);
+      ctx.lineTo(cx + halfLen * 0.48, y);
       ctx.stroke();
     }
   }
@@ -5718,6 +5935,127 @@ export function drawWaterSurfaceReflection(
 }
 
 /**
+ * Lightweight 60 FPS flipped water/glossy-floor reflection + animated horizontal shimmer ripple strips.
+ * Strictly capped at `globalAlpha <= 0.18`, zero `ctx.filter`, zero `shadowBlur`, zero gradient allocations.
+ */
+export function drawSceneEntityWaterReflection(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    x: number;
+    surfaceY: number;
+    bandTopY: number;
+    bandBottomY: number;
+    entityWidthPx: number;
+    entityHeightPx: number;
+    tintColor: string;
+    shimmerColor?: string;
+    globalSec: number;
+    waveSpeed?: number;
+    maxAlpha?: number;
+    seed?: number;
+    spriteImage?: CanvasImageSource | null;
+    spriteNaturalW?: number;
+    spriteNaturalH?: number;
+  },
+): void {
+  const {
+    x,
+    surfaceY,
+    bandTopY,
+    bandBottomY,
+    entityWidthPx,
+    entityHeightPx,
+    tintColor,
+    shimmerColor,
+    globalSec,
+    waveSpeed = 2.4,
+    maxAlpha = 0.16,
+    seed = 0,
+    spriteImage,
+    spriteNaturalW = 0,
+    spriteNaturalH = 0,
+  } = opts;
+
+  const bandH = bandBottomY - bandTopY;
+  if (bandH <= 8 || entityWidthPx <= 6 || entityHeightPx <= 10) return;
+
+  const cappedAlpha = clamp(maxAlpha, 0.02, 0.18);
+  const startY = Math.max(bandTopY + 1, Math.min(bandBottomY - 6, surfaceY));
+  const refH = Math.min(entityHeightPx * 0.54, bandBottomY - startY - 2);
+  if (refH <= 6) return;
+
+  const rgb = parseFxColorRgb(tintColor) || [186, 212, 238];
+  const shimmerRgb = parseFxColorRgb(shimmerColor || tintColor) || [224, 242, 254];
+  const rgbStr = `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`;
+  const shimStr = `${shimmerRgb[0]}, ${shimmerRgb[1]}, ${shimmerRgb[2]}`;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x - entityWidthPx * 1.4, bandTopY, entityWidthPx * 2.8, bandH);
+  ctx.clip();
+
+  const sliceCount = 5;
+  const hasSprite = Boolean(spriteImage && spriteNaturalW > 0 && spriteNaturalH > 0);
+  if (hasSprite && spriteImage) {
+    const srcSliceH = spriteNaturalH / sliceCount;
+    const dstSliceH = refH / sliceCount;
+    for (let k = 0; k < sliceCount; k++) {
+      const t = k / sliceCount;
+      const sy = startY + t * refH;
+      const waveShiftX = Math.sin(globalSec * waveSpeed * 1.65 + k * 1.2 + seed * 0.9) * (1.8 + t * 4.4);
+      const srcY = spriteNaturalH - (k + 1) * srcSliceH;
+      ctx.save();
+      ctx.globalAlpha = clamp(cappedAlpha * (1 - t * 0.72), 0.02, 0.18);
+      ctx.translate(x + waveShiftX, sy + dstSliceH);
+      ctx.scale(1, -1);
+      ctx.drawImage(
+        spriteImage,
+        0,
+        Math.max(0, srcY),
+        spriteNaturalW,
+        Math.max(1, srcSliceH),
+        -entityWidthPx * 0.5,
+        0,
+        entityWidthPx,
+        dstSliceH + 0.5,
+      );
+      ctx.restore();
+    }
+  } else {
+    // 5 wave-sheared mirrored silhouette ribbons (head tapers cleanly at bottom, torso/skirt widens mid-band)
+    for (let k = 0; k < sliceCount; k++) {
+      const t = (k + 0.5) / sliceCount;
+      const sy = startY + t * refH;
+      const waveShiftX = Math.sin(globalSec * waveSpeed * 1.65 + t * 7.8 + seed * 0.9) * (1.8 + t * 4.5);
+      const profileW = entityWidthPx * (0.64 + Math.sin(t * Math.PI * 0.88) * 0.34) * (1 - t * 0.25);
+      const sliceH = Math.max(2.4, (refH / sliceCount) * 0.78);
+      const a = clamp(cappedAlpha * (1 - t * 0.76), 0.02, 0.18);
+      ctx.fillStyle = `rgba(${rgbStr}, ${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(x + waveShiftX, sy, Math.max(3, profileW * 0.5), sliceH * 0.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Crisp horizontal ripple shimmer strips near contact line (zero gradients)
+  ctx.lineCap = 'round';
+  for (let r = 0; r < 3; r++) {
+    const ry = startY + 2 + r * Math.min(8, refH * 0.16);
+    const drift = Math.sin(globalSec * waveSpeed * 1.2 + r * 2.1 + seed) * Math.max(4, entityWidthPx * 0.12);
+    const halfSpan = Math.max(8, entityWidthPx * (0.48 - r * 0.11));
+    const ra = clamp((0.16 - r * 0.04) * (0.75 + 0.25 * Math.cos(globalSec * waveSpeed + r)), 0.03, 0.18);
+    ctx.strokeStyle = `rgba(${shimStr}, ${ra.toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.0, 2.0 - r * 0.35);
+    ctx.beginPath();
+    ctx.moveTo(x + drift - halfSpan, ry);
+    ctx.lineTo(x + drift + halfSpan, ry);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
  * Gentle optical studio lens vignette and subtle filmic contrast framing
  * applied cleanly over the 2.5D stage (skipped or ultra-light on white blank_canvas).
  */
@@ -5771,6 +6109,38 @@ export function evaluateSquashStretchPhysics(
   const scaleY = clamp(1 + delta, 0.65, 1.42);
   const scaleX = clamp(1 / scaleY, 0.7, 1.45);
   const offsetY = Math.min(0, -Math.max(0, delta) * 14);
+  return { scaleX, scaleY, offsetY };
+}
+
+/**
+ * Joint-safe root squash-and-stretch resolver:
+ * - Honors explicit `physics` when present.
+ * - Otherwise applies a subtle volume-preserving damped micro-spring overshoot on action/shot entry (`localSec < 0.72`)
+ *   so every character feels responsive and fluid without breaking connected limb rigs.
+ */
+export function evaluateAutoTransitionSquashStretch(params: {
+  physics?: BlueprintPhysicsConfig;
+  localSec: number;
+  globalSec: number;
+  isJumping?: boolean;
+  isSeated?: boolean;
+}): { scaleX: number; scaleY: number; offsetY: number } {
+  const { physics, localSec, globalSec, isJumping, isSeated } = params;
+  if (physics) {
+    return evaluateSquashStretchPhysics(physics, localSec, globalSec);
+  }
+  if (isJumping || isSeated) {
+    return { scaleX: 1, scaleY: 1, offsetY: 0 };
+  }
+  const t = Math.max(0, localSec);
+  if (t > 0.72) {
+    return { scaleX: 1, scaleY: 1, offsetY: 0 };
+  }
+  // Subtle, natural settle bounce (`amp <= 0.038`) that decays smoothly to 1.0 before steady idle
+  const delta = clamp(-Math.exp(-5.4 * t) * Math.sin(t * Math.PI * 3.8) * 0.038, -0.045, 0.045);
+  const scaleY = 1 + delta;
+  const scaleX = 1 / scaleY;
+  const offsetY = Math.min(0, -Math.max(0, delta) * 10);
   return { scaleX, scaleY, offsetY };
 }
 
@@ -6477,52 +6847,31 @@ export function drawCrispDirectionalRimEdge(
   const flipSign = entityFlipX < 0 ? -1 : 1;
   const fx = lightDir.lx * flipSign;
   const fy = lightDir.ly;
-  const lightAngle = Math.atan2(fy, fx);
-  const alpha = clamp(0.28 * clamp(intensity, 0.2, 1.25), 0.12, 0.34);
-  const baseLineW = clamp(Math.min(rx, ry) * 0.06, 1.1, 2.2);
+  const safeRim = normalizeSixDigitHexAndOpacity(rimColor, '#FFFBEB', 0.28);
+  const alpha = clamp(safeRim.opacity * clamp(intensity, 0.2, 1.25) * 1.15, 0.12, 0.38);
 
   ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.globalAlpha *= alpha;
-  ctx.strokeStyle = rimColor;
-  ctx.lineWidth = baseLineW;
-
+  // Clip strictly inside entity silhouette so highlights can never float in empty air (zero stroked arcs!)
+  ctx.beginPath();
   if (shape === 'rect') {
-    const leftX = cx - rx + ctx.lineWidth * 0.6;
-    const rightX = cx + rx - ctx.lineWidth * 0.6;
-    const topY = cy - ry + ctx.lineWidth * 0.6;
-    const bottomY = cy + ry - ctx.lineWidth * 0.6;
-    ctx.beginPath();
-    if (fx >= -0.15) {
-      ctx.moveTo(rightX, topY + ry * 0.18);
-      ctx.lineTo(rightX, bottomY - ry * 0.18);
-    }
-    if (fx <= 0.15) {
-      ctx.moveTo(leftX, topY + ry * 0.18);
-      ctx.lineTo(leftX, bottomY - ry * 0.18);
-    }
-    if (fy <= 0.25) {
-      ctx.moveTo(leftX + rx * 0.18, topY);
-      ctx.lineTo(rightX - rx * 0.18, topY);
-    } else if (fy > 0.25) {
-      ctx.moveTo(leftX + rx * 0.18, bottomY);
-      ctx.lineTo(rightX - rx * 0.18, bottomY);
-    }
-    ctx.stroke();
+    ctx.rect(cx - rx, cy - ry, rx * 2, ry * 2);
   } else {
-    ctx.beginPath();
-    ctx.ellipse(
-      cx,
-      cy,
-      Math.max(2, rx - ctx.lineWidth * 0.65),
-      Math.max(2, ry - ctx.lineWidth * 0.65),
-      0,
-      lightAngle - 0.85,
-      lightAngle + 0.85,
-    );
-    ctx.stroke();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
   }
+  ctx.clip();
+
+  ctx.globalCompositeOperation = 'screen';
+  const rimGrad = ctx.createLinearGradient(
+    cx + fx * rx * 1.05,
+    cy + fy * ry * 0.85,
+    cx + fx * rx * 0.15,
+    cy - fy * ry * 0.25,
+  );
+  rimGrad.addColorStop(0, sixDigitHexToRgba(safeRim.hex, alpha));
+  rimGrad.addColorStop(0.42, sixDigitHexToRgba(safeRim.hex, alpha * 0.44));
+  rimGrad.addColorStop(1, sixDigitHexToRgba(safeRim.hex, 0));
+  ctx.fillStyle = rimGrad;
+  ctx.fillRect(cx - rx, cy - ry, rx * 2, ry * 2);
   ctx.restore();
 }
 
@@ -6749,6 +7098,424 @@ export function computeWrappedParallaxOffsetPx(
   return (((raw % span) + span) % span) - span;
 }
 
+// ============================================================================
+// 3-Point 2D Lighting (Mobile-Safe, Hero-Only, Strictly 6-Digit Hex + Opacity)
+// ============================================================================
 
+export interface SixDigitColorWithOpacity {
+  /** Always strictly 6-digit `#RRGGBB` (never `#RRGGBBAA`). */
+  hex: string;
+  /** Separate numeric opacity clamped to 0..1. */
+  opacity: number;
+}
 
+export interface ThreePointLightingSpec {
+  keyColor: string;
+  keyOpacity: number;
+  rimColor: string;
+  rimOpacity: number;
+  twoToneColor: string;
+  twoToneOpacity: number;
+  shadowOpacity: number;
+  heroOnlyRim: boolean;
+  isDaylight: boolean;
+  lightDir: ResolvedLightDirectionVector;
+}
 
+/**
+ * Guarantees a strictly 6-digit `#RRGGBB` hex string + separate numeric opacity (0..1).
+ * Converts any incoming `#RRGGBBAA`, `#RGB`, `#RGBA`, or `rgba(...)` cleanly so mobile WebViews
+ * and Canvas 2D exporters never see 8-digit hex strings.
+ */
+export function normalizeSixDigitHexAndOpacity(
+  input: unknown,
+  fallbackHex: string,
+  fallbackOpacity = 1,
+): SixDigitColorWithOpacity {
+  const safeFallbackOpacity = clamp(
+    Number.isFinite(fallbackOpacity) ? fallbackOpacity : 1,
+    0,
+    1,
+  );
+  const safeFallbackHex = /^#[0-9a-f]{6}$/i.test(fallbackHex.trim())
+    ? fallbackHex.trim().toUpperCase()
+    : '#FFF8E7';
+
+  if (typeof input !== 'string' || !input.trim()) {
+    return { hex: safeFallbackHex, opacity: safeFallbackOpacity };
+  }
+  const s = input.trim();
+
+  // #RRGGBBAA -> #RRGGBB + opacity
+  const hex8 = /^#([0-9a-f]{6})([0-9a-f]{2})$/i.exec(s);
+  if (hex8) {
+    const a = parseInt(hex8[2], 16) / 255;
+    return {
+      hex: `#${hex8[1].toUpperCase()}`,
+      opacity: Number(clamp(a * safeFallbackOpacity, 0, 1).toFixed(3)),
+    };
+  }
+  // #RRGGBB
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(s);
+  if (hex6) {
+    return {
+      hex: `#${hex6[1].toUpperCase()}`,
+      opacity: Number(safeFallbackOpacity.toFixed(3)),
+    };
+  }
+  // #RGBA -> #RRGGBB + opacity
+  const hex4 = /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
+  if (hex4) {
+    const a = parseInt(hex4[4] + hex4[4], 16) / 255;
+    return {
+      hex: `#${(hex4[1] + hex4[1] + hex4[2] + hex4[2] + hex4[3] + hex4[3]).toUpperCase()}`,
+      opacity: Number(clamp(a * safeFallbackOpacity, 0, 1).toFixed(3)),
+    };
+  }
+  // #RGB -> #RRGGBB
+  const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
+  if (hex3) {
+    return {
+      hex: `#${(hex3[1] + hex3[1] + hex3[2] + hex3[2] + hex3[3] + hex3[3]).toUpperCase()}`,
+      opacity: Number(safeFallbackOpacity.toFixed(3)),
+    };
+  }
+  // rgba(r, g, b, a) / rgb(r, g, b)
+  const rgbMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(s);
+  if (rgbMatch) {
+    const toHex2 = (v: number) =>
+      Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0').toUpperCase();
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    const a = rgbMatch[4] !== undefined ? Number(rgbMatch[4]) : 1;
+    return {
+      hex: `#${toHex2(r)}${toHex2(g)}${toHex2(b)}`,
+      opacity: Number(clamp((Number.isFinite(a) ? a : 1) * safeFallbackOpacity, 0, 1).toFixed(3)),
+    };
+  }
+
+  return { hex: safeFallbackHex, opacity: Number(safeFallbackOpacity.toFixed(3)) };
+}
+
+function sixDigitHexToRgba(hex: string, alpha: number): string {
+  const clean = normalizeSixDigitHexAndOpacity(hex, '#FFFFFF', alpha);
+  const r = parseInt(clean.hex.slice(1, 3), 16);
+  const g = parseInt(clean.hex.slice(3, 5), 16);
+  const b = parseInt(clean.hex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${clean.opacity.toFixed(3)})`;
+}
+
+/**
+ * Resolves a balanced, strictly 6-digit-hex 3-point 2D lighting profile (`Key + Rim + Clipped 2-Tone + Ground Shadow`).
+ * Auto-tunes contrast for daylight vs night/dramatic moods and defaults `heroOnlyRim` to `true` for mobile safety.
+ */
+export function resolveThreePointLighting(opts: {
+  shotLighting?: {
+    keyColor?: string;
+    keyIntensity?: number;
+    rimColor?: string;
+    rimIntensity?: number;
+    twoToneOpacity?: number;
+    heroOnlyRim?: boolean;
+  };
+  moodRimColor?: string;
+  isDaylight?: boolean;
+  lightDir: ResolvedLightDirectionVector;
+  legacyRimIntensity?: number;
+  legacyShadowOpacity?: number;
+  renderMode?: '2d' | 'volumetric_25d';
+}): ThreePointLightingSpec {
+  const {
+    shotLighting,
+    moodRimColor,
+    isDaylight = true,
+    lightDir,
+    legacyRimIntensity,
+    legacyShadowOpacity,
+    renderMode = 'volumetric_25d',
+  } = opts;
+  const isVol = renderMode === 'volumetric_25d';
+
+  const defaultKeyHex = isDaylight ? '#FFF8E1' : '#FFE4B5';
+  const defaultRimHex = moodRimColor || (isDaylight ? '#FFFBEB' : '#BAE6FD');
+  const defaultTwoToneHex = isDaylight ? '#1E293B' : '#0B1120';
+
+  const defaultKeyOpacity = isVol ? (isDaylight ? 0.19 : 0.25) : 0.08;
+  const defaultRimOpacity = isVol ? (isDaylight ? 0.36 : 0.54) : 0.16;
+  const defaultTwoToneOpacity = isVol ? (isDaylight ? 0.17 : 0.24) : 0.07;
+
+  const keyNorm = normalizeSixDigitHexAndOpacity(
+    shotLighting?.keyColor,
+    defaultKeyHex,
+    shotLighting?.keyIntensity !== undefined ? clamp(shotLighting.keyIntensity, 0, 1) * 0.5 : defaultKeyOpacity,
+  );
+  const rimFallbackOpacity =
+    shotLighting?.rimIntensity !== undefined
+      ? clamp(shotLighting.rimIntensity, 0, 1) * 0.72
+      : legacyRimIntensity !== undefined
+        ? clamp(legacyRimIntensity, 0, 1.5) * 0.42
+        : defaultRimOpacity;
+  const rimNorm = normalizeSixDigitHexAndOpacity(
+    shotLighting?.rimColor ?? moodRimColor,
+    defaultRimHex,
+    rimFallbackOpacity,
+  );
+  const twoToneOpacity = clamp(
+    shotLighting?.twoToneOpacity !== undefined ? shotLighting.twoToneOpacity : defaultTwoToneOpacity,
+    0,
+    0.44,
+  );
+
+  return {
+    keyColor: keyNorm.hex,
+    keyOpacity: Number(clamp(keyNorm.opacity, 0, 0.48).toFixed(3)),
+    rimColor: rimNorm.hex,
+    rimOpacity: Number(clamp(rimNorm.opacity, 0, 0.72).toFixed(3)),
+    twoToneColor: defaultTwoToneHex,
+    twoToneOpacity: Number(twoToneOpacity.toFixed(3)),
+    shadowOpacity: Number(clamp(legacyShadowOpacity ?? (isDaylight ? 0.72 : 0.90), 0, 1.5).toFixed(3)),
+    heroOnlyRim: shotLighting?.heroOnlyRim !== false,
+    isDaylight,
+    lightDir,
+  };
+}
+
+/**
+ * Mobile FPS/RAM safety cap: picks at most `maxHeroes` (default 2) character indices per frame
+ * to receive full 3-point hero rim halo + 2-tone cel shading:
+ *   1. Active speaker (`activeSpeakerIndex`)
+ *   2. Front-layer / largest-scale hero character
+ */
+export function selectHeroLightingIndices(
+  characters: Array<{ zLayer?: string; scale?: number; isCrowdHero?: boolean }>,
+  activeSpeakerIndex: number,
+  heroOnlyRim = true,
+  maxHeroes = 2,
+): Set<number> {
+  const result = new Set<number>();
+  if (!Array.isArray(characters) || characters.length === 0) return result;
+  if (!heroOnlyRim) {
+    // Still cap modestly for mobile export safety if a huge crowd is authored
+    const cap = Math.min(characters.length, 4);
+    for (let i = 0; i < cap; i++) result.add(i);
+    return result;
+  }
+  const safeMax = Math.max(1, Math.min(2, Math.round(maxHeroes)));
+  if (activeSpeakerIndex >= 0 && activeSpeakerIndex < characters.length) {
+    result.add(activeSpeakerIndex);
+  }
+  if (result.size < safeMax) {
+    const ranked = characters
+      .map((c, idx) => ({
+        idx,
+        score:
+          (c?.isCrowdHero ? 100 : 0) +
+          (c?.zLayer === 'front' ? 20 : c?.zLayer === 'back' ? -10 : 0) +
+          (typeof c?.scale === 'number' && Number.isFinite(c.scale) ? c.scale * 10 : 10),
+      }))
+      .sort((a, b) => b.score - a.score || a.idx - b.idx);
+    for (const item of ranked) {
+      if (result.size >= safeMax) break;
+      result.add(item.idx);
+    }
+  }
+  return result;
+}
+
+/**
+ * Subtle 2-tone cel shadow terminator + soft key light wash.
+ * MUST be called strictly INSIDE an existing `ctx.clip()` silhouette path (zero detached lines or arcs!).
+ */
+export function drawClippedTwoToneShade(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    cx: number;
+    cy: number;
+    halfW: number;
+    halfH: number;
+    lighting: ThreePointLightingSpec;
+    entityFlipX?: number;
+    strengthMul?: number;
+  },
+): void {
+  const { cx, cy, halfW, halfH, lighting, entityFlipX = 1, strengthMul = 1 } = opts;
+  const shadowAlpha = clamp(lighting.twoToneOpacity * strengthMul, 0, 0.44);
+  const keyAlpha = clamp(lighting.keyOpacity * strengthMul, 0, 0.38);
+  if ((shadowAlpha <= 0.01 && keyAlpha <= 0.01) || halfW <= 3 || halfH <= 3) return;
+
+  const flipSign = entityFlipX < 0 ? -1 : 1;
+  const lx = lighting.lightDir.lx * flipSign;
+  const ly = lighting.lightDir.ly;
+
+  ctx.save();
+  // 1) Shadow-side directional 2-tone terminator opposite the key light vector
+  if (shadowAlpha > 0.01) {
+    const shadGrad = ctx.createLinearGradient(
+      cx + lx * halfW * 0.9,
+      cy + ly * halfH * 0.9,
+      cx - lx * halfW * 0.95,
+      cy - ly * halfH * 0.95,
+    );
+    shadGrad.addColorStop(0, sixDigitHexToRgba(lighting.twoToneColor, 0));
+    shadGrad.addColorStop(0.40, sixDigitHexToRgba(lighting.twoToneColor, 0));
+    shadGrad.addColorStop(0.54, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.78));
+    shadGrad.addColorStop(1, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha));
+    ctx.fillStyle = shadGrad;
+    ctx.fillRect(cx - halfW * 1.3, cy - halfH * 1.3, halfW * 2.6, halfH * 2.6);
+  }
+
+  // 2) Soft warm key-side lift facing the key light vector
+  if (keyAlpha > 0.01) {
+    const keyGrad = ctx.createRadialGradient(
+      cx + lx * halfW * 0.65,
+      cy + ly * halfH * 0.58,
+      Math.max(2, Math.min(halfW, halfH) * 0.08),
+      cx + lx * halfW * 0.2,
+      cy + ly * halfH * 0.2,
+      Math.max(halfW, halfH) * 1.15,
+    );
+    keyGrad.addColorStop(0, sixDigitHexToRgba(lighting.keyColor, keyAlpha));
+    keyGrad.addColorStop(0.65, sixDigitHexToRgba(lighting.keyColor, keyAlpha * 0.28));
+    keyGrad.addColorStop(1, sixDigitHexToRgba(lighting.keyColor, 0));
+    ctx.fillStyle = keyGrad;
+    ctx.fillRect(cx - halfW * 1.3, cy - halfH * 1.3, halfW * 2.6, halfH * 2.6);
+  }
+
+  // 3) Silhouette-locked inner rim highlight strictly INSIDE caller's ctx.clip() (zero detached lines!)
+  const rimAlpha = clamp(lighting.rimOpacity * strengthMul * 1.08, 0, 0.54);
+  if (rimAlpha > 0.015) {
+    const rimGrad = ctx.createLinearGradient(
+      cx - lx * halfW * 1.05,
+      cy - ly * halfH * 0.75,
+      cx - lx * halfW * 0.25,
+      cy,
+    );
+    rimGrad.addColorStop(0, sixDigitHexToRgba(lighting.rimColor, rimAlpha));
+    rimGrad.addColorStop(0.36, sixDigitHexToRgba(lighting.rimColor, rimAlpha * 0.52));
+    rimGrad.addColorStop(0.68, sixDigitHexToRgba(lighting.rimColor, rimAlpha * 0.18));
+    rimGrad.addColorStop(1, sixDigitHexToRgba(lighting.rimColor, 0));
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = rimGrad;
+    ctx.fillRect(cx - halfW * 1.3, cy - halfH * 1.3, halfW * 2.6, halfH * 2.6);
+  }
+  ctx.restore();
+}
+
+/**
+ * Crisp contour-accurate 2D offset hero rim highlight drawn along the silhouette edge
+ * opposite the active key light, backed by a tight feathered bloom (no bloated oval wash).
+ * Strictly uses 6-digit `#RRGGBB` + separate numeric opacity (zero `#RRGGBBAA`, zero `ctx.filter`).
+ */
+export function drawSoftHeroRimHalo(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    cx: number;
+    cy: number;
+    radiusX: number;
+    radiusY: number;
+    lighting: ThreePointLightingSpec;
+    entityFlipX?: number;
+  },
+): void {
+  const { cx, cy, radiusX, radiusY, lighting, entityFlipX = 1 } = opts;
+  const rimAlpha = clamp(lighting.rimOpacity * 0.85, 0, 0.56);
+  if (rimAlpha <= 0.015 || radiusX <= 4 || radiusY <= 4) return;
+
+  const flipSign = entityFlipX < 0 ? -1 : 1;
+  // Position rim edge opposite primary key light to separate hero crisply from background
+  const rimDirX = -lighting.lightDir.lx * flipSign;
+  const rimDirY = Math.min(-0.22, -lighting.lightDir.ly * 0.45 - 0.3);
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+
+  // Soft feathered directional rim ambient bloom ONLY — zero unclipped stroked arcs!
+  // Crisp silhouette-edge rim highlights are drawn strictly inside ctx.clip() via drawClippedTwoToneShade.
+  const bloomRx = radiusX * 0.88;
+  const bloomRy = radiusY * 0.88;
+  const bloomR = Math.max(bloomRx, bloomRy);
+  const bx = cx + rimDirX * radiusX * 0.34;
+  const by = cy + rimDirY * radiusY * 0.2;
+  const bloomGrad = ctx.createRadialGradient(bx, by, bloomR * 0.14, bx, by, bloomR);
+  bloomGrad.addColorStop(0, sixDigitHexToRgba(lighting.rimColor, rimAlpha * 0.28));
+  bloomGrad.addColorStop(0.55, sixDigitHexToRgba(lighting.rimColor, rimAlpha * 0.1));
+  bloomGrad.addColorStop(1, sixDigitHexToRgba(lighting.rimColor, 0));
+  ctx.fillStyle = bloomGrad;
+  ctx.beginPath();
+  ctx.ellipse(bx, by, bloomRx, bloomRy, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Lightweight 2-tone cel shading overlay for hero props (bike, wallet, car, trophy, etc.)
+ * aligned to the active scene key-light direction. Zero `ctx.filter`, zero `shadowBlur`,
+ * strictly 6-digit `#RRGGBB` + separate numeric opacity.
+ */
+export function drawPropTwoToneCelOverlay(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    cx: number;
+    cy: number;
+    halfW: number;
+    halfH: number;
+    lightDir: ResolvedLightDirectionVector;
+    keyColor?: string;
+    rimColor?: string;
+    shadeOpacity?: number;
+    highlightOpacity?: number;
+  },
+): void {
+  const {
+    cx,
+    cy,
+    halfW,
+    halfH,
+    lightDir,
+    keyColor = '#FFF7ED',
+    rimColor = '#38BDF8',
+    shadeOpacity = 0.22,
+    highlightOpacity = 0.16,
+  } = opts;
+  if (halfW <= 4 || halfH <= 4) return;
+  const safeKey = normalizeSixDigitHexAndOpacity(keyColor, '#FFF7ED', highlightOpacity);
+  const safeRim = normalizeSixDigitHexAndOpacity(rimColor, '#38BDF8', shadeOpacity);
+  const keyRight = lightDir.lx >= 0;
+
+  ctx.save();
+  // Clip softly inside rounded prop silhouette so shading never spills past prop edges (zero hard lines!)
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, halfW * 0.88, halfH * 0.84, 0, 0, Math.PI * 2);
+  ctx.clip();
+
+  const litSign = keyRight ? 1 : -1;
+  // Smooth directional shade band from cool shadow side across toward lit side
+  const shadeGrad = ctx.createLinearGradient(
+    cx - litSign * halfW * 0.9,
+    cy + halfH * 0.35,
+    cx + litSign * halfW * 0.5,
+    cy - halfH * 0.45,
+  );
+  shadeGrad.addColorStop(0, sixDigitHexToRgba('#0F172A', clamp(shadeOpacity * 0.9, 0, 0.28)));
+  shadeGrad.addColorStop(0.55, sixDigitHexToRgba('#0F172A', 0));
+  shadeGrad.addColorStop(1, sixDigitHexToRgba(safeKey.hex, clamp(safeKey.opacity * 0.95, 0, 0.24)));
+  ctx.fillStyle = shadeGrad;
+  ctx.fillRect(cx - halfW, cy - halfH, halfW * 2, halfH * 2);
+
+  // Soft silhouette-locked opposite rim accent glow (zero straight stroke() line!)
+  const rimGrad = ctx.createLinearGradient(
+    cx - litSign * halfW * 0.92,
+    cy - halfH * 0.25,
+    cx - litSign * halfW * 0.32,
+    cy + halfH * 0.1,
+  );
+  rimGrad.addColorStop(0, sixDigitHexToRgba(safeRim.hex, clamp(safeRim.opacity * 0.9, 0, 0.24)));
+  rimGrad.addColorStop(1, sixDigitHexToRgba(safeRim.hex, 0));
+  ctx.globalCompositeOperation = 'screen';
+  ctx.fillStyle = rimGrad;
+  ctx.fillRect(cx - halfW, cy - halfH, halfW * 2, halfH * 2);
+
+  ctx.restore();
+}

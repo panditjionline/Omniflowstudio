@@ -1,4 +1,4 @@
-import { Clapperboard, Film, Image, Mic, Video } from 'lucide-react';
+import { Clapperboard, Film, Image, Mic, Scissors, Video } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { SelectableModelOption } from '../services/modelRouter';
 import { ElevenLabsQuotaResult } from '../services/ttsService';
@@ -23,7 +23,13 @@ const QuickReelStudioView = lazy(() =>
   })),
 );
 
-export type MediaSubTab = 'image' | 'animation' | 'voice' | 'video' | 'bridge';
+const RigStudioView = lazy(() =>
+  import('./media/RigStudioView').then((mod) => ({
+    default: mod.RigStudioView,
+  })),
+);
+
+export type MediaSubTab = 'image' | 'animation' | 'voice' | 'video' | 'bridge' | 'rig';
 
 interface MediaStudioViewProps {
   activeSubTab: MediaSubTab;
@@ -54,6 +60,7 @@ interface MediaStudioViewProps {
   onClearSharedAudio: () => void;
   incomingStudioDraft?: IncomingMp4StudioDraft | null;
   onConsumeIncomingStudioDraft?: () => void;
+  onSendRigDraftToMp4Studio?: (draft: IncomingMp4StudioDraft) => void;
   onNavigateKeys: () => void;
 }
 
@@ -62,6 +69,7 @@ const SUB_TABS: Array<{ id: MediaSubTab; label: string; icon: typeof Image }> = 
   { id: 'voice', label: 'Voice & Audio', icon: Mic },
   { id: 'video', label: 'Reel & Video', icon: Video },
   { id: 'bridge', label: 'MP4 Studio', icon: Film },
+  { id: 'rig', label: 'Rig Studio', icon: Scissors },
   { id: 'animation', label: 'Motion CSS', icon: Clapperboard },
 ];
 
@@ -89,6 +97,7 @@ export function MediaStudioView({
   onClearSharedAudio,
   incomingStudioDraft,
   onConsumeIncomingStudioDraft,
+  onSendRigDraftToMp4Studio,
   onNavigateKeys,
 }: MediaStudioViewProps) {
   const [incomingReelImages, setIncomingReelImages] = useState<IncomingReelImage[]>([]);
@@ -96,10 +105,16 @@ export function MediaStudioView({
   const tabButtonRefs = useRef<Partial<Record<MediaSubTab, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
-    const btn = tabButtonRefs.current[activeSubTab];
-    if (btn && typeof btn.scrollIntoView === 'function') {
-      btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    }
+    const scrollActive = (behavior: ScrollBehavior) => {
+      const btn = tabButtonRefs.current[activeSubTab];
+      if (btn && typeof btn.scrollIntoView === 'function') {
+        btn.scrollIntoView({ behavior, inline: 'center', block: 'nearest' });
+      }
+    };
+    scrollActive('smooth');
+    const onResize = () => scrollActive('auto');
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, [activeSubTab]);
 
   const handleSendImageToVideoStudio = (imageUrl: string, title: string, prompt: string) => {
@@ -122,7 +137,7 @@ export function MediaStudioView({
       <div className="border-b border-zinc-800/90 bg-zinc-950 px-3.5 py-2.5 sm:px-4">
         <div className="mx-auto flex max-w-5xl items-center gap-2">
           <div
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto rounded-xl bg-zinc-900 p-1 sm:grid sm:grid-cols-5"
+            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto rounded-xl bg-zinc-900 p-1 sm:grid sm:grid-cols-6"
             role="tablist"
             aria-label="Media Studio Tools"
           >
@@ -276,6 +291,25 @@ export function MediaStudioView({
               onSwitchToBrowserReel={() => onSelectSubTab('video')}
               onNavigateKeys={onNavigateKeys}
             />
+          )}
+          {activeSubTab === 'rig' && (
+            <Suspense
+              fallback={
+                <div className="flex min-h-[240px] items-center justify-center rounded-2xl border border-zinc-800/80 bg-zinc-900/40 text-sm text-zinc-400">
+                  Loading Rig Studio...
+                </div>
+              }
+            >
+              <RigStudioView
+                onSendToMp4Studio={(draft) => {
+                  if (onSendRigDraftToMp4Studio) {
+                    onSendRigDraftToMp4Studio(draft);
+                  } else {
+                    onSelectSubTab('bridge');
+                  }
+                }}
+              />
+            </Suspense>
           )}
         </div>
       </div>

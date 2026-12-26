@@ -89,8 +89,30 @@ import {
 import { loadSavedVolumetricRenderMode } from './cinemaStyleStore';
 import {
   alignTimelineAudioWithWhisperWasm,
+  snapWordsToEnergyValleys,
   WhisperWasmAdapter,
 } from './whisperAlignerService';
+
+// Zero-delay macrotask yield (avoids mobile browsers clamping setTimeout(0) to >=4ms during 1800-3600 frame exports).
+// Lazily allocated so Node.js imports (unit tests/SSR) never keep an open MessagePort handle alive.
+let yieldChannel: MessageChannel | null = null;
+const yieldWaiters: Array<() => void> = [];
+function yieldMainThreadFast(): Promise<void> {
+  if (typeof window !== 'undefined' && typeof MessageChannel !== 'undefined') {
+    if (!yieldChannel) {
+      yieldChannel = new MessageChannel();
+      yieldChannel.port1.onmessage = () => {
+        const fn = yieldWaiters.shift();
+        if (fn) fn();
+      };
+    }
+    return new Promise<void>((resolve) => {
+      yieldWaiters.push(resolve);
+      yieldChannel!.port2.postMessage(null);
+    });
+  }
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
 
 export {
   BGM_MOOD_OPTIONS,
@@ -504,7 +526,8 @@ export function estimateBrowserExportMemory(
     navMemForRes <= 4 &&
     minEdge > 720;
   const shouldStepDownResolution =
-    (safariGuard.isLowMemoryHeuristic || shouldStepDownForHeavyMobile) && minEdge > 720;
+    (safariGuard.isLowMemoryHeuristic || shouldStepDownForHeavyMobile || ramPressure.isCritical) &&
+    minEdge > 720;
   const resScale = shouldStepDownResolution ? 720 / minEdge : 1;
   const effectiveWidth = shouldStepDownResolution
     ? clampEvenDimension(width * resScale, width)
@@ -523,8 +546,9 @@ export function estimateBrowserExportMemory(
   const is480p = Math.min(effectiveWidth, effectiveHeight) <= 500;
   const audioBitrateBps = hasAudio ? 128_000 : 0;
 
-  const fpsFallbackApplied = fps === 60 && ramPressure.isCritical;
-  const effectiveFps: BrowserExportFps = fpsFallbackApplied ? 30 : fps;
+  // Keep 60 FPS locked even under RAM pressure; absorb pressure via resolution/bitrate scaling instead.
+  const fpsFallbackApplied = false;
+  const effectiveFps: BrowserExportFps = fps;
 
   const defaultBaseBitrate = is1080p
     ? effectiveFps === 60
@@ -3895,12 +3919,22 @@ export async function exportBrowserNativeMp4(
       return p;
     };
 
+    const hasExternalSceneImage = (idx: number): boolean => {
+      const url = rawScenes[idx]?.imageUrl;
+      return Boolean(url && !isLegacyReferenceImageUrl(url));
+    };
     let lastWindowShotIdx = -1;
     const ensureSlidingWindowSceneImages = async (
       activeShotIdx: number,
       awaitActive: boolean,
     ): Promise<void> => {
-      if (activeShotIdx === lastWindowShotIdx && (!awaitActive || sceneImages.has(activeShotIdx))) {
+      if (
+        activeShotIdx === lastWindowShotIdx &&
+        (!awaitActive ||
+          sceneImages.has(activeShotIdx) ||
+          failedSceneImageIndices.has(activeShotIdx) ||
+          !hasExternalSceneImage(activeShotIdx))
+      ) {
         return;
       }
       if (lastWindowShotIdx >= 0 && activeShotIdx !== lastWindowShotIdx) {
@@ -4130,6 +4164,26 @@ export async function exportBrowserNativeMp4(
       60,
     );
     const lipSyncTrack = buildLipSyncVisemeTrack(polishedVoiceBuffer, effectiveLeadInSec, 60);
+    // Energy-Valley Caption-Audio Snapper (0.0ms/frame during render — runs once at audio decode time)
+    if (
+      captionAlignmentEngine === 'phonetic_fallback' &&
+      lipSyncTrack &&
+      lipSyncTrack.energy &&
+      lipSyncTrack.energy.length >= 4
+    ) {
+      for (const sc of scenes) {
+        if (sc.words && sc.words.length > 1) {
+          sc.words = snapWordsToEnergyValleys({
+            words: sc.words,
+            energy: lipSyncTrack.energy,
+            sampleHz: lipSyncTrack.sampleHz,
+            leadInSec: effectiveLeadInSec,
+            shotStartSec: sc.startSec,
+            shotEndSec: sc.endSec,
+          });
+        }
+      }
+    }
     const getAudioPulseAt = (tSec: number): number => {
       if (!voiceEnvelope || voiceEnvelope.length === 0) return 0;
       const idx = Math.max(0, Math.min(voiceEnvelope.length - 1, Math.floor(tSec * 60)));
@@ -4435,6 +4489,7 @@ export async function exportBrowserNativeMp4(
                 });
 
                 let lastYieldWall = performance.now();
+                let lastLoopShotIdx = -1;
                 for (let frameIdx = seg.startFrame; frameIdx < seg.endFrame; frameIdx++) {
                   if (signal?.aborted) {
                     throw new DOMException('Export cancelled', 'AbortError');
@@ -4448,7 +4503,15 @@ export async function exportBrowserNativeMp4(
                     scenes.find((s) => timeSec >= s.startSec && timeSec < s.endSec) ||
                     scenes[scenes.length - 1];
                   if (curSc) {
-                    await ensureSlidingWindowSceneImages(curSc.index, true);
+                    if (
+                      curSc.index !== lastLoopShotIdx ||
+                      (hasExternalSceneImage(curSc.index) &&
+                        !sceneImages.has(curSc.index) &&
+                        !failedSceneImageIndices.has(curSc.index))
+                    ) {
+                      lastLoopShotIdx = curSc.index;
+                      await ensureSlidingWindowSceneImages(curSc.index, true);
+                    }
                     if (sceneVideos.size > 0) {
                       const activeVid = sceneVideos.get(curSc.index);
                       if (activeVid) {
@@ -4524,11 +4587,11 @@ export async function exportBrowserNativeMp4(
                       totalFrames: attemptTotalFrames,
                       message: `Encoding ${attemptWidth}×${attemptHeight} @ ${attemptFps}fps${segLabel} · Frame ${frameIdx + 1}/${attemptTotalFrames}`,
                     });
-                    await new Promise<void>((r) => window.setTimeout(r, 0));
+                    await yieldMainThreadFast();
                     lastYieldWall = performance.now();
-                  } else if (performance.now() - lastYieldWall >= 32) {
+                  } else if (performance.now() - lastYieldWall >= 48) {
                     // Cooperative main-thread yield so heavy custom vector frames never freeze Cancel or UI
-                    await new Promise<void>((r) => window.setTimeout(r, 0));
+                    await yieldMainThreadFast();
                     lastYieldWall = performance.now();
                   }
                 }
@@ -4547,7 +4610,7 @@ export async function exportBrowserNativeMp4(
 
               // Yield between segments so WebCodecs GPU buffers reclaim cleanly on 3+ min exports
               if (segPlan.useSegmentedMode) {
-                await new Promise<void>((r) => window.setTimeout(r, 0));
+                await yieldMainThreadFast();
               }
             }
 
@@ -4626,8 +4689,8 @@ export async function exportBrowserNativeMp4(
                   if (audioEncoder.encodeQueueSize >= 12) {
                     await waitForEncoderQueueSpace(audioEncoder, 12, signal);
                     lastAudioYieldWall = performance.now();
-                  } else if (performance.now() - lastAudioYieldWall >= 32) {
-                    await new Promise<void>((r) => window.setTimeout(r, 0));
+                  } else if (performance.now() - lastAudioYieldWall >= 48) {
+                    await yieldMainThreadFast();
                     lastAudioYieldWall = performance.now();
                   }
                 }

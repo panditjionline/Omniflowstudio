@@ -446,8 +446,8 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       poses: ['standing', 'seated', 'meditating', 'side_profile', 'back_view', 'dynamic'],
       facing: ['front', 'left', 'right', 'back'],
       expressions: ['calm', 'happy', 'confident', 'thinking', 'surprised', 'serious', 'neutral'],
-      facialExpressions: ['neutral', 'happy', 'laughing', 'shocked', 'angry', 'sad', 'focused', 'confident'],
-      emotions: ['neutral', 'happy', 'laughing', 'shocked', 'angry', 'sad', 'focused', 'confident'],
+      facialExpressions: ['neutral', 'happy', 'laughing', 'shocked', 'angry', 'sad', 'suspicious', 'focused', 'confident'],
+      emotions: ['neutral', 'happy', 'laughing', 'shocked', 'angry', 'sad', 'suspicious', 'focused', 'confident'],
       handGestures: ['none', 'pointing', 'explaining', 'namaste', 'thumbs_up', 'thinking_chin', 'holding_prop'],
       heldProps: ['none', 'phone', 'book', 'laptop', 'bag', 'mic', 'stick', 'tool', 'sword', 'trishul', 'bow', 'shield', 'diya', 'lotus', 'wand'],
       ambientEffects: ['none', 'sun_dust', 'rain', 'snow', 'sparks', 'petals', 'speed_lines', 'flower_shower', 'lightning', 'fireflies', 'divine_aura', 'confetti', 'mist'],
@@ -457,7 +457,7 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       sfx: ['none', 'temple_bell', 'thunder', 'whoosh', 'sword', 'wind', 'sparkle', 'footsteps', 'bell', 'chime', 'pop'],
     },
     sceneFields: {
-      facialExpression: 'char.facialExpression (neutral|happy|laughing|shocked|angry|sad|focused|confident) drives brow/eye/mouth rigging alongside char.expression.',
+      facialExpression: 'char.facialExpression (neutral|happy|laughing|shocked|angry|sad|suspicious|focused|confident) + optional char.expressionMix:{eyes?,eyebrows?,mouth?,transitionSec?:0.15..0.20} drives independent brow/eye/mouth rigging with ease_out_back transitions and ~3.5s staggered auto-blink.',
       travelMotion: 'char/prop fromX, toX, fromY?, toY? (0..1 stage coords) or motionPath:{fromX,toX,fromY?,toY?,easing?}.',
       cardAndDiagramFields: 'shot.items[] (checklist/diagram steps), shot.leftLabel/leftText/rightLabel/rightText (comparison_card), shot.highlightCallout (callout banner), shot.houses[] (1..12) & kundali_wheel prop.houseMarkers:{"10":["PlanetA","PlanetB"]}.',
       fxAndTransitions: 'shot.transition (BlueprintTransitionType), shot.ambientEffect (BlueprintAmbientEffect), shot.sfx (BlueprintShotSfxCue) + shot.sfxVolume (0..1).',
@@ -2518,8 +2518,12 @@ export function validateAndAutoFixBlueprint(
     };
   }
 
-  // 3. Schema version normalization & mismatch warning
-  if (root.schemaVersion !== 'omniflow-master-blueprint-v4' && root.schemaVersion !== '4.4') {
+  // 3. Schema version normalization & mismatch warning (supports v4, v5, and 4.4 seamlessly)
+  if (
+    root.schemaVersion !== 'omniflow-master-blueprint-v5' &&
+    root.schemaVersion !== 'omniflow-master-blueprint-v4' &&
+    root.schemaVersion !== '4.4'
+  ) {
     const prevVer = String(root.schemaVersion ?? 'missing');
     if (prevVer !== 'omniflow-style-animation-v3') {
       if (root.schemaVersion !== undefined) {
@@ -2527,15 +2531,15 @@ export function validateAndAutoFixBlueprint(
           severity: 'warning',
           path: '$.schemaVersion',
           code: 'SCHEMA_VERSION_MISMATCH',
-          message: `Schema version "${prevVer}" does not match "omniflow-master-blueprint-v4" — auto-upgraded for compatibility; verify authored fields.`,
+          message: `Schema version "${prevVer}" does not match "omniflow-master-blueprint-v5" — auto-upgraded for compatibility; verify authored fields.`,
         });
       }
-      root.schemaVersion = 'omniflow-master-blueprint-v4';
+      root.schemaVersion = 'omniflow-master-blueprint-v5';
       autoFixes.push({
         severity: 'autofix',
         path: '$.schemaVersion',
         code: 'SCHEMA_VERSION_NORMALIZED',
-        message: `Normalized schemaVersion "${prevVer}" → "omniflow-master-blueprint-v4".`,
+        message: `Normalized schemaVersion "${prevVer}" → "omniflow-master-blueprint-v5".`,
       });
     }
   }

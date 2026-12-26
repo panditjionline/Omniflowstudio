@@ -104,7 +104,7 @@ export function InChatMp4RenderCard({
   );
   const [enableCinemaSfx, setEnableCinemaSfx] = useState<boolean>(true);
   const [renderResolution, setRenderResolution] = useState<BrowserExportResolution>('1080p');
-  const badgeFps: 30 | 60 = /"fps"\s*:\s*60\b/.test(config.storyboardJson || '') ? 60 : 30;
+  const badgeFps: 30 | 60 = /"fps"\s*:\s*30\b/.test(config.storyboardJson || '') ? 30 : 60;
   const [persistedCustomBgmName, setPersistedCustomBgmName] = useState<string | null>(null);
   const [smartLibraryTrackName, setSmartLibraryTrackName] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -446,7 +446,7 @@ export function InChatMp4RenderCard({
           ? (rawFmtRes as BrowserExportResolution)
           : renderResolution;
       const effectiveFps: 30 | 60 =
-        storyboard.format?.fps === 60 ? 60 : 30;
+        storyboard.format?.fps === 30 ? 30 : 60;
       const effectiveAutoSfx =
         typeof storyboard.audio?.cinemaSfx === 'boolean'
           ? storyboard.audio.cinemaSfx

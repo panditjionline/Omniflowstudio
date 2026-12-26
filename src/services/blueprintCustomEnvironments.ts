@@ -240,7 +240,7 @@ export function detectDynamicCustomWorld(shot: BlueprintShotSpec): DynamicCustom
   if (/(police\s*station|\bpolice\b|thana|constable|inspector|jail|पुलिस\s*स्टेशन|थाना|पुलिस|इंस्पेक्टर)/i.test(text)) {
     return 'police_station';
   }
-  if (/(hospital|clinic|doctor|nurse|ambulance|pharmacy|ward|अस्पताल|क्लीनिक|डॉक्टर|दवाखाना|मरीज)/i.test(text)) {
+  if (/\b(hospital|clinic|doctor|nurse|ambulance|pharmacy|ward)\b|(अस्पताल|क्लीनिक|डॉक्टर|दवाखाना|मरीज)/i.test(text)) {
     return 'hospital_clinic';
   }
   if (/(railway|train|station|platform|metro|locomotive|रेलवे|स्टेशन|ट्रेन|रेलगाड़ी|प्लेटफॉर्म|मेट्रो)/i.test(text)) {

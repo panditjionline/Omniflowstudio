@@ -915,9 +915,23 @@ export type BlueprintFacialExpression =
   | 'shocked'
   | 'angry'
   | 'sad'
+  | 'suspicious'
   | 'focused'
   | 'confident'
   | 'laughing';
+
+/** Optional modular expression mixing allowing independent eyes, eyebrows, and mouth moods */
+export interface BlueprintExpressionMixSpec {
+  eyes?: BlueprintFacialExpression;
+  eyebrows?: BlueprintFacialExpression;
+  mouth?: BlueprintFacialExpression;
+  /** Smooth ease_out_back switch duration clamped to 0.15..0.20s (defaults to 0.18s) */
+  transitionSec?: number;
+  /** Optional starting mood per part for smooth shot-entry / turn-cut bounce transitions */
+  fromEyes?: BlueprintFacialExpression;
+  fromEyebrows?: BlueprintFacialExpression;
+  fromMouth?: BlueprintFacialExpression;
+}
 
 export type BlueprintMouthMode =
   | 'auto_lipsync'
@@ -1061,6 +1075,8 @@ export interface BlueprintCharacterSpec {
   pose?: BlueprintCharacterPose;
   expression?: BlueprintCharacterExpression;
   facialExpression?: BlueprintFacialExpression;
+  /** Optional independent modular expression mix for eyes, eyebrows, and mouth */
+  expressionMix?: BlueprintExpressionMixSpec;
   action?: BlueprintCharacterAction;
   handGesture?: BlueprintHandGesture;
   position?: BlueprintCharacterPosition;
@@ -1244,6 +1260,7 @@ export type BlueprintPropType =
   | 'trophy'
   | 'clock'
   | 'coins'
+  | 'wallet'
   | 'compass'
   | 'laptop'
   | 'smartphone'
@@ -1806,6 +1823,16 @@ export interface BlueprintShotSpec {
   lighting?: {
     volumetricLayers?: number;
     glowIntensity?: number;
+    /** 6-digit hex key light tint (#RRGGBB) — paired with keyIntensity opacity */
+    keyColor?: string;
+    keyIntensity?: number;
+    /** 6-digit hex hero rim light tint (#RRGGBB) — paired with rimIntensity opacity */
+    rimColor?: string;
+    rimIntensity?: number;
+    /** Clipped 2-tone cel shadow terminator opacity (0..0.35) */
+    twoToneOpacity?: number;
+    /** Mobile safety cap: apply full rim + 2-tone pass only to hero/speaker characters (max 2) */
+    heroOnlyRim?: boolean;
   };
   ambientEffect?: BlueprintAmbientEffect;
   /** Studio directional rim-light intensity override (0..1.5, defaults ~0.65) */
@@ -2174,7 +2201,7 @@ export function resolveRenderOutputSettings(
     resolution: safeRes,
     width: dims.width,
     height: dims.height,
-    fps: 30,
+    fps: 60,
   };
 }
 
@@ -2217,11 +2244,11 @@ export function loadSavedRenderOutputPrefs(): {
 } {
   try {
     if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-      return { aspectRatio: '9:16', resolution: '1080p', fps: 30, aspectRatioLocked: false };
+      return { aspectRatio: '9:16', resolution: '1080p', fps: 60, aspectRatioLocked: false };
     }
     const raw = window.localStorage.getItem(STORAGE_OUTPUT_FORMAT_KEY);
     if (!raw) {
-      return { aspectRatio: '9:16', resolution: '1080p', fps: 30, aspectRatioLocked: false };
+      return { aspectRatio: '9:16', resolution: '1080p', fps: 60, aspectRatioLocked: false };
     }
     const parsed = JSON.parse(raw) as Partial<{
       aspectRatio: RenderAspectRatio;
@@ -2230,7 +2257,7 @@ export function loadSavedRenderOutputPrefs(): {
       aspectRatioLocked: boolean;
     }>;
     const rawFps = Number(parsed.fps);
-    const fps: 24 | 30 | 60 = rawFps === 24 || rawFps === 30 || rawFps === 60 ? rawFps : 30;
+    const fps: 24 | 30 | 60 = rawFps === 24 || rawFps === 30 || rawFps === 60 ? rawFps : 60;
     return {
       aspectRatio:
         parsed.aspectRatio === '16:9'
@@ -2248,7 +2275,7 @@ export function loadSavedRenderOutputPrefs(): {
       aspectRatioLocked: parsed.aspectRatioLocked === true,
     };
   } catch {
-    return { aspectRatio: '9:16', resolution: '1080p', fps: 30, aspectRatioLocked: false };
+    return { aspectRatio: '9:16', resolution: '1080p', fps: 60, aspectRatioLocked: false };
   }
 }
 
@@ -4198,7 +4225,13 @@ export function createStarterStoryboard(
   const isHindi = brand.language === 'hindi_devanagari';
   const topic = (topicOverride || preset.sampleTopic).trim();
 
-  const introTitle = isHindi ? `${topic.slice(0, 42)}` : `${topic.slice(0, 46)}`;
+  const trimAtWordBoundary = (text: string, maxLen: number) => {
+    if (text.length <= maxLen) return text;
+    const sliced = text.slice(0, maxLen);
+    const lastSpace = sliced.lastIndexOf(' ');
+    return (lastSpace >= Math.floor(maxLen * 0.55) ? sliced.slice(0, lastSpace) : sliced).trim();
+  };
+  const introTitle = trimAtWordBoundary(topic, isHindi ? 42 : 46);
 
   const ctaTarget =
     brand.websiteCta.trim() ||
@@ -4623,6 +4656,7 @@ export function createStarterStoryboard(
   const elevenlabs_script = scenes.map((s) => s.elevenlabs_script).join(' ').trim();
 
   return {
+    schemaVersion: 'omniflow-master-blueprint-v5',
     title: introTitle,
     caption: scenes[0].caption,
     visual: scenes[0].scene_type,
@@ -5135,7 +5169,7 @@ export function buildStoryboardFromChatText(
   const elevenlabs_script = scenes.map((s) => s.elevenlabs_script).join(' ').trim();
 
   return {
-    schemaVersion: 'omniflow-master-blueprint-v4',
+    schemaVersion: 'omniflow-master-blueprint-v5',
     title,
     caption: scenes[0]?.caption || title,
     visual: scenes[0]?.visual || preset.defaultVisualStyle,
@@ -5378,7 +5412,7 @@ function salvageSpokenShotsFromBrokenJson(
   }));
   const joined = scenes.map((s) => s.narration).join(' ');
   return {
-    schemaVersion: 'omniflow-master-blueprint-v4',
+    schemaVersion: 'omniflow-master-blueprint-v5',
     title,
     caption: scenes[0].caption,
     visual: 'blank_canvas',

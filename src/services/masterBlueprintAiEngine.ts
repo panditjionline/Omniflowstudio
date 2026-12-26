@@ -1371,10 +1371,19 @@ export function inferBlueprintShotForScene(params: {
                 : charPosition === 'left'
                   ? 'right'
                   : 'top_right',
-          label:
-            inferredPropScale >= 1.8 || isGroundedFloorProp
-              ? undefined
-              : (scene.kicker || scene.title || '').slice(0, 24) || undefined,
+          label: (() => {
+            if (inferredPropScale >= 1.8 || isGroundedFloorProp) return undefined;
+            const kickerNorm = String(scene.kicker || '').trim().toLowerCase();
+            const capClean = String(scene.caption || '').trim();
+            if (capClean && capClean.length <= 22 && capClean.toLowerCase() !== kickerNorm) {
+              return capClean;
+            }
+            const titleClean = String(scene.title || '').trim();
+            if (titleClean && titleClean.length <= 22 && titleClean.toLowerCase() !== kickerNorm) {
+              return titleClean;
+            }
+            return undefined;
+          })(),
           accentColor,
           scale: inferredPropScale,
           ...(inferredPropLayer ? { layer: inferredPropLayer } : {}),
@@ -1429,12 +1438,42 @@ export function inferBlueprintShotForScene(params: {
                 ? 'explaining'
                 : 'none';
 
+  const mapFacialToLegacyExpression = (
+    fe: BlueprintFacialExpression,
+  ): BlueprintCharacterExpression | undefined => {
+    switch (fe) {
+      case 'shocked':
+        return 'surprised';
+      case 'focused':
+        return 'serious';
+      case 'neutral':
+        return 'neutral';
+      case 'laughing':
+      case 'happy':
+        return 'happy';
+      case 'confident':
+        return 'confident';
+      case 'angry':
+      case 'sad':
+        // BlueprintCharacterExpression has no angry/sad; omit legacy field so facialExpression wins cleanly without CHAR_EXPRESSION_CONFLICT.
+        return undefined;
+      default:
+        return 'calm';
+    }
+  };
   characters.forEach((ch, cIdx) => {
     if (cIdx === 0) {
       ch.facialExpression = inferredFacialExpression;
+      const legacyExpr = mapFacialToLegacyExpression(inferredFacialExpression);
+      if (legacyExpr) {
+        ch.expression = legacyExpr;
+      } else {
+        delete ch.expression;
+      }
       ch.handGesture = inferredHandGesture;
     } else {
       ch.facialExpression = 'neutral';
+      ch.expression = 'neutral';
       ch.handGesture = 'none';
     }
   });

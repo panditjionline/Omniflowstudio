@@ -99,8 +99,10 @@ import { getActiveGeminiKeys } from '../../services/imageService';
 import { trackEvent } from '../../services/analytics';
 import { CustomAssetVaultCard } from './CustomAssetVaultCard';
 import {
+  getCachedCustomAssetVaultItems,
   getCustomAssetVaultRevision,
   hydrateCustomAssetVaultFromDb,
+  setCustomAssetVaultEnabled,
   subscribeCustomAssetVault,
   upsertCustomAssetVaultItems,
 } from '../../services/customAssetVaultService';
@@ -309,6 +311,7 @@ import {
   SimplePipelineProgress,
   SimpleStudioModeView,
 } from './SimpleStudioModeView';
+import { SimpleStaticPreviewCanvas } from './SimpleStaticPreviewCanvas';
 import {
   BrandCaptionPillStyle,
   buildBrandFormatDnaFromStudioState,
@@ -913,6 +916,12 @@ export function CreatorRenderStudio({
 
   const [assetVaultRevision, setAssetVaultRevision] = useState<number>(() =>
     getCustomAssetVaultRevision(),
+  );
+  const [selectedVaultRigKey, setSelectedVaultRigKey] = useState<string>('');
+  const vaultRigItems = useMemo(
+    () => getCachedCustomAssetVaultItems(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assetVaultRevision],
   );
   useEffect(() => {
     void hydrateCustomAssetVaultFromDb();
@@ -2894,7 +2903,7 @@ export function CreatorRenderStudio({
       ...prev,
       geminiStylePrompt: buildDirectorStylePrompt(nextProfile),
     }));
-    setStoryboardNotice(`Applied "${found.label}" preset, v4 Master Blueprint starter JSON, and director voice style (uploaded logo preserved).`);
+    setStoryboardNotice(`Applied "${found.label}" preset, v5 Master Blueprint starter JSON, and director voice style (uploaded logo preserved).`);
   };
 
   const handleSelectVisualPreset = (visualPreset: VisualPresetId) => {
@@ -6438,7 +6447,7 @@ export function CreatorRenderStudio({
         };
 
         const rawDoc = {
-          schemaVersion: 'omniflow-master-blueprint-v4',
+          schemaVersion: 'omniflow-master-blueprint-v5',
           title: nextTopic,
           caption: nextTopic,
           visual:
@@ -6539,7 +6548,7 @@ export function CreatorRenderStudio({
         });
         const verbatimBlueprintDoc: NormalizedStoryboardDoc = {
           ...repaired.normalized,
-          schemaVersion: 'omniflow-master-blueprint-v4',
+          schemaVersion: 'omniflow-master-blueprint-v5',
           title: nextTopic,
           ...(preset.brandBadge ? { brandBadge: preset.brandBadge } : {}),
           ...(preset.footerHandleConfig ? { footerHandleConfig: preset.footerHandleConfig } : {}),
@@ -6868,6 +6877,103 @@ export function CreatorRenderStudio({
       };
     },
     [activePreviewShotIndex, jsonReport.normalized, jsonText, pushJsonUndoSnapshot],
+  );
+
+  const handleInsertVaultRigIntoShot = useCallback(
+    (compositeKeyOverride?: string) => {
+      const targetKey = compositeKeyOverride || selectedVaultRigKey || vaultRigItems[0]?.compositeKey;
+      const item = vaultRigItems.find((it) => it.compositeKey === targetKey);
+      if (!item) {
+        setStoryboardNotice('Select a rigged asset from Rig Studio Vault first.');
+        return;
+      }
+
+      setCustomAssetVaultEnabled(true);
+      let rootObj: Record<string, unknown> | null = null;
+      if (jsonText && jsonText.trim()) {
+        const checked = validateAndAutoFixBlueprint(jsonText);
+        if (checked.fixedObject) rootObj = checked.fixedObject;
+      }
+      if (!rootObj && jsonReport.normalized.scenes.length > 0) {
+        rootObj = JSON.parse(JSON.stringify(jsonReport.normalized)) as Record<string, unknown>;
+      }
+      if (!rootObj) {
+        setStoryboardNotice('Vault enabled — generate or load a storyboard first to insert into a shot.');
+        return;
+      }
+
+      const injectIntoShot = (shot: BlueprintShotSpec): BlueprintShotSpec => {
+        const next: BlueprintShotSpec = { ...shot, sceneType: shot.sceneType || 'custom' };
+        if (item.category === 'backgrounds') {
+          next.background = 'blank_canvas';
+          next.backgroundAssetRef = item.id;
+        } else if (item.category === 'props') {
+          const prevProps = Array.isArray(next.props) ? [...next.props] : [];
+          const filtered = prevProps.filter((p) => (p.id || p.propId || p.assetRef) !== item.id);
+          filtered.push({
+            type: 'custom',
+            id: item.id,
+            propId: item.id,
+            assetRef: item.id,
+            position: filtered.length % 2 === 0 ? 'right' : 'left',
+            scale: 1,
+          });
+          next.props = filtered;
+        } else {
+          const prevChars = Array.isArray(next.characters) ? [...next.characters] : [];
+          const filtered = prevChars.filter((c) => (c.id || c.characterId || c.assetRef) !== item.id);
+          filtered.push({
+            id: item.id,
+            characterId: item.id,
+            assetRef: item.id,
+            name: item.label,
+            style: 'custom',
+            position: filtered.length === 0 ? 'center' : filtered.length === 1 ? 'right' : 'left',
+            action: 'speaking',
+            autoLimbs: false,
+            autoTalkSwap: false,
+            lockFeetToGround: true,
+          });
+          next.characters = filtered;
+        }
+        return next;
+      };
+
+      const targetIdx = activePreviewShotIndex;
+      if (Array.isArray(rootObj.scenes) && rootObj.scenes.length > 0) {
+        const safeIdx = Math.max(0, Math.min(rootObj.scenes.length - 1, targetIdx));
+        rootObj.scenes = rootObj.scenes.map((sc, i) => {
+          if (i !== safeIdx || !sc || typeof sc !== 'object') return sc;
+          const scRec = { ...(sc as Record<string, unknown>) };
+          const ca =
+            scRec.customAnim && typeof scRec.customAnim === 'object'
+              ? { ...(scRec.customAnim as Record<string, unknown>) }
+              : {};
+          const bpShot =
+            ca.blueprintShot && typeof ca.blueprintShot === 'object'
+              ? (ca.blueprintShot as BlueprintShotSpec)
+              : ({ narration: String(scRec.narration || ''), characters: [] } as BlueprintShotSpec);
+          ca.blueprintShot = injectIntoShot(bpShot);
+          scRec.customAnim = ca;
+          return scRec;
+        });
+      } else if (Array.isArray(rootObj.shots) && rootObj.shots.length > 0) {
+        const safeIdx = Math.max(0, Math.min(rootObj.shots.length - 1, targetIdx));
+        rootObj.shots = rootObj.shots.map((sh, i) =>
+          i === safeIdx && sh && typeof sh === 'object'
+            ? injectIntoShot(sh as BlueprintShotSpec)
+            : sh,
+        );
+      }
+
+      pushJsonUndoSnapshot(`Insert Rig (${item.label})`);
+      clearStaticBackgroundCache();
+      generatedShotBlobsRef.current = [];
+      setExportResult(null);
+      setJsonText(JSON.stringify(rootObj, null, 2));
+      setStoryboardNotice(`Inserted "${item.label}" (${item.category}) into Shot #${targetIdx + 1} with Vault ON.`);
+    },
+    [activePreviewShotIndex, jsonReport.normalized, jsonText, pushJsonUndoSnapshot, selectedVaultRigKey, vaultRigItems],
   );
 
   const handleBuildSavePresetFile = useCallback(
@@ -7413,7 +7519,7 @@ export function CreatorRenderStudio({
       setElevenLabsSsmlScript(workingDoc.elevenlabs_script);
       setHighlightedShotIndices([]);
 
-      // When Rich 2D / Master Blueprint Engine is ON, keep v4 `blueprintShot` scenes primary —
+      // When Rich 2D / Master Blueprint Engine is ON, keep v5 `blueprintShot` scenes primary —
       // skip legacy `generateAiScriptDrivenCanvasShots` so custom 2D characters & props are never overwritten.
       if (!rich2dSceneEngineEnabled && activeGeminiKeys.length > 0 && resolvedStyle.isBuiltIn) {
         setProQuickProgressText(
@@ -7444,7 +7550,7 @@ export function CreatorRenderStudio({
         setStoryboardNotice(
           `⚡ Built ${workingDoc.scenes.length} verbatim shots${
             resolvedAudioDurSec ? ` synced to ${resolvedAudioDurSec.toFixed(1)}s audio` : ''
-          } with v4 2D Master Blueprint scenes inside "${resolvedStyle.name}".`,
+          } with v5 2D Master Blueprint scenes inside "${resolvedStyle.name}".`,
         );
       }
     } catch (err) {
@@ -7667,7 +7773,7 @@ export function CreatorRenderStudio({
       'सुबह सूर्य को जल चढ़ाने और शनि देव के 3 अद्भुत वैदिक नियम';
     if (!topicInput.trim()) setTopicInput(cleanTopic);
 
-    const activeVoiceId: FreeHindiVoiceId = audioPrefs.freeHindiVoice || 'hi_madhur_male';
+    const activeVoiceId: FreeHindiVoiceId = audioPrefs.freeHindiVoice || 'en_neerja_india';
     if (!useUploadedAudio) {
       const nextAudioPrefs: RenderAudioPrefs = {
         ...audioPrefs,
@@ -9177,11 +9283,11 @@ export function CreatorRenderStudio({
       setAspectRatio(snap.aspectRatio || '9:16');
       setAspectRatioLocked(Boolean(snap.aspectRatioLocked));
       setResolution(snap.resolution || '1080p');
-      setFps(snap.fps || 30);
+      setFps(snap.fps || 60);
       saveRenderOutputPrefs({
         aspectRatio: snap.aspectRatio || '9:16',
         resolution: snap.resolution || '1080p',
-        fps: snap.fps || 30,
+        fps: snap.fps || 60,
         aspectRatioLocked: Boolean(snap.aspectRatioLocked),
       });
       setVisualStyleMode(snap.visualStyleMode || 'auto_cinema_mix');
@@ -9331,11 +9437,11 @@ export function CreatorRenderStudio({
       setAspectRatio(snap.aspectRatio || '9:16');
       setAspectRatioLocked(Boolean(snap.aspectRatioLocked));
       setResolution(snap.resolution || '1080p');
-      setFps(snap.fps || 30);
+      setFps(snap.fps || 60);
       saveRenderOutputPrefs({
         aspectRatio: snap.aspectRatio || '9:16',
         resolution: snap.resolution || '1080p',
-        fps: snap.fps || 30,
+        fps: snap.fps || 60,
         aspectRatioLocked: Boolean(snap.aspectRatioLocked),
       });
       setVisualStyleMode(snap.visualStyleMode || 'auto_cinema_mix');
@@ -9524,6 +9630,38 @@ export function CreatorRenderStudio({
     () => VIDEO_TONE_OPTIONS.find((t) => t.id === brand.tone)?.label || brand.tone,
     [brand.tone],
   );
+
+  const vaultRigPickerNode =
+    vaultRigItems.length > 0 ? (
+      <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/85 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="mp4-vault-rig-picker" className="text-[11px] font-medium text-zinc-200">
+            1-Tap Rig Picker (Shared Vault · {vaultRigItems.length})
+          </label>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <select
+            id="mp4-vault-rig-picker"
+            value={selectedVaultRigKey || vaultRigItems[0]?.compositeKey || ''}
+            onChange={(e) => setSelectedVaultRigKey(e.target.value)}
+            className="min-h-[40px] flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+          >
+            {vaultRigItems.map((it) => (
+              <option key={it.compositeKey} value={it.compositeKey}>
+                {it.label} ({it.category} · {it.id})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => handleInsertVaultRigIntoShot()}
+            className="min-h-[40px] shrink-0 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 whitespace-nowrap"
+          >
+            Insert into Shot #{activePreviewShotIndex + 1}
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   const manualOverrideSlotNode = (
     <div className="space-y-4">
@@ -9748,6 +9886,8 @@ export function CreatorRenderStudio({
               )}
 
               <CustomAssetVaultCard onNotice={(msg) => setStoryboardNotice(msg)} />
+
+              {vaultRigPickerNode}
 
               <div>
                 <label className="block text-[11px] font-medium text-zinc-300">
@@ -9984,7 +10124,7 @@ export function CreatorRenderStudio({
             setPreserveBrandOnImport(next);
             savePreserveBrandOnImport(next);
           }}
-          selectedVoiceId={audioPrefs.freeHindiVoice || 'hi_madhur_male'}
+          selectedVoiceId={audioPrefs.freeHindiVoice || 'en_neerja_india'}
           onSelectVoice={handleSelectFreeHindiVoice}
           isUploadAudioActive={audioPrefs.mode === 'upload_audio'}
           uploadedAudioFileName={uploadedAudio?.fileName || null}
@@ -10070,6 +10210,37 @@ export function CreatorRenderStudio({
           undoCount={jsonUndoStack.length}
           onUndoJson={handleUndoJson}
           memoryGuard={preflightMemoryGuard}
+          rigPickerSlot={vaultRigPickerNode}
+          starterPreviewNode={
+            jsonReport.normalized.scenes.length > 0 ? (
+              <SimpleStaticPreviewCanvas
+                storyboard={jsonReport.normalized}
+                brand={brand}
+                motionTheme={motionTheme}
+                aspectRatio={aspectRatio}
+                resolution={resolution}
+                fps={fps}
+                styleVariant={styleLockState.activeVariant}
+                visualStyleMode={visualStyleMode}
+                enable3dCharacter={enable3dCharacter}
+                rich2dSceneEngineEnabled={rich2dSceneEngineEnabled}
+                volumetricRenderMode={volumetricRenderMode}
+                enableOutro={enableOutro}
+                tickerText={tickerText}
+                enableLowerThird={enableLowerThird}
+                activeVisualSkill={activeVisualSkill}
+                customGraphics={customGraphics}
+                totalDurationSec={totalDurationSec}
+                onQuickGenerate={() => void handleGenerateSimpleOneMinuteVideo()}
+                generateLabel={`Generate ${resolution} ${fps}fps Video (${aspectRatio})`}
+                isBusy={
+                  simplePipeline.phase === 'script' ||
+                  simplePipeline.phase === 'voice' ||
+                  simplePipeline.phase === 'render'
+                }
+              />
+            ) : null
+          }
           jsonHealthSummary={
             jsonText.trim().length > 0 ||
             lockedMasterBlueprintMeta ||

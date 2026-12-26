@@ -22,6 +22,7 @@ import type { ProBlueprintCompilerConfig } from '../../services/localScriptBluep
 import type { RenderAspectRatio } from '../../services/mp4DirectorService';
 import {
   importUniversalFile,
+  tryImportImageStoryboardV1Json,
   UniversalVisualAssetImportSuccess,
   VisualAssetImportPlacement,
   VisualAssetPlacementRole,
@@ -142,6 +143,28 @@ export function UniversalFileImporterBar({
         file.type === 'application/json'
       ) {
         const text = await file.text();
+        const v1Result = tryImportImageStoryboardV1Json(text, file.name, brand);
+        if (v1Result.matched) {
+          if (!v1Result.ok || !v1Result.preset) {
+            setNotice({
+              kind: 'error',
+              message: v1Result.error || 'Invalid omniflow-image-storyboard-v1 JSON.',
+            });
+            return;
+          }
+          onImportBlueprintPreset(
+            v1Result.preset,
+            v1Result.summaryToast || 'Imported Image Storyboard v1.',
+            v1Result.warnings || [],
+          );
+          setLastVisualAsset(null);
+          setNotice({
+            kind: 'success',
+            message: v1Result.summaryToast || 'Imported Image Storyboard v1.',
+            warnings: v1Result.warnings && v1Result.warnings.length > 0 ? v1Result.warnings : undefined,
+          });
+          return;
+        }
         const validated = parseAndValidatePresetJson(text);
         if (!validated.ok) {
           setNotice({ kind: 'error', message: validated.error });
@@ -263,7 +286,7 @@ export function UniversalFileImporterBar({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`flex flex-col gap-2.5 rounded-xl border border-dashed px-3.5 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+        className={`flex flex-row items-center justify-between gap-2 rounded-xl border border-dashed px-3 py-2 transition-colors sm:px-3.5 sm:py-2.5 ${
           isDragging
             ? 'border-emerald-400 bg-emerald-500/15'
             : 'border-zinc-700/90 bg-zinc-950/65 hover:border-emerald-500/55 hover:bg-zinc-900/80'
@@ -271,14 +294,18 @@ export function UniversalFileImporterBar({
       >
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-zinc-100">
-              Universal File Importer
+            <span className="truncate text-xs font-semibold text-zinc-100">
+              <span className="sm:hidden">Import File</span>
+              <span className="hidden sm:inline">Universal File Importer</span>
             </span>
-            <span className="text-[11px] text-zinc-400">
+            <span className="hidden text-[11px] text-zinc-400 sm:inline">
               Converts scripts, spreadsheets, subtitles, SVGs &amp; cutouts into JSON blueprint shots or layers
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <p className="whitespace-nowrap font-mono text-[9.5px] tracking-tight text-zinc-400 sm:hidden">
+            .txt·.csv·.srt·.svg·.png
+          </p>
+          <div className="hidden flex-wrap items-center gap-1.5 sm:flex">
             {FORMAT_CHIPS.map((chip) => {
               const Icon = chip.icon;
               return (
@@ -303,24 +330,25 @@ export function UniversalFileImporterBar({
             type="button"
             onClick={() => setShowVisualOptions((v) => !v)}
             title="Configure how .svg, .png, and .webp assets are placed & stored"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[36px] sm:px-2.5 ${
               showVisualOptions
                 ? 'border-sky-400/60 bg-sky-500/15 text-sky-100'
                 : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500 hover:text-white'
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Layer Options</span>
+            <span className="hidden sm:inline">Layer Options</span>
           </button>
 
           <button
             type="button"
             disabled={isBusy}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/18 px-3.5 text-xs font-semibold text-emerald-100 transition-colors hover:border-emerald-400 hover:bg-emerald-500/28 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/18 px-3 text-[11px] font-semibold text-emerald-100 transition-colors hover:border-emerald-400 hover:bg-emerald-500/28 disabled:opacity-50 whitespace-nowrap sm:min-h-[36px] sm:px-3.5 sm:text-xs"
           >
             <Upload className="h-3.5 w-3.5 text-emerald-300" />
-            <span>{isBusy ? 'Importing...' : 'Import File'}</span>
+            <span>{isBusy ? 'Importing...' : 'Import'}</span>
+            <span className="hidden sm:inline">File</span>
           </button>
         </div>
       </div>

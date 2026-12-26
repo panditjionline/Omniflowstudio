@@ -59,6 +59,8 @@ export interface MotionRenderOptions {
   audioLevel?: number; // 0..1 normalized RMS/peak
   waveformBins?: Uint8Array | null;
   showWaveform?: boolean;
+  /** Strictly opt-in CRT scanlines for glitch_reveal (alpha <= 0.08) */
+  enableScanlines?: boolean;
   hitBoxesOut?: CanvasHitBoxes;
 }
 
@@ -733,14 +735,15 @@ function drawCardTypography(
   if (title.trim()) {
     ctx.font = `800 ${titleSize}px "Noto Sans Devanagari", "Poppins", "Plus Jakarta Sans", sans-serif`;
     const titleLines = wrapCanvasLines(ctx, title, maxTextW, 2);
-    ctx.shadowColor = 'rgba(0,0,0,0.72)';
-    ctx.shadowBlur = 14;
+    ctx.strokeStyle = '#0B1120';
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
     ctx.fillStyle = '#fafafa';
     for (let i = titleLines.length - 1; i >= 0; i--) {
+      ctx.strokeText(titleLines[i], anchorX, cursorY);
       ctx.fillText(titleLines[i], anchorX, cursorY);
       cursorY -= Math.round(titleSize * 1.15);
     }
-    ctx.shadowBlur = 0;
 
     ctx.fillStyle = accentPrimary;
     roundedRectPath(ctx, anchorX, cursorY - 12, Math.round(boxW * 0.14), 5, 3);
@@ -785,6 +788,7 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     audioLevel = 0,
     waveformBins = null,
     showWaveform = false,
+    enableScanlines = false,
     hitBoxesOut,
   } = params;
 
@@ -912,12 +916,9 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     ctx.globalAlpha = kbAlpha;
     ctx.translate(centerX, centerY);
 
-    ctx.shadowColor = hexWithAlpha(accentPrimary, Math.min(0.85, 0.35 * glowBoost));
-    ctx.shadowBlur = 32 * glowBoost;
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.fillStyle = '#09090b';
     ctx.fill();
-    ctx.shadowBlur = 0;
 
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.save();
@@ -968,9 +969,7 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     ctx.save();
     ctx.translate(centerX - Math.sin(tau) * 26, centerY + 26 - Math.cos(tau) * 14);
     ctx.transform(scaleX, tiltY * 0.34, tiltX * 0.42, scaleY, 0, 0);
-    ctx.shadowColor = hexWithAlpha(accentPrimary, Math.min(0.85, 0.45 * glowBoost));
-    ctx.shadowBlur = 48 * glowBoost;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
     roundedRectPath(ctx, cardX + 8, cardY + 8, cardW - 16, cardH - 16, radius);
     ctx.fill();
     ctx.restore();
@@ -1013,10 +1012,8 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     ctx.fillRect(cardX, cardY, cardW, cardH);
     ctx.restore();
 
-    // Crisp neon rim highlight
+    // Crisp neon rim highlight (zero shadowBlur for locked 60 FPS)
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
-    ctx.shadowColor = accentPrimary;
-    ctx.shadowBlur = 16 * glowBoost;
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = hexWithAlpha(accentSecondary, Math.min(1, 0.72 + audioLevel * 0.28));
     ctx.stroke();
@@ -1045,13 +1042,11 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     ctx.translate(centerX, centerY);
     ctx.scale(breathScale, breathScale);
 
-    // Multi-layer outer audio-reactive neon aura
+    // Crisp layered outer audio-reactive ring (zero shadowBlur — replaces 68px software blur)
     ctx.save();
-    ctx.shadowColor = accentPrimary;
-    ctx.shadowBlur = (26 + pulse * 42) * glowBoost;
-    roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
-    ctx.lineWidth = (5 + pulse * 4) * (0.95 + audioLevel * 0.35);
-    ctx.strokeStyle = accentPrimary;
+    roundedRectPath(ctx, cardX - 4, cardY - 4, cardW + 8, cardH + 8, radius + 4);
+    ctx.lineWidth = (6 + pulse * 4) * (0.95 + audioLevel * 0.35);
+    ctx.strokeStyle = hexWithAlpha(accentPrimary, Math.min(0.42, 0.24 * glowBoost));
     ctx.stroke();
     ctx.restore();
 
@@ -1128,12 +1123,9 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     ctx.translate(centerX, levY);
     ctx.rotate(swayRot);
 
-    ctx.shadowColor = hexWithAlpha(accentPrimary, Math.min(0.75, 0.32 * glowBoost));
-    ctx.shadowBlur = 28 * glowBoost;
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.fillStyle = '#09090b';
     ctx.fill();
-    ctx.shadowBlur = 0;
 
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.save();
@@ -1266,20 +1258,19 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
       }
     }
 
-    // Subtle CRT scanlines
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
-    for (let sy = fullY; sy < fullY + fullH; sy += 6) {
-      ctx.fillRect(fullX, sy, fullW, 2);
+    // Strictly opt-in CRT scanlines (alpha capped <= 0.08)
+    if (enableScanlines) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.07)';
+      for (let sy = fullY; sy < fullY + fullH; sy += 6) {
+        ctx.fillRect(fullX, sy, fullW, 2);
+      }
     }
     ctx.restore();
 
     roundedRectPath(ctx, fullX, fullY, fullW, fullH, Math.round(radius * 0.75));
-    ctx.shadowColor = isGlitching ? '#f43f5e' : accentPrimary;
-    ctx.shadowBlur = 16 * glowBoost;
     ctx.lineWidth = 2;
     ctx.strokeStyle = isGlitching ? '#f43f5e' : hexWithAlpha(accentPrimary, 0.7);
     ctx.stroke();
-    ctx.shadowBlur = 0;
 
     textHitBox = drawCardTypography(
       ctx,
@@ -1348,14 +1339,12 @@ export function drawProMotionFrame(params: MotionRenderOptions) {
     ctx.translate(heroX, heroY);
     ctx.scale(midScale, midScale);
 
-    ctx.shadowColor = hexWithAlpha(accentPrimary, Math.min(0.85, 0.45 * glowBoost));
-    ctx.shadowBlur = 44 * glowBoost;
-    ctx.shadowOffsetY = 16;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    roundedRectPath(ctx, cardX + 4, cardY + 14, cardW - 8, cardH - 4, radius);
+    ctx.fill();
     ctx.fillStyle = '#09090b';
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
 
     roundedRectPath(ctx, cardX, cardY, cardW, cardH, radius);
     ctx.save();

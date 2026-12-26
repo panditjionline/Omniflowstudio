@@ -66,6 +66,7 @@ import {
   drawStudioRimHighlight,
   drawVolumetricLightShafts,
   drawWaterSurfaceReflection,
+  drawSceneEntityWaterReflection,
   drawCrispDirectionalRimEdge,
   drawPerFootContactShadows,
   drawPseudo3dExtrusionPolygon,
@@ -76,6 +77,7 @@ import {
   ensureBlueprintFontLoaded,
   evaluateBlueprintEasing,
   evaluateSquashStretchPhysics,
+  evaluateAutoTransitionSquashStretch,
   extractRepresentativeHexColor,
   getCachedBlueprintLayerImage,
   isClipToPreviousSupportedKind,
@@ -91,13 +93,38 @@ import {
   retintGradientPreservingDepth,
   sanitizeUniversalBlueprintColor,
   withAlpha,
+  clearStaticBackgroundBakeCache,
+  drawClippedTwoToneShade,
+  drawPropTwoToneCelOverlay,
+  drawSoftHeroRimHalo,
+  renderCachedStaticBackgroundStage,
+  resolveThreePointLighting,
+  selectHeroLightingIndices,
   type CinematicCameraFrame,
   type ResolvedLightDirectionVector,
   type SpeakerAutoFocusInput,
   type StageEntityAnchorRect,
+  type ThreePointLightingSpec,
   type VolumetricShadingOptions,
   subscribeBlueprintLayerImageLoads,
 } from './blueprintCinematicFx';
+import {
+  drawPracticalRoomLightPools,
+  extractPracticalSceneLights,
+  getCachedMoodLinearGradient,
+  getCachedMoodRadialBeamGradient,
+  isHeroCelShadedPropKind,
+  resolveCharacterPracticalLighting,
+  resolveGenreLightingMoodPreset,
+  type PracticalSceneLight,
+} from './blueprintLightingMoods';
+import {
+  applyDialogueTurnEmotionToMix,
+  computeStaggeredBlinkAmount,
+  resolveBlendedExpressionPose,
+  resolveModularExpressionMix,
+  type BlendedExpressionPose,
+} from './blueprintFaceExpressionRig';
 export {
   computeCompactBadgeDimensions,
   ensureBlueprintFontLoaded,
@@ -3268,7 +3295,11 @@ export function computeCharacterTurnTransform(params: {
     ? rawExplicitTurnDeg
     : hasSignificantOrbit
       ? Math.abs(cameraOrbitDeg) <= 45
-        ? Math.max(-75, Math.min(75, -cameraOrbitDeg * 1.15))
+        ? facing === 'left'
+          ? Math.max(-135, Math.min(-25, baseFacingOrbitOffset + -cameraOrbitDeg * 0.45))
+          : facing === 'right'
+            ? Math.max(25, Math.min(135, baseFacingOrbitOffset + -cameraOrbitDeg * 0.45))
+            : Math.max(-75, Math.min(75, -cameraOrbitDeg * 1.15))
         : wrapSignedDeg(baseFacingOrbitOffset + cameraOrbitDeg)
       : undefined;
   const hasTurnDeg = rawEffectiveTurnDeg !== undefined;
@@ -5740,6 +5771,7 @@ function getOrBuildStaticBackgroundCanvas(
  * and after MP4 export so no prior storyboard frame or 1080p GPU backing store lingers).
  */
 export function clearStaticBackgroundCache(): void {
+  clearStaticBackgroundBakeCache();
   while (staticBgCacheLru.length > 0) {
     const oldest = staticBgCacheLru.shift();
     if (oldest) {
@@ -6050,6 +6082,59 @@ function draw25dPerspectiveGroundOverlay(
   ctx.restore();
 }
 
+// Pre-allocated module-level sets & regexes (zero per-frame GC allocations at 60 FPS)
+const SHOT_SCENE_BADGE_RE = /^(?:shot|scene)\s*\d+$/i;
+const SHOT_ONLY_BADGE_RE = /^shot\s*\d+$/i;
+const FLOATING_PROP_TYPE_SET = new Set<string>([
+  'kundali_wheel',
+  'surya_yantra',
+  'moon_phase',
+  'chart',
+  'clock',
+  'sparkles',
+  'star_icon',
+  'lightbulb',
+  'compass',
+  'book',
+  'scroll',
+  'lotus',
+  'coins',
+  'trophy',
+  'gift_box',
+]);
+
+function areBackgroundShapesStaticForBake(shapes: BlueprintCustomShape[], depth = 0): boolean {
+  if (depth > 4) return true;
+  for (let i = 0; i < shapes.length; i++) {
+    const sh = shapes[i];
+    if (!sh) continue;
+    const kind = sh.kind || sh.type;
+    if (kind === 'connector' || kind === 'image') return false;
+    const shapeBlend = normalizeBlueprintBlendMode(sh.blendMode);
+    if (shapeBlend && shapeBlend !== 'source-over') return false;
+    if (sh.surfaceDeform && sh.surfaceDeform !== 'none') return false;
+    if (sh.motion) {
+      const mType = typeof sh.motion === 'string' ? sh.motion : sh.motion.type;
+      if (mType && mType !== 'none') return false;
+    }
+    if (Array.isArray(sh.clipChildren) && sh.clipChildren.length > 0) {
+      if (!areBackgroundShapesStaticForBake(sh.clipChildren, depth + 1)) return false;
+    }
+  }
+  return true;
+}
+
+const staticBgBakeShotIds = new WeakMap<BlueprintShotSpec, number>();
+let nextStaticBgBakeShotId = 1;
+function getStaticBgBakeShotToken(shot: BlueprintShotSpec): number {
+  let token = staticBgBakeShotIds.get(shot);
+  if (!token) {
+    token = nextStaticBgBakeShotId++;
+    staticBgBakeShotIds.set(shot, token);
+  }
+  return token;
+}
+
 function drawBlueprintBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -6219,7 +6304,7 @@ function drawBlueprintBackground(
   const pal = BUILTIN_BACKGROUND_PALETTES[bg] || BUILTIN_BACKGROUND_PALETTES.minimal_studio;
   const horizonY = Math.max(
     height * 0.34,
-    Math.min(height * 0.86, height * 0.72 + (cam25d?.horizonShiftPx ?? 0)),
+    Math.min(height * 0.86, height * 0.63 + (cam25d?.horizonShiftPx ?? 0)),
   );
   const cx = width * 0.5;
 
@@ -6288,21 +6373,32 @@ function drawBlueprintBackground(
     // Far layer: sunlit sanctuary god-rays + warm sandstone shikhara domes & kalash spire
     drawWrappedBgParallax(pxFar, () => {
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = 'screen';
     for (let i = -2; i <= 2; i++) {
       const sway = Math.sin(globalSec * 0.65 + i * 0.9) * width * 0.022;
-      const rayGrad = ctx.createLinearGradient(cx, height * 0.05, cx + i * width * 0.22 + sway, horizonY);
-      rayGrad.addColorStop(0, '#FDE68A48');
-      rayGrad.addColorStop(0.55, '#F59E0B22');
-      rayGrad.addColorStop(1, 'rgba(0,0,0,0)');
+      const topX = cx;
+      const topY = height * 0.05;
+      const botX = cx + i * width * 0.24 + sway;
+      const botY = horizonY;
+      const midX = (topX + botX) * 0.5;
+      const midY = (topY + botY) * 0.5;
+      const dx = botX - topX;
+      const dy = Math.max(20, botY - topY);
+      const beamLen = Math.hypot(dx, dy) * 0.58;
+      const beamHalfW = Math.max(24, width * 0.095);
+      ctx.save();
+      ctx.translate(midX, midY);
+      ctx.rotate(Math.atan2(dy, dx));
+      ctx.scale(beamLen, beamHalfW);
+      const rayGrad = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
+      rayGrad.addColorStop(0, 'rgba(253, 230, 138, 0.16)');
+      rayGrad.addColorStop(0.55, 'rgba(245, 158, 11, 0.07)');
+      rayGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
       ctx.fillStyle = rayGrad;
       ctx.beginPath();
-      ctx.moveTo(cx - width * 0.045, height * 0.03);
-      ctx.lineTo(cx + width * 0.045, height * 0.03);
-      ctx.lineTo(cx + i * width * 0.26 + width * 0.11 + sway, horizonY);
-      ctx.lineTo(cx + i * width * 0.26 - width * 0.11 + sway, horizonY);
-      ctx.closePath();
+      ctx.arc(0, 0, 1, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
     ctx.restore();
 
@@ -6585,17 +6681,16 @@ function drawBlueprintBackground(
 
     const lampX = deskX + deskW * 0.78;
     const lampTopY = deskY - 48;
-    const cone = ctx.createRadialGradient(lampX - 10, lampTopY + 12, 4, lampX - 18, deskY, 90);
-    cone.addColorStop(0, '#FEF08A88');
-    cone.addColorStop(0.5, '#F59E0B33');
-    cone.addColorStop(1, 'rgba(0,0,0,0)');
+    const coneRx = Math.max(40, width * 0.12);
+    const coneRy = Math.max(36, Math.abs(deskY - lampTopY) * 0.92);
+    const coneR = Math.max(coneRx, coneRy);
+    const cone = ctx.createRadialGradient(lampX - 10, lampTopY + 18, 4, lampX - 14, deskY - 12, coneR);
+    cone.addColorStop(0, 'rgba(254, 240, 138, 0.36)');
+    cone.addColorStop(0.55, 'rgba(245, 158, 11, 0.14)');
+    cone.addColorStop(1, 'rgba(245, 158, 11, 0)');
     ctx.fillStyle = cone;
     ctx.beginPath();
-    ctx.moveTo(lampX - 12, lampTopY + 8);
-    ctx.lineTo(lampX + 14, lampTopY + 8);
-    ctx.lineTo(lampX + 34, deskY);
-    ctx.lineTo(lampX - 68, deskY);
-    ctx.closePath();
+    ctx.ellipse(lampX - 14, (lampTopY + deskY) * 0.52, coneRx, coneRy, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#FBBF24';
     ctx.lineWidth = 3.2;
@@ -7260,56 +7355,88 @@ function drawBlueprintBackground(
     ctx.fillRect(-width, horizonY, width * 3, height - horizonY);
   }
 
-  // Multi-layer atmospheric depth finish: volumetric horizon haze + directional key light beam + subtle studio vignette
-  const hazeH = height * 0.22;
-  const hazeGrad = ctx.createLinearGradient(0, horizonY - hazeH * 0.72, 0, horizonY + hazeH * 0.48);
-  hazeGrad.addColorStop(0, 'rgba(0,0,0,0)');
-  hazeGrad.addColorStop(
-    0.58,
-    pal.isDaylight ? 'rgba(255, 247, 237, 0.24)' : withAlpha(accent, 0.141),
+  // Multi-layer atmospheric depth finish driven by cached `lightingMood` preset (zero per-frame gradient allocations)
+  const { moodKey: activeMoodKey, preset: activeMoodPreset } = resolveGenreLightingMoodPreset(
+    shot,
+    bg,
+    pal.isDaylight,
   );
-  hazeGrad.addColorStop(1, 'rgba(0,0,0,0)');
+  const hazeH = height * 0.22;
+  const hazeTop = Math.round(horizonY - hazeH * 0.72);
+  const hazeBot = Math.round(horizonY + hazeH * 0.48);
+  const hazeGrad = getCachedMoodLinearGradient(
+    ctx,
+    `haze:${activeMoodKey}:${hazeTop}:${hazeBot}`,
+    0,
+    hazeTop,
+    0,
+    hazeBot,
+    [
+      [0, 'rgba(0,0,0,0)'],
+      [0.58, withAlpha(activeMoodPreset.hazeColor, activeMoodPreset.hazeOpacity)],
+      [1, 'rgba(0,0,0,0)'],
+    ],
+  );
   ctx.fillStyle = hazeGrad;
-  ctx.fillRect(-width, horizonY - hazeH * 0.72, width * 3, hazeH * 1.2);
+  ctx.fillRect(-width, hazeTop, width * 3, hazeBot - hazeTop);
 
-  // Soft diagonal cinematic key-light wash from upper-left with feathered edges (no hard diagonal lines)
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  const beamDx = width * 0.48;
-  const beamDy = Math.max(40, horizonY);
-  ctx.translate(width * 0.34, horizonY * 0.42);
-  ctx.rotate(Math.atan2(beamDy, beamDx));
-  ctx.scale(Math.hypot(beamDx, beamDy) * 0.66, Math.max(60, width * 0.28));
-  const beamGrad = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
-  beamGrad.addColorStop(0, pal.isDaylight ? 'rgba(255, 251, 235, 0.13)' : withAlpha(metallic, 0.075));
-  beamGrad.addColorStop(0.55, pal.isDaylight ? 'rgba(254, 243, 199, 0.045)' : withAlpha(accent, 0.032));
-  beamGrad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = beamGrad;
-  ctx.beginPath();
-  ctx.arc(0, 0, 1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  // Cached genre-specific directional key-light wash (replaces repetitive upper-left diagonal wash)
+  if (!activeMoodPreset.skipBeam) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const originX = width * activeMoodPreset.angleOffsetX;
+    const originY = horizonY * Math.max(0.18, activeMoodPreset.angleOffsetY + 0.24);
+    const beamDx = width * (0.5 - activeMoodPreset.angleOffsetX) * 1.4 || width * 0.22;
+    const beamDy = Math.max(40, horizonY * 0.85);
+    ctx.translate(originX, originY);
+    ctx.rotate(Math.atan2(beamDy, beamDx));
+    ctx.scale(
+      Math.hypot(beamDx, beamDy) * activeMoodPreset.scaleX,
+      Math.max(60, width * activeMoodPreset.scaleY),
+    );
+    ctx.fillStyle = getCachedMoodRadialBeamGradient(ctx, activeMoodKey, activeMoodPreset);
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
-  // Soft horizon sheen line
-  const hLine = ctx.createLinearGradient(0, horizonY, width, horizonY);
-  hLine.addColorStop(0, 'transparent');
-  hLine.addColorStop(0.2, pal.isDaylight ? 'rgba(255,255,255,0.48)' : withAlpha(accent, 0.4));
-  hLine.addColorStop(0.8, pal.isDaylight ? 'rgba(255,255,255,0.48)' : withAlpha(accent, 0.4));
-  hLine.addColorStop(1, 'transparent');
-  ctx.strokeStyle = hLine;
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(-width, horizonY);
-  ctx.lineTo(width * 2, horizonY);
-  ctx.stroke();
+  // Soft vertical horizon fade blend (replaces hard 1.8px full-width sheen stroke)
+  const hFadeY = Math.round(horizonY);
+  const hFade = getCachedMoodLinearGradient(
+    ctx,
+    `hfade:${activeMoodKey}:${hFadeY}`,
+    0,
+    hFadeY - 10,
+    0,
+    hFadeY + 12,
+    [
+      [0, 'rgba(0,0,0,0)'],
+      [0.45, withAlpha(activeMoodPreset.rimColor, pal.isDaylight ? 0.2 : 0.16)],
+      [1, 'rgba(0,0,0,0)'],
+    ],
+  );
+  ctx.fillStyle = hFade;
+  ctx.fillRect(-width, hFadeY - 10, width * 3, 22);
 
   // Grounded foreground stage depth shading beneath horizon so characters feel anchored in 2.5D space
-  const stageDepthGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-  stageDepthGrad.addColorStop(0, pal.isDaylight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(2, 6, 23, 0.24)');
-  stageDepthGrad.addColorStop(0.45, 'rgba(0,0,0,0)');
-  stageDepthGrad.addColorStop(1, pal.isDaylight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(2, 6, 23, 0.46)');
+  const floorTopY = Math.round(horizonY);
+  const floorBotY = Math.round(height);
+  const stageDepthGrad = getCachedMoodLinearGradient(
+    ctx,
+    `stage:${activeMoodKey}:${floorTopY}:${floorBotY}:${pal.isDaylight ? 'd' : 'n'}`,
+    0,
+    floorTopY,
+    0,
+    floorBotY,
+    [
+      [0, withAlpha('#0F172A', pal.isDaylight ? 0.06 : 0.24)],
+      [0.45, 'rgba(0,0,0,0)'],
+      [1, withAlpha('#020617', Math.max(0.14, activeMoodPreset.vignetteOpacity))],
+    ],
+  );
   ctx.fillStyle = stageDepthGrad;
-  ctx.fillRect(-width, horizonY, width * 3, height - horizonY);
+  ctx.fillRect(-width, floorTopY, width * 3, floorBotY - floorTopY);
 
   const stageGroundScaleY = cam25d?.groundScaleY ?? 1.0;
   if (Math.abs(stageGroundScaleY - 1.0) > 0.015) {
@@ -7631,15 +7758,17 @@ function drawSeatedSupportAndLegs(
     return;
   }
 
-  // Overlapping pelvis/seat clothing bridge anchored into torsoBotY so seated legs NEVER detach
+  // Seamless 2-pass pelvis/seat clothing bridge anchored into torsoBotY (outer silhouette behind, inner fill welded over seams)
   ctx.save();
-  ctx.fillStyle = isSketch ? '#F8FAFC' : legFrontColor;
   ctx.strokeStyle = outlineColor;
-  ctx.lineWidth = Math.max(1.25, outlineWidth * 0.75);
+  ctx.lineWidth = Math.max(1.25, outlineWidth * 0.85);
   ctx.beginPath();
-  ctx.ellipse(-4, hipY - 2, 19.5, 11.4, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.ellipse(-4, hipY - 2, 19.5, 11.4, 0, 0.15, Math.PI - 0.15);
   ctx.stroke();
+  ctx.fillStyle = isSketch ? '#F8FAFC' : legFrontColor;
+  ctx.beginPath();
+  ctx.ellipse(-4, hipY - 2, 19.8, 11.6, 0, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 
   const leftKneeShift =
@@ -8126,15 +8255,22 @@ function drawSeamlessTwoJointLimb(
       : lowerFill;
 
   ctx.fillStyle = upperVolFill;
-  traceTaperedLimbSegment(ctx, x0, y0, r0 + (blendOriginCap ? 0.25 : 0), x1, y1, r1 + 0.25);
+  traceTaperedLimbSegment(ctx, x0, y0, r0 + (blendOriginCap ? 0.5 : 0.2), x1, y1, r1 + 0.42);
   ctx.fill();
 
   ctx.fillStyle = lowerVolFill;
   ctx.beginPath();
-  ctx.arc(x1, y1, r1 + 0.3, 0, Math.PI * 2);
+  ctx.arc(x1, y1, r1 + 0.45, 0, Math.PI * 2);
   ctx.fill();
-  traceTaperedLimbSegment(ctx, x1, y1, r1 + 0.22, x2, y2, r2);
+  traceTaperedLimbSegment(ctx, x1, y1, r1 + 0.35, x2, y2, r2 + 0.15);
   ctx.fill();
+  if (blendOriginCap) {
+    // Match active upper segment shading (volumetric or flat) so no mismatched circle patch shows at the shoulder joint
+    ctx.fillStyle = upperVolFill;
+    ctx.beginPath();
+    ctx.arc(x0, y0, r0 + 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Clean sleeve cuff hem when upper sleeve transitions into forearm skin
   if (hasCuffTransition) {
@@ -8172,16 +8308,16 @@ function drawSeamlessTwoJointLimb(
         nx = -nx;
         ny = -ny;
       }
-      const off = rad * 0.44;
-      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(255, 255, 255, 0.11)' : 'rgba(255, 255, 255, 0.14)';
-      ctx.lineWidth = Math.max(0.85, rad * 0.16);
+      const off = rad * 0.34;
+      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = Math.max(0.7, rad * 0.12);
       ctx.beginPath();
       ctx.moveTo(ax + nx * off, ay + ny * off);
       ctx.lineTo(bx + nx * off * 0.85, by + ny * off * 0.85);
       ctx.stroke();
 
-      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(15, 23, 42, 0.09)' : 'rgba(15, 23, 42, 0.12)';
-      ctx.lineWidth = Math.max(0.85, rad * 0.15);
+      ctx.strokeStyle = volumetricOpts?.enabled ? 'rgba(15, 23, 42, 0.05)' : 'rgba(15, 23, 42, 0.07)';
+      ctx.lineWidth = Math.max(0.7, rad * 0.11);
       ctx.beginPath();
       ctx.moveTo(ax - nx * off, ay - ny * off);
       ctx.lineTo(bx - nx * off * 0.85, by - ny * off * 0.85);
@@ -9229,7 +9365,13 @@ export function resolveCharacterRigSocketWorld(params: {
     localSec,
     sceneProgress,
   });
-  const charPhys = evaluateSquashStretchPhysics(spec.physics, localSec, globalSec);
+  const charPhys = evaluateAutoTransitionSquashStretch({
+    physics: spec.physics,
+    localSec,
+    globalSec,
+    isJumping: jumpState.active,
+    isSeated: spec.pose === 'seated' || action === 'driving',
+  });
   const jumpSquashFootCompY = (1 - jumpState.squashY) * 98 * effectiveScale;
   const rootTx = cx;
   const rootTy =
@@ -9999,6 +10141,11 @@ function drawBlueprintCharacter2D(
     /** When true, root stage `footY` already includes the unified vertical jump lift (`renderFootY`) */
     preAppliedJumpLiftY?: boolean;
     volumetricOpts?: VolumetricShadingOptions;
+    threePointLighting?: ThreePointLightingSpec;
+    isHeroLightingTarget?: boolean;
+    expressionTransitionElapsedSec?: number;
+    activeTurnEmotion?: BlueprintFacialExpression;
+    prevTurnEmotion?: BlueprintFacialExpression;
   },
 ): void {
   const {
@@ -10035,6 +10182,11 @@ function drawBlueprintCharacter2D(
     vehicleSeatMount = null,
     preAppliedJumpLiftY = false,
     volumetricOpts,
+    threePointLighting,
+    isHeroLightingTarget = false,
+    expressionTransitionElapsedSec,
+    activeTurnEmotion,
+    prevTurnEmotion,
   } = params;
   const spec = resolvePresetCharacterSpec(params.spec);
   const appearance: BlueprintCharacterAppearance | undefined = spec.appearance;
@@ -10163,12 +10315,28 @@ function drawBlueprintCharacter2D(
         : Math.min(1, syllableWave * (0.58 + pulse * 0.42));
   const activeViseme = isSpeaking ? driverState.viseme : undefined;
 
-  // Natural ~3.0s asymmetric phase-offset eye blink (~0.16s duration) so dual characters never blink in robotic unison
-  const blinkPeriod = 3.05 + (charIndex % 3) * 0.32;
-  const blinkCycle = (globalSec + 0.85 + charIndex * 1.37) % blinkPeriod;
-  const naturalBlink =
-    blinkCycle < 0.16 ? Math.sin((blinkCycle / 0.16) * Math.PI) : 0;
+  // Natural ~3.5s staggered phase-offset eye blink (~0.16s duration) so cast never blinks in robotic unison
+  const naturalBlink = computeStaggeredBlinkAmount(globalSec, charIndex, 3.5);
   const blink = Math.max(driverState.blinkAmount * (isActiveSpeaker ? 1 : 0.35), naturalBlink);
+
+  // Modular independent eyes/eyebrows/mouth expression mix with 0.15s–0.20s ease_out_back transition
+  const baseExprMix = resolveModularExpressionMix(spec, expression);
+  const hasExplicitCharMix = Boolean(
+    spec.expressionMix &&
+      (spec.expressionMix.eyes || spec.expressionMix.eyebrows || spec.expressionMix.mouth),
+  );
+  const { fromMix: turnFromMix, toMix: turnToMix } = applyDialogueTurnEmotionToMix(
+    baseExprMix,
+    activeTurnEmotion ? { emotion: activeTurnEmotion } : null,
+    prevTurnEmotion ? { emotion: prevTurnEmotion } : null,
+    hasExplicitCharMix,
+  );
+  const expressionPose: BlendedExpressionPose = resolveBlendedExpressionPose({
+    fromMix: turnFromMix,
+    toMix: turnToMix,
+    elapsedSec: expressionTransitionElapsedSec ?? localSec,
+    transitionSec: baseExprMix.transitionSec,
+  });
 
   // 16-Joint Hierarchical Spine -> Chest -> Neck -> Head kinematics with phase-delayed secondary follow-through
   const breathPhase = Math.sin(globalSec * 2.3 + charIndex * 0.9);
@@ -10294,7 +10462,13 @@ function drawBlueprintCharacter2D(
     : 0;
 
   // Studio-grade multi-layer grounded contact shadow (dynamically shrinks & fades cleanly on jumps while staying pinned at groundFootY!)
-  const charPhys = evaluateSquashStretchPhysics(spec.physics, localSec, globalSec);
+  const charPhys = evaluateAutoTransitionSquashStretch({
+    physics: spec.physics,
+    localSec,
+    globalSec,
+    isJumping: jumpState.active,
+    isSeated,
+  });
   const shadowAltitude = jumpState.active
     ? Math.min(0.92, jumpAltNorm * 0.88)
     : hasAirborneTravel
@@ -10609,6 +10783,7 @@ function drawBlueprintCharacter2D(
       blink,
       mouth,
       viseme: activeViseme,
+      expressionPose,
       pulse,
       breathLiftY,
       breathScaleX,
@@ -11021,6 +11196,7 @@ function drawBlueprintCharacter2D(
         yawCos: yawCosLocal,
         expression,
         facialExpression,
+        expressionPose,
         eyebrowAngle: spec.eyebrowAngle,
         eyeOpenness: spec.eyeOpenness,
         eyeLookX: spec.eyeLookX,
@@ -11056,6 +11232,7 @@ function drawBlueprintCharacter2D(
       handGesture,
       expression,
       facialExpression,
+      expressionPose,
       isMeditating,
       isSeated,
       isWalking,
@@ -11607,10 +11784,10 @@ function drawBlueprintCharacter2D(
     ctx.strokeStyle = outlineColor;
     ctx.lineWidth = Math.max(1.3, outlineWidth * 0.72);
     ctx.beginPath();
-    ctx.moveTo(-6.2, -7);
-    ctx.quadraticCurveTo(-6.4, 2, -9.2, 8.8);
-    ctx.quadraticCurveTo(0, 12.6, 9.2, 8.8);
-    ctx.quadraticCurveTo(6.4, 2, 6.2, -7);
+    ctx.moveTo(-7.4, -7);
+    ctx.quadraticCurveTo(-7.6, 2, -10.2, 9.0);
+    ctx.quadraticCurveTo(0, 12.8, 10.2, 9.0);
+    ctx.quadraticCurveTo(7.6, 2, 7.4, -7);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -11691,7 +11868,16 @@ function drawBlueprintCharacter2D(
     ctx.save();
     traceTorsoPath();
     ctx.clip();
-    if (activeVolOpts?.enabled) {
+    if (isHeroLightingTarget && threePointLighting) {
+      drawClippedTwoToneShade(ctx, {
+        cx: 0,
+        cy: isMeditating ? 8 : -2,
+        halfW: isFemaleBody ? 22 : 26,
+        halfH: isMeditating ? 48 : 38,
+        lighting: threePointLighting,
+        entityFlipX: flipX,
+      });
+    } else if (activeVolOpts?.enabled) {
       drawCrispDirectionalRimEdge(ctx, {
         cx: 0,
         cy: isMeditating ? 8 : -2,
@@ -12612,8 +12798,18 @@ function drawBlueprintCharacter2D(
     jawShadeGrad.addColorStop(1, 'rgba(166, 98, 66, 0.14)');
     ctx.fillStyle = jawShadeGrad;
     ctx.fillRect(-headR * 1.1, -10, headR * 2.2, headContour.chinY + 13);
-    // Soft studio rim-light crescent along sunlit cheekbone / temple
-    if (activeVolOpts?.enabled) {
+    // Soft 2-tone cel shading or studio rim-light clipped strictly inside head silhouette
+    if (isHeroLightingTarget && threePointLighting) {
+      drawClippedTwoToneShade(ctx, {
+        cx: 0,
+        cy: -21,
+        halfW: headContour.templeX * 1.05,
+        halfH: headR * 1.08,
+        lighting: threePointLighting,
+        entityFlipX: flipX,
+        strengthMul: 0.96,
+      });
+    } else if (activeVolOpts?.enabled) {
       drawCrispDirectionalRimEdge(ctx, {
         cx: 0,
         cy: -21,
@@ -13074,6 +13270,7 @@ function drawBlueprintCharacter2D(
         yawCos: yawCosLocal,
         expression,
         facialExpression,
+        expressionPose,
         eyebrowAngle: spec.eyebrowAngle,
         eyeOpenness: spec.eyeOpenness,
         eyeLookX: spec.eyeLookX,
@@ -13090,11 +13287,11 @@ function drawBlueprintCharacter2D(
       });
       ctx.restore();
 
-      // Always draw eyewear STRICTLY AFTER eyes/eyebrows so opaque sunglasses completely cover eyeballs!
+      // Always draw eyewear STRICTLY AFTER eyes/eyebrows — only when explicitly specified
       const effectiveEyewear: BlueprintEyewearType | undefined =
         customAp.eyewear && customAp.eyewear !== 'none'
           ? customAp.eyewear
-          : appearance?.accessory === 'glasses' || spec.role === 'educator'
+          : appearance?.accessory === 'glasses'
             ? 'glasses'
             : undefined;
       if (effectiveEyewear) {
@@ -13153,8 +13350,17 @@ function drawBlueprintCharacter2D(
     ctx.restore();
   }
 
-  // Suppress heavy oval body rim halo on standing characters unless `ambientEffect === "divine_aura"` is explicitly set
-  if (isDivineAuraActive && (rimLightIntensity ?? 0.45) > 0.02) {
+  // Hero-only soft feathered 3-point rim halo (strictly 6-digit hex + opacity, max 1-2 chars/frame for mobile FPS!)
+  if (isHeroLightingTarget && threePointLighting && threePointLighting.rimOpacity > 0.02) {
+    drawSoftHeroRimHalo(ctx, {
+      cx: 0,
+      cy: -26,
+      radiusX: 34,
+      radiusY: 56,
+      lighting: threePointLighting,
+      entityFlipX: flipX,
+    });
+  } else if (isDivineAuraActive && (rimLightIntensity ?? 0.45) > 0.02) {
     drawStudioRimHighlight(ctx, {
       cx: 0,
       cy: -26,
@@ -13268,6 +13474,7 @@ function drawCharacterFace(
     yawCos?: number;
     expression: BlueprintCharacterExpression;
     facialExpression?: BlueprintFacialExpression;
+    expressionPose?: BlendedExpressionPose;
     eyebrowAngle?: number;
     eyeOpenness?: number;
     eyeLookX?: number;
@@ -13300,6 +13507,7 @@ function drawCharacterFace(
     yawCos,
     expression,
     facialExpression,
+    expressionPose,
     eyebrowAngle,
     eyeOpenness,
     eyeLookX,
@@ -13358,24 +13566,34 @@ function drawCharacterFace(
     }
   }
 
-  // Granular facialExpression acting (falls back seamlessly to legacy `expression` when omitted)
-  const faceMood:
+  // Granular modular facialExpression acting: eyes, eyebrows, and mouth resolve independently when `expressionPose` is supplied!
+  type FacePartMood =
     | 'neutral'
     | 'happy'
     | 'shocked'
     | 'angry'
     | 'sad'
+    | 'suspicious'
     | 'focused'
     | 'confident'
     | 'laughing'
     | 'calm'
-    | 'thinking' = facialExpression
+    | 'thinking';
+  const baseFaceMood: FacePartMood = facialExpression
     ? facialExpression
     : expression === 'surprised'
       ? 'shocked'
       : expression === 'serious'
         ? 'focused'
         : expression;
+  const faceMood: FacePartMood = expressionPose?.eyesMood ?? baseFaceMood;
+  const browMood: FacePartMood = expressionPose?.eyebrowsMood ?? baseFaceMood;
+  const mouthMood: FacePartMood = expressionPose?.mouthMood ?? baseFaceMood;
+  const poseEyeScaleY = expressionPose?.eyesScaleY ?? 1;
+  const poseBrowLift = expressionPose?.browLiftOffset ?? 0;
+  const poseBrowTiltDeg = expressionPose?.browTiltOffsetDeg ?? 0;
+  const poseMouthScaleX = expressionPose?.mouthScaleX ?? 1;
+  const poseMouthScaleY = expressionPose?.mouthScaleY ?? 1;
 
   const userOpenness =
     typeof eyeOpenness === 'number' && Number.isFinite(eyeOpenness)
@@ -13384,14 +13602,16 @@ function drawCharacterFace(
   const baseOpennessMod =
     faceMood === 'shocked'
       ? 1.15
-      : faceMood === 'angry'
-        ? 0.84
-        : faceMood === 'focused'
-          ? 0.90
-          : faceMood === 'sad'
+      : faceMood === 'suspicious'
+        ? 0.68
+        : faceMood === 'angry'
+          ? 0.84
+          : faceMood === 'focused'
             ? 0.90
-            : 1.0;
-  const opennessMod = Math.max(0.22, Math.min(1.38, baseOpennessMod * (userOpenness ?? 1)));
+            : faceMood === 'sad'
+              ? 0.90
+              : 1.0;
+  const opennessMod = Math.max(0.22, Math.min(1.38, baseOpennessMod * (userOpenness ?? 1) * poseEyeScaleY));
 
   // Auto-orient pupil gaze toward direction of travel on side_profile / walking unless explicit eyeLookX is set!
   const gazeXNorm =
@@ -13823,13 +14043,12 @@ function drawCharacterFace(
     }
   }
 
-  // 2. CRISP DARK EYEBROWS WITH SYMMETRIC `eyebrowAngle` TILT (-25..25 deg)
+  // 2. CRISP DARK EYEBROWS WITH INDEPENDENT `browMood`, `eyebrowAngle` TILT & `ease_out_back` TRANSITION
   const browColor = isStickman ? '#F8FAFC' : isSketch ? '#0F172A' : '#1C1917';
-  const browLiftExtra = isChibi ? 3.2 : isAnime ? 2.6 : isSereneSage ? -0.4 : 0.7;
-  const browAngleRad =
-    typeof eyebrowAngle === 'number' && Number.isFinite(eyebrowAngle)
-      ? (Math.max(-25, Math.min(25, eyebrowAngle)) * Math.PI) / 180
-      : 0;
+  const browLiftExtra = (isChibi ? 3.2 : isAnime ? 2.6 : isSereneSage ? -0.4 : 0.7) - poseBrowLift;
+  const rawBrowDeg =
+    (typeof eyebrowAngle === 'number' && Number.isFinite(eyebrowAngle) ? eyebrowAngle : 0) + poseBrowTiltDeg;
+  const browAngleRad = (Math.max(-25, Math.min(25, rawBrowDeg)) * Math.PI) / 180;
   const browPivotY = eyeY - (6.6 + browLiftExtra);
 
   const drawSingleBrow = (side: -1 | 1) => {
@@ -13850,35 +14069,44 @@ function drawCharacterFace(
     }
 
     ctx.beginPath();
-    if (faceMood === 'laughing' || faceMood === 'happy' || faceMood === 'confident') {
-      const lift = (faceMood === 'laughing' ? 7.6 : faceMood === 'confident' ? 6.5 : 6.9) + browLiftExtra;
-      const archH = (isSereneSage ? 1.7 : faceMood === 'laughing' ? 3.5 : faceMood === 'confident' ? 2.6 : 3.0) + femArchBonus;
+    if (browMood === 'laughing' || browMood === 'happy' || browMood === 'confident') {
+      const lift = (browMood === 'laughing' ? 7.6 : browMood === 'confident' ? 6.5 : 6.9) + browLiftExtra;
+      const archH = (isSereneSage ? 1.7 : browMood === 'laughing' ? 3.5 : browMood === 'confident' ? 2.6 : 3.0) + femArchBonus;
       const outerX = bx + side * 3.7;
       const innerX = bx - side * 3.4;
       ctx.moveTo(outerX, eyeY - lift + 1.0);
       ctx.quadraticCurveTo(bx + side * (femArchBonus > 0 ? 0.7 : 0), eyeY - lift - archH, innerX, eyeY - lift + 0.6);
-    } else if (faceMood === 'calm' || faceMood === 'neutral') {
+    } else if (browMood === 'calm' || browMood === 'neutral') {
       const archCalm = (isSereneSage ? 1.3 : 1.5) + femArchBonus;
       const outerX = bx + side * 3.6;
       const innerX = bx - side * 3.5;
       ctx.moveTo(outerX, eyeY - (6.4 + browLiftExtra));
       ctx.quadraticCurveTo(bx + side * (femArchBonus > 0 ? 0.6 : 0), eyeY - (6.4 + archCalm + browLiftExtra), innerX, eyeY - (6.4 + browLiftExtra));
-    } else if (faceMood === 'angry') {
+    } else if (browMood === 'angry') {
       const outerX = bx + side * 3.8;
       const innerX = bx - side * 3.6;
       ctx.moveTo(outerX, eyeY - (7.6 + browLiftExtra));
       ctx.lineTo(innerX, eyeY - (4.6 + browLiftExtra));
-    } else if (faceMood === 'sad') {
+    } else if (browMood === 'sad') {
       const outerX = bx + side * 3.8;
       const innerX = bx - side * 3.6;
       ctx.moveTo(outerX, eyeY - (5.4 + browLiftExtra));
       ctx.quadraticCurveTo(bx, eyeY - (6.8 + femArchBonus * 0.5 + browLiftExtra), innerX, eyeY - (8.0 + browLiftExtra));
-    } else if (faceMood === 'focused') {
+    } else if (browMood === 'suspicious') {
+      // Classic skeptical asymmetric brow: left furrowed low & flat, right arched high!
+      if (side < 0) {
+        ctx.moveTo(bx - 3.8, eyeY - (5.8 + browLiftExtra));
+        ctx.lineTo(bx + 3.6, eyeY - (4.7 + browLiftExtra));
+      } else {
+        ctx.moveTo(bx - 3.6, eyeY - (7.2 + browLiftExtra));
+        ctx.quadraticCurveTo(bx + 0.4, eyeY - (9.8 + femArchBonus + browLiftExtra), bx + 3.8, eyeY - (6.4 + browLiftExtra));
+      }
+    } else if (browMood === 'focused') {
       const outerX = bx + side * 3.8;
       const innerX = bx - side * 3.6;
       ctx.moveTo(outerX, eyeY - (6.0 + browLiftExtra));
       ctx.lineTo(innerX, eyeY - (5.5 + browLiftExtra));
-    } else if (faceMood === 'thinking') {
+    } else if (browMood === 'thinking') {
       if (side < 0) {
         ctx.moveTo(bx - 3.6, eyeY - (6.2 + browLiftExtra));
         ctx.quadraticCurveTo(bx, eyeY - (6.2 + femArchBonus + browLiftExtra), bx + 3.6, eyeY - (6.2 + browLiftExtra));
@@ -13886,7 +14114,7 @@ function drawCharacterFace(
         ctx.moveTo(bx - 3.6, eyeY - (8.2 + browLiftExtra));
         ctx.quadraticCurveTo(bx, eyeY - (9.2 + femArchBonus + browLiftExtra), bx + 3.6, eyeY - (7.0 + browLiftExtra));
       }
-    } else if (faceMood === 'shocked') {
+    } else if (browMood === 'shocked') {
       ctx.arc(bx, eyeY - (7.5 + browLiftExtra), 3.9, Math.PI * 1.12, Math.PI * 1.88);
     }
     ctx.stroke();
@@ -13900,7 +14128,7 @@ function drawCharacterFace(
   }
   }
 
-  // 3. UNIVERSAL LIP-SYNC & ACTING MOUTH (`mouthMode` + live syllable cadence + laughing D-mouth)
+  // 3. UNIVERSAL LIP-SYNC & ACTING MOUTH (`mouthMode` + independent `mouthMood` + `ease_out_back` pop)
   const mouthY = yCenter + (isChibi ? 9.8 : isStickman ? 8.2 : 9.2);
   const activeMouthMode: BlueprintMouthMode = mouthMode ?? 'auto_lipsync';
   const effectiveMouthLevel =
@@ -13912,11 +14140,17 @@ function drawCharacterFace(
           ? Math.max(0.65, mouth)
           : activeMouthMode === 'laugh'
             ? Math.max(0.72, mouth)
-            : faceMood === 'laughing' && mouth <= 0.14
+            : mouthMood === 'laughing' && mouth <= 0.14
               ? 0.68
               : mouth;
 
-  const isLaughMouth = activeMouthMode === 'laugh' || (activeMouthMode === 'auto_lipsync' && faceMood === 'laughing' && mouth <= 0.14);
+  const isLaughMouth = activeMouthMode === 'laugh' || (activeMouthMode === 'auto_lipsync' && mouthMood === 'laughing' && mouth <= 0.14);
+  if (Math.abs(poseMouthScaleX - 1) > 0.004 || Math.abs(poseMouthScaleY - 1) > 0.004) {
+    ctx.save();
+    ctx.translate(0, mouthY);
+    ctx.scale(poseMouthScaleX, poseMouthScaleY);
+    ctx.translate(0, -mouthY);
+  }
   const phonemeState: 'closed' | 'half_open' | 'wide_open' | 'round_o' | 'fv_narrow' | 'laugh' =
     (activeMouthMode === 'auto_lipsync' && viseme === 'mbp') || effectiveMouthLevel <= 0.12
       ? 'closed'
@@ -14030,17 +14264,19 @@ function drawCharacterFace(
     }
   } else {
     const isFemaleLips = isFemale && !isStickman && !isSketch;
-    if (isFemaleLips && faceMood !== 'shocked') {
+    if (isFemaleLips && mouthMood !== 'shocked') {
       // Softly contoured natural rose-terracotta lips (gentle upper cupid's bow + lower lip tint)
       const lipCurveY =
-        activeMouthMode === 'smile' || faceMood === 'happy'
+        activeMouthMode === 'smile' || mouthMood === 'happy'
           ? mouthY + 2.4
-          : faceMood === 'calm' || faceMood === 'confident'
+          : mouthMood === 'calm' || mouthMood === 'confident'
             ? mouthY + 1.8
-            : faceMood === 'angry' || faceMood === 'sad'
+            : mouthMood === 'angry' || mouthMood === 'sad'
               ? mouthY - 0.8
-              : mouthY + 1.1;
-      const lipHalfW = activeMouthMode === 'smile' || faceMood === 'happy' ? 5.2 : 4.5;
+              : mouthMood === 'suspicious'
+                ? mouthY + 0.3
+                : mouthY + 1.1;
+      const lipHalfW = activeMouthMode === 'smile' || mouthMood === 'happy' ? 5.2 : 4.5;
       ctx.fillStyle = 'rgba(188, 86, 102, 0.72)';
       ctx.beginPath();
       ctx.moveTo(-lipHalfW, mouthY + 0.1);
@@ -14058,22 +14294,26 @@ function drawCharacterFace(
     ctx.strokeStyle = isStickman ? '#F8FAFC' : isSketch ? '#0F172A' : isFemaleLips ? '#882E3F' : '#5B2820';
     ctx.lineWidth = isFemaleLips ? 1.35 : isAnime ? 1.65 : 1.9;
     ctx.beginPath();
-    if (activeMouthMode === 'smile' || faceMood === 'happy') {
+    if (activeMouthMode === 'smile' || mouthMood === 'happy') {
       ctx.arc(0, mouthY - 2.6, 5.6, 0.14 * Math.PI, 0.86 * Math.PI);
-    } else if (faceMood === 'confident') {
+    } else if (mouthMood === 'confident') {
       ctx.moveTo(-5.2, mouthY - 0.4);
       ctx.quadraticCurveTo(0.6, mouthY + 3.8, 5.8, mouthY - 1.3);
-    } else if (faceMood === 'calm') {
+    } else if (mouthMood === 'suspicious') {
+      // Sideways skeptical flat smirk
+      ctx.moveTo(-4.4, mouthY + 0.9);
+      ctx.quadraticCurveTo(1.2, mouthY + 0.5, 5.2, mouthY - 1.2);
+    } else if (mouthMood === 'calm') {
       ctx.arc(0, mouthY - 2.2, 5.0, 0.18 * Math.PI, 0.82 * Math.PI);
-    } else if (faceMood === 'shocked') {
+    } else if (mouthMood === 'shocked') {
       ctx.arc(0, mouthY + 0.4, 3.6, 0, Math.PI * 2);
-    } else if (faceMood === 'angry') {
+    } else if (mouthMood === 'angry') {
       ctx.moveTo(-4.8, mouthY + 1.8);
       ctx.quadraticCurveTo(0, mouthY - 2.0, 4.8, mouthY + 1.8);
-    } else if (faceMood === 'sad') {
+    } else if (mouthMood === 'sad') {
       ctx.moveTo(-4.6, mouthY + 2.0);
       ctx.quadraticCurveTo(0, mouthY - 1.6, 4.6, mouthY + 2.0);
-    } else if (faceMood === 'focused') {
+    } else if (mouthMood === 'focused') {
       ctx.moveTo(-4.6, mouthY + 0.5);
       ctx.quadraticCurveTo(0, mouthY + 1.1, 4.6, mouthY + 0.5);
     } else {
@@ -14081,6 +14321,9 @@ function drawCharacterFace(
       ctx.quadraticCurveTo(0, mouthY + 1.7, 4.4, mouthY);
     }
     ctx.stroke();
+  }
+  if (Math.abs(poseMouthScaleX - 1) > 0.004 || Math.abs(poseMouthScaleY - 1) > 0.004) {
+    ctx.restore();
   }
   if (hasYawTransform) {
     ctx.restore();
@@ -18969,7 +19212,7 @@ function drawClampedCustomShapes(
           ctx.fill();
           clearShapeShadow();
         }
-        if (!isSoftAmbientGlowOrb && effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && radPx >= 14 && (s.opacity ?? 1) >= 0.72) {
+        if (!isSoftAmbientGlowOrb && effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && radPx >= 24 && (s.opacity ?? 1) >= 0.72) {
           drawCrispDirectionalRimEdge(ctx, {
             cx: 0,
             cy: 0,
@@ -19116,7 +19359,7 @@ function drawClampedCustomShapes(
             ctx.fill();
             clearShapeShadow();
           }
-          if (effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && Math.max(rxPx, ryPx) >= 14 && (s.opacity ?? 1) >= 0.72) {
+          if (effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && Math.max(rxPx, ryPx) >= 24 && (s.opacity ?? 1) >= 0.72) {
             drawCrispDirectionalRimEdge(ctx, {
               cx: 0,
               cy: 0,
@@ -20212,6 +20455,7 @@ function drawArticulatedCustomCharacter2D(
       rightFoot?: { x: number; y: number };
     };
     volumetricOpts?: VolumetricShadingOptions;
+    expressionPose?: BlendedExpressionPose;
   },
 ): void {
   const {
@@ -20225,6 +20469,7 @@ function drawArticulatedCustomCharacter2D(
     handGesture,
     expression,
     facialExpression,
+    expressionPose,
     isMeditating,
     isSeated,
     isWalking,
@@ -22289,12 +22534,18 @@ function drawArticulatedCustomCharacter2D(
       }
       return;
     }
+    const dsHeadgearLabel = `${dsMeta.partRole || ''} ${dsMeta.id || ''} ${dsMeta.name || ''}`;
+    const isExplicitHeadgearOrCapShape =
+      /(?:cap|hat|helmet|brim|visor|turban|pagdi|pagri|mukut|crown|tiara|beanie|hood|bandana|headband|headgear|white_?shine|cap_?shine|helmet_?shine|crown_?shine)/i.test(
+        dsHeadgearLabel,
+      );
     const isCrownOrTopHeadgear = Boolean(
-      detectedHead &&
-        box &&
-        box.cy < detectedHead.cy - detectedHead.ry * 0.22 &&
-        box.cy - box.ry <= detectedHead.cy - detectedHead.ry * 0.52 &&
-        box.cy + box.ry <= detectedHead.cy + detectedHead.ry * 0.32,
+      isExplicitHeadgearOrCapShape ||
+        (detectedHead &&
+          box &&
+          box.cy < detectedHead.cy - detectedHead.ry * 0.14 &&
+          box.cy - box.ry <= detectedHead.cy - detectedHead.ry * 0.42 &&
+          box.cy + box.ry <= detectedHead.cy + detectedHead.ry * 0.36),
     );
     if (isCrownOrTopHeadgear) {
       headCrownDecorShapes.push(ds);
@@ -22569,10 +22820,11 @@ function drawArticulatedCustomCharacter2D(
     if (buckets.cape.length === 0) return;
     const [px, py] = getPivot(buckets.cape, 0, shoulderY - 4, 'cape');
     const capeSway =
-      Math.sin(globalSec * (isFlying ? 7.2 : 3.2)) * (isFlying ? 0.14 : isWalking ? 0.06 : 0.03);
+      Math.sin(globalSec * (isFlying ? 7.2 : 2.8) - 0.55) *
+      (isFlying ? 0.14 : isWalking ? 0.075 : 0.042);
     const capeHemShear =
-      Math.sin(globalSec * (isFlying ? 8.6 : 4.2) + 0.85) *
-      (isFlying ? 0.055 : isWalking ? 0.022 : 0.012);
+      Math.sin(globalSec * (isFlying ? 8.6 : 3.9) - 0.95) *
+      (isFlying ? 0.055 : isWalking ? 0.028 : 0.016);
     const capeShapes = enforceSolid
       ? buckets.cape.map((s) => ({
           ...s,
@@ -22713,7 +22965,9 @@ function drawArticulatedCustomCharacter2D(
   if (!isBackView) {
     drawCapeLayer(true);
     if (backHairShapes.length > 0) {
-      const hairSway = Math.sin(globalSec * (isFlying ? 6.4 : 2.6)) * (isFlying ? 0.06 : 0.016);
+      const hairSway =
+        Math.sin(globalSec * (isFlying ? 6.4 : 2.4) - 0.68) *
+        (isFlying ? 0.065 : isWalking ? 0.038 : 0.024);
       // Gently tuck any disconnected rear bun/ponytail shape (circle, ellipse, path, bezier, or polygon)
       // flush into the head silhouette rim (~3px overlap) so there is never a floating gap.
       const anchoredBackHairEntries: Array<{ shape: BlueprintCustomShape; shiftX: number; shiftY: number }> =
@@ -23269,40 +23523,46 @@ function drawArticulatedCustomCharacter2D(
         lightDir: p.volumetricOpts.lightDir,
       });
     }
-    // Sculpted paw / hoof grounded cleanly at pawY
+    // Sculpted paw / hoof grounded cleanly at pawY (outer-arc silhouette behind fill prevents dark ankle seam)
     ctx.save();
-    ctx.fillStyle = isFar ? mixHexColor(customShoeColor, '#0F172A', 0.18) : customShoeColor;
+    const hoofX = pawX + quadLocalForwardSign * 2.8;
+    const hoofY = pawY + 0.5;
     ctx.strokeStyle = outlineHex;
-    ctx.lineWidth = 1.3;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.ellipse(pawX + quadLocalForwardSign * 2.8, pawY + 0.5, legR2 * 1.45, legR2 * 0.85, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.ellipse(hoofX, hoofY, legR2 * 1.45, legR2 * 0.85, 0, -0.35, Math.PI + 0.35);
     ctx.stroke();
+    ctx.fillStyle = isFar ? mixHexColor(customShoeColor, '#0F172A', 0.18) : customShoeColor;
+    ctx.beginPath();
+    ctx.ellipse(hoofX, hoofY, legR2 * 1.48, legR2 * 0.88, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   };
 
   if (needProceduralQuadLegs && buckets.tail.length === 0 && buckets.tail_tip.length === 0) {
-    // Articulated swishing quadruped tail anchored at rear pelvis with stride counter-motion
-    const tailRootX = -quadLocalForwardSign * torsoHalfW * 0.88;
+    // Articulated swishing quadruped tail anchored deeper inside pelvis (no dark root notch)
+    const tailRootX = -quadLocalForwardSign * (torsoHalfW * 0.88 - 3.5);
     const tailRootY = hipY - 6 + quadSpineBobY * 0.78;
     const tailWag = isLocomoting
       ? Math.sin(quadGaitPhase - 0.85) * (isQuadRunning ? 12 : 8.5)
       : Math.sin(globalSec * 2.8) * 6.5;
+    const tailCtrlX = tailRootX - quadLocalForwardSign * 18;
+    const tailCtrlY = tailRootY - 12 + tailWag * 0.45;
+    const tailTipX = tailRootX - quadLocalForwardSign * 28;
+    const tailTipY = tailRootY - 22 + tailWag;
     ctx.save();
     ctx.strokeStyle = outlineHex;
     ctx.lineWidth = Math.max(5.5, 7.2 * limbThicknessMul);
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(tailRootX, tailRootY);
-    ctx.quadraticCurveTo(
-      tailRootX - quadLocalForwardSign * 18,
-      tailRootY - 12 + tailWag * 0.45,
-      tailRootX - quadLocalForwardSign * 28,
-      tailRootY - 22 + tailWag,
-    );
+    ctx.quadraticCurveTo(tailCtrlX, tailCtrlY, tailTipX, tailTipY);
     ctx.stroke();
     ctx.strokeStyle = customOutfitColor;
-    ctx.lineWidth = Math.max(3.5, 4.8 * limbThicknessMul);
+    ctx.lineWidth = Math.max(3.6, 5.0 * limbThicknessMul);
+    ctx.beginPath();
+    ctx.moveTo(tailRootX + quadLocalForwardSign * 1.6, tailRootY);
+    ctx.quadraticCurveTo(tailCtrlX, tailCtrlY, tailTipX, tailTipY);
     ctx.stroke();
     ctx.restore();
   }
@@ -23521,9 +23781,13 @@ function drawArticulatedCustomCharacter2D(
       const isCompoundMultiShapeLeg = !hasGranularSubparts && legShapes.length > 1;
       const seatedThighRotRad = isLateralSeatedPose
         ? isHorseOrBikeMount
-          ? sidePrefix === 'left'
-            ? -0.84
-            : -0.98
+          ? hasGranularSubparts
+            ? sidePrefix === 'left'
+              ? -0.84
+              : -0.98
+            : sidePrefix === 'left'
+              ? -0.34
+              : -0.44
           : ((sidePrefix === 'left' ? -62 : -74) * Math.PI) / 180
         : isSeated && hasGranularSubparts
           ? sidePrefix === 'left'
@@ -23555,10 +23819,10 @@ function drawArticulatedCustomCharacter2D(
               ? 1.05
               : -1.05
           : isSideProfile && !isBackView
-            ? -1.24
+            ? -1.32
             : sidePrefix === 'left'
-              ? 1.15
-              : -1.15
+              ? 1.42
+              : -1.42
         : 0;
       const medKneeBendRad =
         isMeditating && hasGranularSubparts
@@ -23576,18 +23840,20 @@ function drawArticulatedCustomCharacter2D(
               ? isCompoundMultiShapeLeg
                 ? 0.62
                 : isHorseOrBikeMount && !isSideProfile
-                  ? 0.80
-                  : 1
+                  ? 0.68
+                  : isHorseOrBikeMount && !hasGranularSubparts
+                    ? 0.58
+                    : 1
               : hasGranularSubparts
                 ? 0.56
                 : 0.44,
-            strideLiftY: isLateralSeatedPose ? (isCompoundMultiShapeLeg ? -4 : 0) : 0,
+            strideLiftY: isLateralSeatedPose ? (isCompoundMultiShapeLeg ? -4 : isHorseOrBikeMount && !hasGranularSubparts ? 4 : 0) : 0,
           }
         : isMeditating
           ? {
               safeLegRotRad: medThighRotRad,
-              strideScaleY: hasGranularSubparts ? 0.78 : 0.74,
-              strideLiftY: hasGranularSubparts ? 3 : 4,
+              strideScaleY: hasGranularSubparts ? 0.78 : 0.48,
+              strideLiftY: hasGranularSubparts ? 3 : 14,
             }
           : computeNonCrossingBipedLegSwing({
               role,
@@ -26532,6 +26798,14 @@ function drawArticulatedCustomCharacter2D(
         : 0;
     const headCenterRefX = detectedHead?.cx ?? 0;
     const effCustomExpr = String(facialExpression || expression || 'neutral').toLowerCase();
+    const effBrowExpr = String(expressionPose?.eyebrowsMood ?? effCustomExpr).toLowerCase();
+    const effEyeExpr = String(expressionPose?.eyesMood ?? effCustomExpr).toLowerCase();
+    const effMouthExpr = String(expressionPose?.mouthMood ?? effCustomExpr).toLowerCase();
+    const customPoseEyeScaleY = expressionPose?.eyesScaleY ?? 1;
+    const customPoseBrowLift = expressionPose?.browLiftOffset ?? 0;
+    const customPoseBrowTiltRad = ((expressionPose?.browTiltOffsetDeg ?? 0) * Math.PI) / 180;
+    const customPoseMouthScaleX = expressionPose?.mouthScaleX ?? 1;
+    const customPoseMouthScaleY = expressionPose?.mouthScaleY ?? 1;
 
     let renderedBrowMidX: number | null = null;
     let renderedEyeMidX: number | null = null;
@@ -26539,9 +26813,9 @@ function drawArticulatedCustomCharacter2D(
 
     if (buckets.eyebrows.length > 0) {
       const browRad =
-        typeof spec.eyebrowAngle === 'number' && Number.isFinite(spec.eyebrowAngle)
+        (typeof spec.eyebrowAngle === 'number' && Number.isFinite(spec.eyebrowAngle)
           ? (spec.eyebrowAngle * Math.PI) / 180
-          : 0;
+          : 0) + customPoseBrowTiltRad;
       const browClusters = clusterFacialFeatures(
         buckets.eyebrows,
         Math.max(5, (detectedHead?.rx ?? 20) * 0.24),
@@ -26562,24 +26836,27 @@ function drawArticulatedCustomCharacter2D(
           ((yawSin ?? 0) >= 0 ? bcl.cx <= minBrowCx + 3 : bcl.cx >= maxBrowCx - 3);
         const customBrowPerspX = isFarCustomBrow ? Math.max(0.80, 1 - absCustomYawSinBrow * 0.25) : 1;
         const browSide = bcl.cx < headCenterRefX ? -1 : 1;
-        let browShiftY = 0;
+        let browShiftY = customPoseBrowLift;
         let browExprTilt = 0;
-        if (effCustomExpr === 'angry') {
-          browShiftY = 2.0;
+        if (effBrowExpr === 'angry') {
+          browShiftY += 2.0;
           browExprTilt = -browSide * 0.22;
-        } else if (effCustomExpr === 'focused' || effCustomExpr === 'serious') {
-          browShiftY = 1.4;
+        } else if (effBrowExpr === 'focused' || effBrowExpr === 'serious') {
+          browShiftY += 1.4;
           browExprTilt = -browSide * 0.12;
-        } else if (effCustomExpr === 'sad') {
-          browShiftY = -0.6;
+        } else if (effBrowExpr === 'sad') {
+          browShiftY -= 0.6;
           browExprTilt = browSide * 0.20;
-        } else if (effCustomExpr === 'shocked' || effCustomExpr === 'surprised') {
-          browShiftY = -2.8;
-        } else if (effCustomExpr === 'happy' || effCustomExpr === 'laughing') {
-          browShiftY = -1.4;
+        } else if (effBrowExpr === 'suspicious') {
+          browShiftY += browSide < 0 ? 1.8 : -2.6;
+          browExprTilt = browSide < 0 ? 0.14 : -0.10;
+        } else if (effBrowExpr === 'shocked' || effBrowExpr === 'surprised') {
+          browShiftY -= 2.8;
+        } else if (effBrowExpr === 'happy' || effBrowExpr === 'laughing') {
+          browShiftY -= 1.4;
           browExprTilt = browSide * 0.05;
-        } else if (effCustomExpr === 'confident') {
-          browShiftY = browSide > 0 ? -1.8 : 0.4;
+        } else if (effBrowExpr === 'confident') {
+          browShiftY += browSide > 0 ? -1.8 : 0.4;
           browExprTilt = browSide * 0.08;
         }
         ctx.save();
@@ -26602,36 +26879,40 @@ function drawArticulatedCustomCharacter2D(
       const gazeDx = Math.max(-1, Math.min(1, spec.eyeLookX ?? (isSideProfile ? 0.55 : 0))) * 1.6;
       const gazeDy = Math.max(-1, Math.min(1, spec.eyeLookY ?? 0)) * 1.05;
       const eyeExprMulX =
-        effCustomExpr === 'shocked' || effCustomExpr === 'surprised'
+        effEyeExpr === 'shocked' || effEyeExpr === 'surprised'
           ? 1.10
-          : effCustomExpr === 'laughing'
+          : effEyeExpr === 'laughing'
             ? 1.08
-            : effCustomExpr === 'angry'
+            : effEyeExpr === 'angry'
               ? 1.04
-              : effCustomExpr === 'sad'
-                ? 0.98
-                : effCustomExpr === 'happy'
-                  ? 1.03
-                  : 1.02;
+              : effEyeExpr === 'suspicious'
+                ? 1.02
+                : effEyeExpr === 'sad'
+                  ? 0.98
+                  : effEyeExpr === 'happy'
+                    ? 1.03
+                    : 1.02;
       const eyeExprMulY =
-        effCustomExpr === 'shocked' || effCustomExpr === 'surprised'
+        effEyeExpr === 'shocked' || effEyeExpr === 'surprised'
           ? 1.22
-          : effCustomExpr === 'laughing'
+          : effEyeExpr === 'laughing'
             ? 0.58
-            : effCustomExpr === 'angry'
-              ? 0.78
-              : effCustomExpr === 'sad'
-                ? 0.82
-                : effCustomExpr === 'focused' || effCustomExpr === 'serious'
-                  ? 0.84
-                  : effCustomExpr === 'happy'
-                    ? 0.88
-                    : effCustomExpr === 'confident'
-                      ? 0.90
-                      : 1.0;
+            : effEyeExpr === 'suspicious'
+              ? 0.64
+              : effEyeExpr === 'angry'
+                ? 0.78
+                : effEyeExpr === 'sad'
+                  ? 0.82
+                  : effEyeExpr === 'focused' || effEyeExpr === 'serious'
+                    ? 0.84
+                    : effEyeExpr === 'happy'
+                      ? 0.88
+                      : effEyeExpr === 'confident'
+                        ? 0.90
+                        : 1.0;
       const eyeScaleY = Math.max(
         0.08,
-        Math.min(1.36, (1 - Math.max(0, Math.min(1, blink)) * 0.92) * (spec.eyeOpenness ?? 1) * eyeExprMulY),
+        Math.min(1.36, (1 - Math.max(0, Math.min(1, blink)) * 0.92) * (spec.eyeOpenness ?? 1) * eyeExprMulY * customPoseEyeScaleY),
       );
       // Scale EACH eye (sclera + iris + pupil cluster) strictly around its OWN local bounding-box center!
       const eyeClusters = clusterFacialFeatures(
@@ -26738,26 +27019,32 @@ function drawArticulatedCustomCharacter2D(
           ctx.restore();
         }
         ctx.restore();
-        // Overlay crisp happy/laughing crescent lid arcs or angry slanted upper lids on customShapes eyes
-        if (!isCreatureCustomRig && !hasModularImageHead && effCustomExpr !== 'neutral') {
+        // Overlay crisp happy/laughing crescent lid arcs or angry/suspicious slanted upper lids on customShapes eyes
+        if (!isCreatureCustomRig && !hasModularImageHead && effEyeExpr !== 'neutral') {
           const ex = ecl.cx + gazeDx + profileFaceShiftPx;
           const ey = ecl.cy + gazeDy;
           const eyeSide = ecl.cx < headCenterRefX ? -1 : 1;
           ctx.save();
           ctx.strokeStyle = activeNeonEyeGlow ? activeNeonEyeGlow.glowColor : outlineHex;
           ctx.lineCap = 'round';
-          if (effCustomExpr === 'laughing') {
+          if (effEyeExpr === 'laughing') {
             ctx.lineWidth = 1.8;
             ctx.beginPath();
             ctx.arc(ex, ey + 1.2, 4.0, Math.PI * 1.12, Math.PI * 1.88);
             ctx.stroke();
-          } else if (effCustomExpr === 'angry' || effCustomExpr === 'focused' || effCustomExpr === 'serious') {
+          } else if (effEyeExpr === 'suspicious') {
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(ex - 4.2, ey - 1.8);
+            ctx.lineTo(ex + 4.2, ey - 1.8);
+            ctx.stroke();
+          } else if (effEyeExpr === 'angry' || effEyeExpr === 'focused' || effEyeExpr === 'serious') {
             ctx.lineWidth = 1.8;
             ctx.beginPath();
             ctx.moveTo(ex - 4.2, ey - 3.6 + (eyeSide > 0 ? 1.8 : -1.0));
             ctx.lineTo(ex + 4.2, ey - 3.6 + (eyeSide > 0 ? -1.0 : 1.8));
             ctx.stroke();
-          } else if (effCustomExpr === 'shocked' || effCustomExpr === 'surprised') {
+          } else if (effEyeExpr === 'shocked' || effEyeExpr === 'surprised') {
             ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
             ctx.beginPath();
             ctx.arc(ex - 1.2, ey - 1.4, 1.5, 0, Math.PI * 2);
@@ -26802,6 +27089,7 @@ function drawArticulatedCustomCharacter2D(
         yawCos,
         expression,
         facialExpression,
+        expressionPose,
         eyebrowAngle: spec.eyebrowAngle,
         eyeOpenness: spec.eyeOpenness,
         eyeLookX: spec.eyeLookX,
@@ -26860,20 +27148,21 @@ function drawArticulatedCustomCharacter2D(
         style: spec.style,
         isCreatureCustomRig,
         hasModularImageHead,
-        expression: effCustomExpr,
+        expression: effMouthExpr,
         hasAuthoredFacialHairNearMouth,
       });
       if (overrideCustomMouth) {
         const mx = mpx + profileFaceShiftPx * 0.92;
         const my = mpy;
         const lipOpen = isSpeaking ? Math.max(0, Math.min(1, mouth)) : 0;
-        const mScaleX = hideFarEye ? 0.80 : 1.0;
+        const mScaleX = (hideFarEye ? 0.80 : 1.0) * customPoseMouthScaleX;
+        const mScaleY = customPoseMouthScaleY;
         ctx.save();
         ctx.translate(mx, my);
-        ctx.scale(mScaleX, 1);
+        ctx.scale(mScaleX, mScaleY);
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        if (effCustomExpr === 'laughing') {
+        if (effMouthExpr === 'laughing') {
           const openH = 5.4 + lipOpen * 3.0;
           ctx.fillStyle = '#7F1D1D';
           ctx.strokeStyle = outlineHex;
@@ -26893,7 +27182,7 @@ function drawArticulatedCustomCharacter2D(
           ctx.beginPath();
           ctx.ellipse(0, openH - 1.2, 3.8, 1.9, 0, 0, Math.PI * 2);
           ctx.fill();
-        } else if (effCustomExpr === 'shocked' || effCustomExpr === 'surprised') {
+        } else if (effMouthExpr === 'shocked' || effMouthExpr === 'surprised') {
           ctx.fillStyle = '#450A0A';
           ctx.strokeStyle = outlineHex;
           ctx.lineWidth = 1.5;
@@ -26901,7 +27190,7 @@ function drawArticulatedCustomCharacter2D(
           ctx.ellipse(0, 0.8, 3.8 + lipOpen * 0.8, 4.8 + lipOpen * 1.4, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
-        } else if (effCustomExpr === 'angry') {
+        } else if (effMouthExpr === 'angry') {
           ctx.fillStyle = '#7F1D1D';
           ctx.strokeStyle = outlineHex;
           ctx.lineWidth = 1.6;
@@ -26912,21 +27201,28 @@ function drawArticulatedCustomCharacter2D(
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
-        } else if (effCustomExpr === 'sad') {
+        } else if (effMouthExpr === 'sad') {
           ctx.strokeStyle = outlineHex;
           ctx.lineWidth = 1.9;
           ctx.beginPath();
           ctx.moveTo(-5.4, 2.8);
           ctx.quadraticCurveTo(0, -2.6, 5.4, 2.8);
           ctx.stroke();
-        } else if (effCustomExpr === 'confident') {
+        } else if (effMouthExpr === 'suspicious') {
+          ctx.strokeStyle = outlineHex;
+          ctx.lineWidth = 1.85;
+          ctx.beginPath();
+          ctx.moveTo(-4.8, 0.8);
+          ctx.quadraticCurveTo(1.2, 0.4, 5.4, -1.4);
+          ctx.stroke();
+        } else if (effMouthExpr === 'confident') {
           ctx.strokeStyle = outlineHex;
           ctx.lineWidth = 1.85;
           ctx.beginPath();
           ctx.moveTo(-5.0, 0.8);
           ctx.quadraticCurveTo(1.2, 2.4, 6.2, -2.4);
           ctx.stroke();
-        } else if (effCustomExpr === 'focused' || effCustomExpr === 'serious') {
+        } else if (effMouthExpr === 'focused' || effMouthExpr === 'serious') {
           ctx.strokeStyle = outlineHex;
           ctx.lineWidth = 1.85;
           ctx.beginPath();
@@ -27816,8 +28112,9 @@ function drawBackgroundCustomShapes(
     return Boolean(na && nb && na === nb);
   };
   const skippedTopBadgeIndices = new Set<number>();
-  const seenTopBadges: Array<{ text: string; cx: number; cy: number }> = [];
-  const seenFooterBadges: Array<{ text: string; cx: number; cy: number }> = [];
+  const seenTopBadges: Array<{ text: string; kind: string; cx: number; cy: number }> = [];
+  const seenMidBadges: Array<{ text: string; kind: string; cx: number; cy: number }> = [];
+  const seenFooterBadges: Array<{ text: string; kind: string; cx: number; cy: number }> = [];
   const topBrandCmpText =
     stageLayoutCtx && typeof stageLayoutCtx.topBrandText === 'string'
       ? stageLayoutCtx.topBrandText.trim()
@@ -27826,6 +28123,20 @@ function drawBackgroundCustomShapes(
     stageLayoutCtx && typeof stageLayoutCtx.footerBrandText === 'string'
       ? stageLayoutCtx.footerBrandText.trim()
       : '';
+  const isDuplicateBadgeEntry = (
+    seen: Array<{ text: string; kind: string; cx: number; cy: number }>,
+    kind: string,
+    txt: string,
+    cx: number,
+    cy: number,
+  ): boolean =>
+    seen.some((prev) => {
+      const dist = Math.hypot(prev.cx - cx, prev.cy - cy);
+      if (exactBadgeTextMatch(prev.text, txt) && dist < 28) return true;
+      // Guard against duplicate copies of a `kind: "badge"` stacked on the exact same (x, y)
+      if (kind === 'badge' && prev.kind === 'badge' && dist < 10) return true;
+      return false;
+    });
   for (let i = 0; i < drawSpaceShapes.length; i++) {
     const sh = drawSpaceShapes[i];
     const k = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
@@ -27839,24 +28150,22 @@ function drawBackgroundCustomShapes(
     } else if (footerBrandCmpText && normCy >= 0.80 && exactBadgeTextMatch(footerBrandCmpText, txt)) {
       skippedTopBadgeIndices.add(i);
     } else if (normCy <= 0.22) {
-      if (
-        seenTopBadges.some(
-          (prev) => exactBadgeTextMatch(prev.text, txt) && Math.hypot(prev.cx - box.cx, prev.cy - box.cy) < 28,
-        )
-      ) {
+      if (isDuplicateBadgeEntry(seenTopBadges, k, txt, box.cx, box.cy)) {
         skippedTopBadgeIndices.add(i);
       } else {
-        seenTopBadges.push({ text: txt, cx: box.cx, cy: box.cy });
+        seenTopBadges.push({ text: txt, kind: k, cx: box.cx, cy: box.cy });
       }
     } else if (normCy >= 0.82) {
-      if (
-        seenFooterBadges.some(
-          (prev) => exactBadgeTextMatch(prev.text, txt) && Math.hypot(prev.cx - box.cx, prev.cy - box.cy) < 28,
-        )
-      ) {
+      if (isDuplicateBadgeEntry(seenFooterBadges, k, txt, box.cx, box.cy)) {
         skippedTopBadgeIndices.add(i);
       } else {
-        seenFooterBadges.push({ text: txt, cx: box.cx, cy: box.cy });
+        seenFooterBadges.push({ text: txt, kind: k, cx: box.cx, cy: box.cy });
+      }
+    } else {
+      if (isDuplicateBadgeEntry(seenMidBadges, k, txt, box.cx, box.cy)) {
+        skippedTopBadgeIndices.add(i);
+      } else {
+        seenMidBadges.push({ text: txt, kind: k, cx: box.cx, cy: box.cy });
       }
     }
   }
@@ -28275,6 +28584,7 @@ function drawBackgroundCustomShapes(
   const applyAtomicPillTextSafeFit = (
     indices: number[],
     obstacles: Array<{ x: number; y: number; w: number; h: number }>,
+    siblingTextBoxes: Array<{ x: number; y: number; w: number; h: number }> = [],
   ): BlueprintCustomShape[] => {
     if (indices.length === 0) return [];
     const indexToPos = new Map<number, number>();
@@ -28601,19 +28911,43 @@ function drawBackgroundCustomShapes(
         Math.abs((pb.x + pb.w * 0.5) - (b.x + b.w * 0.5)) <= 12 &&
         Math.abs((pb.y + pb.h * 0.5) - (b.y + b.h * 0.5)) <= 6;
 
+      const hasHeavyBadgeCollision = (pb: { x: number; y: number; w: number; h: number }) => {
+        const ox = Math.min(b.x + b.w, pb.x + pb.w) - Math.max(b.x, pb.x);
+        const oy = Math.min(b.y + b.h, pb.y + pb.h) - Math.max(b.y, pb.y);
+        if (ox <= 0 || oy <= 0) return false;
+        const minW = Math.max(1, Math.min(b.w, pb.w));
+        const minH = Math.max(1, Math.min(b.h, pb.h));
+        return ox >= minW * 0.35 && oy >= minH * 0.48;
+      };
+
       if (hasExplicitAuthoredCoords) {
+        const isBadgeMemberForDedup = grp.memberOrigIndices.some((origIdx) => {
+          const p = indexToPos.get(origIdx);
+          return p !== undefined && (working[p].kind || working[p].type) === 'badge';
+        });
+        const badgeAvoidBoxes =
+          isBadgeMemberForDedup && siblingTextBoxes.length > 0
+            ? [...placedGroupBoxes, ...siblingTextBoxes]
+            : placedGroupBoxes;
         if (
-          grp.isTopZoneBadge &&
-          placedGroupBoxes.some((pb) => isExactSameOriginSibling(pb))
+          (grp.isTopZoneBadge || isBadgeMemberForDedup) &&
+          badgeAvoidBoxes.some((pb) => isExactSameOriginSibling(pb) || (isBadgeMemberForDedup && hasHeavyBadgeCollision(pb)))
         ) {
           const stackGap = 10;
+          const hitTextObstacle =
+            isBadgeMemberForDedup && siblingTextBoxes.some((tb) => isExactSameOriginSibling(tb) || hasHeavyBadgeCollision(tb));
           for (let tries = 0; tries < 6; tries++) {
             const cb = curBox();
-            const hitSibling = placedGroupBoxes.find((pb) => boxesOverlap(cb, pb, stackGap));
+            const hitSibling = badgeAvoidBoxes.find((pb) => boxesOverlap(cb, pb, stackGap));
             if (!hitSibling) break;
             const downY = hitSibling.y + hitSibling.h + stackGap;
-            if (downY + b.h <= height - 4) {
+            const upY = hitSibling.y - b.h - stackGap;
+            if (hitTextObstacle && upY >= effSafeTopY) {
+              dy = upY - b.y;
+            } else if (downY + b.h <= height - 4) {
               dy = downY - b.y;
+            } else if (upY >= 4) {
+              dy = upY - b.y;
             } else {
               break;
             }
@@ -29061,12 +29395,20 @@ function drawBackgroundCustomShapes(
     // Include compact central non-HUD `back_mid` geometric shapes (e.g., diagram circles) as obstacles
     // while top-zone badge clamping keeps them strictly inside the upper safe zone (never down behind captions/footer).
     const backMidShapeObstacles: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const siblingBackMidTextBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
     const hudIdxSet = new Set(layerIndices);
     for (let si = 0; si < drawSpaceShapes.length; si++) {
       if (hudIdxSet.has(si) || skippedTopBadgeIndices.has(si) || pillBackdropToTexts.has(si)) continue;
       const sh = drawSpaceShapes[si];
       const shKind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
-      if (!shKind || shKind === 'text' || shKind === 'badge' || shKind === 'line') continue;
+      if (shKind === 'text' && (sh.text || '').trim()) {
+        const tb = shapePixelBoxes[si];
+        if (tb && tb.w >= 12 && tb.h >= 10) {
+          siblingBackMidTextBoxes.push({ x: tb.x, y: tb.y, w: tb.w, h: tb.h });
+        }
+        continue;
+      }
+      if (!shKind || shKind === 'badge' || shKind === 'line') continue;
       if (sh.layer === 'hud_overlay' || sh.layer === 'foreground' || (typeof sh.zIndex === 'number' && sh.zIndex >= 50)) continue;
       const shMeta = sh as BlueprintCustomShape & { name?: string; label?: string };
       const roleMeta = `${sh.id || ''} ${sh.partRole || ''} ${shMeta.name || ''} ${shMeta.label || ''}`;
@@ -29082,7 +29424,7 @@ function drawBackgroundCustomShapes(
       backMidShapeObstacles.length > 0
         ? [...(stageLayoutCtx?.obstacleBoxes || []), ...backMidShapeObstacles]
         : stageLayoutCtx?.obstacleBoxes || [];
-    const fittedHudShapes = applyAtomicPillTextSafeFit(layerIndices, mergedHudObstacles);
+    const fittedHudShapes = applyAtomicPillTextSafeFit(layerIndices, mergedHudObstacles, siblingBackMidTextBoxes);
     drawClampedCustomShapes(ctx, fittedHudShapes, {
       ...drawOpts,
       safeTextYRange: undefined,
@@ -29223,6 +29565,7 @@ function drawExtendedStyleCharacter2D(
     handGesture?: BlueprintHandGesture;
     expression: BlueprintCharacterExpression;
     facialExpression?: BlueprintFacialExpression;
+    expressionPose?: BlendedExpressionPose;
     isMeditating: boolean;
     isSeated: boolean;
     isWalking: boolean;
@@ -29282,6 +29625,7 @@ function drawExtendedStyleCharacter2D(
     handGesture = 'none',
     expression,
     facialExpression,
+    expressionPose,
     isMeditating,
     isSeated,
     isWalking,
@@ -30607,6 +30951,7 @@ function drawExtendedStyleCharacter2D(
       yawCos,
       expression,
       facialExpression,
+      expressionPose,
       eyebrowAngle: spec.eyebrowAngle,
       eyeOpenness: spec.eyeOpenness,
       eyeLookX: spec.eyeLookX,
@@ -32537,6 +32882,56 @@ function drawBlueprintProp2D(
       break;
     }
 
+    case 'wallet': {
+      // Crisp cel-shaded leather bifold wallet with peeking green banknote & brass snap clasp
+      ctx.save();
+      const ww = r * 1.18;
+      const wh = r * 0.74;
+      const wy = -wh * 0.36;
+      // Peeking banknote inside top fold
+      ctx.fillStyle = '#22C55E';
+      ctx.strokeStyle = '#14532D';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-ww * 0.42, wy - wh * 0.22, ww * 0.74, wh * 0.38, 3);
+      ctx.fill();
+      ctx.stroke();
+      // Main leather body
+      const wGrad = ctx.createLinearGradient(-ww * 0.5, wy, ww * 0.5, wy + wh);
+      wGrad.addColorStop(0, '#92400E');
+      wGrad.addColorStop(0.55, '#78350F');
+      wGrad.addColorStop(1, '#451A03');
+      ctx.fillStyle = wGrad;
+      ctx.strokeStyle = '#290E02';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-ww * 0.5, wy, ww, wh, 6);
+      ctx.fill();
+      ctx.stroke();
+      // Stitching inset
+      ctx.strokeStyle = '#D97706';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.roundRect(-ww * 0.44, wy + 4, ww * 0.88, wh - 8, 4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Strap & brass button clasp
+      ctx.fillStyle = '#5C280C';
+      ctx.strokeStyle = '#290E02';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(ww * 0.14, wy + wh * 0.34, ww * 0.38, wh * 0.30, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(ww * 0.28, wy + wh * 0.49, Math.max(2.5, r * 0.08), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      break;
+    }
+
     case 'coins': {
       // Gleaming 3D metallic gold coin stack with cylindrical thickness, beveled rim & crisp mint emblem
       ctx.fillStyle = 'rgba(2, 6, 23, 0.30)';
@@ -34129,17 +34524,18 @@ function drawBlueprintProp2D(
       ctx.fill();
       ctx.stroke();
 
-      // Glowing golden-amber LED time digits
+      // Crisp golden-amber LED time digits (zero shadowBlur for razor-sharp H.264 4:2:0 legibility)
       const blinkColon = Math.floor(globalSec * 2) % 2 === 0;
       const ledText = blinkColon ? displayTime : displayTime.replace(':', ' ');
       ctx.font = `800 ${Math.round(r * 0.48)}px "JetBrains Mono", "Plus Jakarta Sans", monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.shadowColor = '#F59E0B';
-      ctx.shadowBlur = 12;
+      ctx.strokeStyle = '#0B1120';
+      ctx.lineWidth = Math.max(1.5, r * 0.06);
+      ctx.lineJoin = 'round';
+      ctx.strokeText(ledText, 0, r * 0.03, r * 1.36);
       ctx.fillStyle = '#FEF08A';
       ctx.fillText(ledText, 0, r * 0.03, r * 1.36);
-      ctx.shadowBlur = 0;
 
       // Clock stand feet
       ctx.fillStyle = '#D97706';
@@ -38192,6 +38588,21 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         (sh) => typeof sh.parallaxSpeed === 'number' && Number.isFinite(sh.parallaxSpeed),
       ),
   );
+  const isPracticalDaylight =
+    shot.lightingMood === 'daylight' ||
+    shot.lightingMood === 'golden_hour' ||
+    (shot.lightingMood !== 'dramatic_night' &&
+      shot.lightingMood !== 'neon' &&
+      bg !== 'cosmos' &&
+      bg !== 'home_living' &&
+      bg !== 'study_room');
+  const practicalSceneLights: PracticalSceneLight[] = extractPracticalSceneLights(
+    shot,
+    bg,
+    width,
+    height,
+    isPracticalDaylight,
+  );
   const hasFgCoverBgShapes = Boolean(
     shot.backgroundShapes &&
       shot.backgroundShapes.some(
@@ -38213,10 +38624,10 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     rimIntensity: shot.rimLightIntensity ?? 0.72,
     isDaylight: true,
   };
-  const renderBgStage = (bgCtx: CanvasRenderingContext2D) => {
+  const renderBgStage = (bgCtx: CanvasRenderingContext2D): ReturnType<typeof drawBlueprintBackground> => {
     bgCtx.save();
     applyCinematicCameraTransform(bgCtx, camFrame, camFrame.bgScale, 0.42);
-    bgLighting = drawBlueprintBackground(
+    const localBgLighting = drawBlueprintBackground(
       bgCtx,
       width,
       height,
@@ -38241,11 +38652,11 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     );
     bgCtx.restore();
     // Sync non-parallax background custom shapes shading to real resolved sky lighting
-    bgVolumetricOpts.rimColor = bgLighting.rimColor;
-    bgVolumetricOpts.isDaylight = bgLighting.isDaylight;
+    bgVolumetricOpts.rimColor = localBgLighting.rimColor;
+    bgVolumetricOpts.isDaylight = localBgLighting.isDaylight;
     if (shot.backgroundShapes && shot.backgroundShapes.length > 0 && !hasExplicitBgParallax) {
       const hasTopBadge = Boolean(
-        shot.badge && shot.badge.trim() && !/^(?:shot|scene)\s*\d+$/i.test(shot.badge.trim()),
+        shot.badge && shot.badge.trim() && !SHOT_SCENE_BADGE_RE.test(shot.badge.trim()),
       );
       bgCtx.save();
       applyCinematicCameraTransform(bgCtx, camFrame, camFrame.stageScale);
@@ -38285,12 +38696,52 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       );
       bgCtx.restore();
     }
+    // Draw soft feathered warm lamp & cool window light pools AFTER back_mid walls/floors
+    // so BOTH preset rooms and custom JSON (`blank_canvas`) rooms show practical light locked to camera!
+    if (practicalSceneLights.length > 0) {
+      const poolHorizonY = Math.max(
+        height * 0.34,
+        Math.min(height * 0.86, height * 0.63 + (camFrame.horizonShiftPx ?? 0)),
+      );
+      bgCtx.save();
+      applyCinematicCameraTransform(bgCtx, camFrame, camFrame.stageScale);
+      drawPracticalRoomLightPools(bgCtx, practicalSceneLights, width, height, poolHorizonY);
+      bgCtx.restore();
+    }
+    return localBgLighting;
   };
-  if (camFrame.dofBlurBgPx > 0.45) {
-    renderWithMobileSafeBlur(ctx, width, height, camFrame.dofBlurBgPx, renderBgStage);
-  } else {
-    renderBgStage(ctx);
+  const staticBgBakeEligible =
+    !hasExplicitBgParallax &&
+    bg !== 'cosmos' &&
+    bg !== 'abstract_glow' &&
+    (!shot.backgroundShapes ||
+      shot.backgroundShapes.length === 0 ||
+      areBackgroundShapesStaticForBake(shot.backgroundShapes));
+  let lightHash = '';
+  for (let i = 0; i < practicalSceneLights.length; i++) {
+    const l = practicalSceneLights[i];
+    lightHash += `${l.kind[0]}${Math.round(l.x)},${Math.round(l.y)},${l.color};`;
   }
+  const staticBgBakeKey = `${getStaticBgBakeShotToken(shot)}|${bg}|${primaryBg}|${secondaryBg}|${accentColor}|${metallicAccent}|${shot.lightingMood || ''}|${effectiveGlowIntensity.toFixed(2)}|${effectiveSceneRenderMode}|${brandName}|${shot.hideHud ? 1 : 0}|${shot.hideCaption ? 1 : 0}|${shot.backgroundShapes?.length || 0}|${lightHash}`;
+  bgLighting = renderCachedStaticBackgroundStage(ctx, {
+    key: staticBgBakeKey,
+    width,
+    height,
+    cam: {
+      stageScale: camFrame.stageScale,
+      bgScale: camFrame.bgScale,
+      offsetX: camFrame.offsetX,
+      offsetY: camFrame.offsetY,
+      orbitDeg: camFrame.orbitDeg,
+      pitchDeg: camFrame.pitchDeg,
+      rotationRad: camFrame.rotationRad,
+      dofBlurPx: camFrame.dofBlurBgPx,
+    },
+    enabled: staticBgBakeEligible,
+    drawBg: renderBgStage,
+  });
+  bgVolumetricOpts.rimColor = bgLighting.rimColor;
+  bgVolumetricOpts.isDaylight = bgLighting.isDaylight;
 
   const resolvedShotCanvasGradient = normalizeUniversalBlueprintGradient(shot.canvasGradient);
   const skyLightPalette = deriveSkyLightPalette(
@@ -38322,12 +38773,21 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     !isPureWhiteBlankCanvas
       ? { ...resolvedMoodLighting, rimColor: skyLightPalette.dominantLightColor }
       : resolvedMoodLighting;
+  const sceneThreePointLighting = resolveThreePointLighting({
+    shotLighting: shot.lighting,
+    moodRimColor: effectiveLighting.rimColor,
+    isDaylight: effectiveLighting.isDaylight,
+    lightDir: shotLightDir,
+    legacyRimIntensity: shot.rimLightIntensity,
+    legacyShadowOpacity: shot.shadowOpacity,
+    renderMode: effectiveSceneRenderMode,
+  });
   const sceneVolumetricOpts: VolumetricShadingOptions = {
     enabled: effectiveSceneRenderMode === 'volumetric_25d',
     lightDir: shotLightDir,
     orbitDeg: camFrame.orbitDeg,
     pitchDeg: camFrame.pitchDeg,
-    rimColor: effectiveLighting.rimColor,
+    rimColor: sceneThreePointLighting.rimColor,
     rimIntensity: shot.rimLightIntensity ?? 0.72,
     isDaylight: effectiveLighting.isDaylight,
   };
@@ -38340,7 +38800,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     shot.backgroundShapes && shot.backgroundShapes.length > 0 && hasExplicitBgParallax
       ? (() => {
           const hasTopBadge = Boolean(
-            shot.badge && shot.badge.trim() && !/^shot\s*\d+$/i.test(shot.badge.trim()),
+            shot.badge && shot.badge.trim() && !SHOT_ONLY_BADGE_RE.test(shot.badge.trim()),
           );
           const depthDriftFactor = Math.max(0.55, camFrame.parallaxBoost || 1.0);
           const moveName = (shot.cameraMove || 'slow_dolly').toLowerCase();
@@ -38456,7 +38916,11 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     accent: accentColor,
     metallic: metallicAccent,
   });
-  if (effectiveVolumetricLayers > 0 && !isPureWhiteBlankCanvas) {
+  if (
+    effectiveVolumetricLayers > 0 &&
+    !isPureWhiteBlankCanvas &&
+    !(practicalSceneLights.length > 0 && effectiveLightingMood && effectiveLightingMood !== 'auto')
+  ) {
     drawVolumetricLightShafts(ctx, {
       width,
       height,
@@ -38756,13 +39220,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           : isPortrait
             ? height * 0.85
             : height * 0.84;
-  // Built-in scenic backgrounds paint their horizon line at ~0.72H; keep grounded feet strictly
-  // inside the floor plane (never floating in the sky during camera zoom-ins!).
+  // Built-in scenic backgrounds paint their horizon line at ~0.63H; keep grounded feet strictly
+  // inside the floor plane (giving a realistic ~16–19% floor band above bottom captions).
   const hasScenicHorizonFloor =
     !_insideSplitPanel &&
     bg !== 'blank_canvas' &&
     !BUILTIN_BACKGROUND_PALETTES[bg]?.useGlobalBg;
-  const minGroundHorizonFloorY = hasScenicHorizonFloor ? height * 0.738 : undefined;
+  const minGroundHorizonFloorY = hasScenicHorizonFloor ? height * 0.648 : undefined;
   // When explicit `cameraKeyframes` are active, keep stage anchors in true world coordinates
   // so close-up zooms frame the character instead of inverse-projecting/shrinking `footY` against the zoom!
   const safeStageLeftX = camFrame.hasCameraKeyframes ? safeScreenLeftX : Math.max(0, screenToStageX(safeScreenLeftX));
@@ -38898,20 +39362,22 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     _insideSplitPanel && _splitPanelSafeBounds
       ? !_splitPanelSafeBounds.touchesOuterBottomCaption || Boolean(shot.hideCaption)
       : Boolean(shot.hideCaption);
-  const dialogueTextsForClamp = Array.isArray(shot.dialogueTurns)
-    ? shot.dialogueTurns.map((t) => String(t?.text || '').trim()).filter(Boolean)
-    : [];
-  const captionTextCandidates = Array.from(
-    new Set(
-      [
-        String(captionClearanceText || '').trim(),
-        ...dialogueTextsForClamp,
-        String(shot.captionText || '').trim(),
-        String(shot.narration || '').trim(),
-        String((shot as { text?: string }).text || '').trim(),
-      ].filter(Boolean),
-    ),
-  );
+  const captionTextCandidates: string[] = [];
+  const pushUniqueCaptionCandidate = (val: unknown) => {
+    const trimmed = String(val || '').trim();
+    if (trimmed && !captionTextCandidates.includes(trimmed)) {
+      captionTextCandidates.push(trimmed);
+    }
+  };
+  pushUniqueCaptionCandidate(captionClearanceText);
+  if (Array.isArray(shot.dialogueTurns)) {
+    for (let ti = 0; ti < shot.dialogueTurns.length; ti++) {
+      pushUniqueCaptionCandidate(shot.dialogueTurns[ti]?.text);
+    }
+  }
+  pushUniqueCaptionCandidate(shot.captionText);
+  pushUniqueCaptionCandidate(shot.narration);
+  pushUniqueCaptionCandidate((shot as { text?: string }).text);
   const peakCaptionTextForClamp = captionTextCandidates.reduce(
     (longest, cand) => (cand.length > longest.length ? cand : longest),
     '',
@@ -39010,7 +39476,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       return Math.min(na.length, nb.length) >= 4 && (na.includes(nb) || nb.includes(na));
     };
     const topBrandCmp = !hideHudMode ? brandName.trim() : '';
-    const footerCmp = !hideHudMode ? String((shot as { footerHandle?: string }).footerHandle || brandName || '').trim() : '';
+    const footerCmp = !hideHudMode ? String((shot as { footerHandle?: string }).footerHandle || '').trim() : '';
     const hasHudBadge = !shot.hideHud && Boolean(shot.badge && shot.badge.trim() && !/^(?:shot|scene)\s*\d+$/i.test(shot.badge.trim()));
     const hasHudTitle = !shot.hideHud && !shot.hideTitle && Boolean(shot.title && shot.title.trim() && !/^(?:shot|scene)\s*\d+$/i.test(shot.title.trim()));
     const baseSafeTop =
@@ -39730,7 +40196,11 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         .filter((x): x is { index: number; dev: string } => Boolean(x))
         .sort((a, b) => a.index - b.index);
       if (matchedPlanets.length > 0) {
-        const uniqueDevs = Array.from(new Set(matchedPlanets.map((p) => p.dev))).slice(0, 4);
+        const uniqueDevs: string[] = [];
+        for (let pi = 0; pi < matchedPlanets.length && uniqueDevs.length < 4; pi++) {
+          const dev = matchedPlanets[pi].dev;
+          if (!uniqueDevs.includes(dev)) uniqueDevs.push(dev);
+        }
         kundaliPlanetMarker = uniqueDevs.join(' + ');
       } else if (shot.highlightCallout && shot.highlightCallout.trim().length <= 12) {
         kundaliPlanetMarker = shot.highlightCallout.trim();
@@ -41673,7 +42143,17 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
 
     const clampedExplicitH = jsonCharH !== undefined ? Math.min(availCharHeight, jsonCharH) : undefined;
     const clampedExplicitW = jsonCharW !== undefined ? Math.min(availHalfW * 2, jsonCharW) : undefined;
-    const headFlipSign = effectiveCharSpec.facing === 'left' ? -1 : 1;
+    const headTurnXf = computeCharacterTurnTransform({
+      facing: effectiveCharSpec.facing,
+      pose: effectiveCharSpec.pose,
+      action: effectiveCharSpec.action,
+      turnDeg: effectiveCharSpec.turnDeg,
+      turnYaw: effectiveCharSpec.turnYaw,
+      sceneProgress,
+      globalSec: globalSec + idx * 0.45,
+      charIndex: idx,
+    });
+    const headFlipSign = headTurnXf.flipX;
     const headProfileNarrow =
       effectiveCharSpec.pose === 'side_profile' ||
       ((effectiveCharSpec.pose as string | undefined) !== 'front_view' &&
@@ -42434,23 +42914,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     );
     const skyZoneMaxCenterY = height * 0.34;
     const minCrownGapPx = 16;
-    const floatingPropTypeSet = new Set([
-      'kundali_wheel',
-      'surya_yantra',
-      'moon_phase',
-      'chart',
-      'clock',
-      'sparkles',
-      'star_icon',
-      'lightbulb',
-      'compass',
-      'book',
-      'scroll',
-      'lotus',
-      'coins',
-      'trophy',
-      'gift_box',
-    ]);
+    const floatingPropTypeSet = FLOATING_PROP_TYPE_SET;
     for (const rp of resolvedProps) {
       if (
         rp.prop.attachTo ||
@@ -43656,29 +44120,86 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       if (effectiveCharOpacity > 0.02) {
         for (let cIdx = 0; cIdx < solvedChars.length; cIdx++) {
           const sc = solvedChars[cIdx];
-          if (sc.effectiveCharSpec.walkOnWater !== true) continue;
           if (sc.cx < waterLeftPx - width * 0.08 || sc.cx > waterRightPx + width * 0.08) continue;
-          if (sc.charFootY < waterTopPx - height * 0.08 || sc.charFootY > waterBotPx) continue;
-          drawWaterSurfaceReflection(ctx, {
-            x: sc.cx,
-            waterTopY: waterTopPx,
-            waterBottomY: waterBotPx,
-            anchorY: Math.max(waterTopPx + 2, sc.charFootY + 2),
-            widthPx: Math.max(32, 64 * sc.finalCharScale),
-            heightPx: Math.max(40, 120 * sc.finalCharScale),
-            color:
-              sc.effectiveCharSpec.outfitColor ||
-              sc.effectiveCharSpec.topColor ||
-              effectiveLighting.rimColor ||
-              '#CBD5E1',
-            globalSec,
-            waveSpeed: shotWaterAnalysis.deformSpeed,
-            intensity: 0.22 * effectiveCharOpacity,
-            kind: 'character',
-          });
+          if (sc.charFootY < waterTopPx - height * 0.12 || sc.charFootY > waterBotPx) continue;
+          const reflTint =
+            sc.effectiveCharSpec.outfitColor ||
+            sc.effectiveCharSpec.topColor ||
+            effectiveLighting.rimColor ||
+            '#CBD5E1';
+          if (sc.effectiveCharSpec.walkOnWater === true) {
+            drawWaterSurfaceReflection(ctx, {
+              x: sc.cx,
+              waterTopY: waterTopPx,
+              waterBottomY: waterBotPx,
+              anchorY: Math.max(waterTopPx + 2, sc.charFootY + 2),
+              widthPx: Math.max(32, 64 * sc.finalCharScale),
+              heightPx: Math.max(40, 120 * sc.finalCharScale),
+              color: reflTint,
+              globalSec,
+              waveSpeed: shotWaterAnalysis.deformSpeed,
+              intensity: 0.22 * effectiveCharOpacity,
+              kind: 'character',
+            });
+          } else if (sc.effectiveCharSpec.floating !== true && sc.effectiveCharSpec.action !== 'flying') {
+            drawSceneEntityWaterReflection(ctx, {
+              x: sc.cx,
+              surfaceY: Math.max(waterTopPx + 2, sc.charFootY + 2),
+              bandTopY: waterTopPx,
+              bandBottomY: waterBotPx,
+              entityWidthPx: Math.max(32, 68 * sc.finalCharScale),
+              entityHeightPx: Math.max(64, 150 * sc.finalCharScale),
+              tintColor: reflTint,
+              shimmerColor: effectiveLighting.rimColor || '#E0F2FE',
+              globalSec,
+              waveSpeed: shotWaterAnalysis.deformSpeed,
+              maxAlpha: 0.16 * effectiveCharOpacity,
+              seed: cIdx + 1,
+            });
+          }
         }
       }
       ctx.restore();
+    }
+  } else if (fgAlpha > 0.02 && effectiveCharOpacity > 0.02) {
+    // Lightweight glossy/wet floor reflections on rain, neon cyber, temple ghat, or river/lake presets (`globalAlpha <= 0.15`, zero blur)
+    const isGlossyFloorScene =
+      shot.ambientEffect === 'rain' ||
+      shot.lightingMood === 'neon' ||
+      /(?:cyber|neon|rain|wet|glossy|mirror|lake|river|ghat|pond|pool)/i.test(
+        `${bg} ${shot.customScenePrompt || ''} ${shot.terrainStyle || ''} ${shot.title || ''} ${shot.narration || ''}`,
+      );
+    if (isGlossyFloorScene) {
+      const floorTopPx = Math.max(height * 0.56, footY - height * 0.03);
+      const floorBotPx = height;
+      if (floorBotPx - floorTopPx > 14) {
+        ctx.save();
+        ctx.globalAlpha *= fgAlpha;
+        for (let cIdx = 0; cIdx < solvedChars.length; cIdx++) {
+          const sc = solvedChars[cIdx];
+          if (sc.effectiveCharSpec.floating === true || sc.effectiveCharSpec.action === 'flying') continue;
+          if (sc.charFootY < floorTopPx - height * 0.08 || sc.charFootY > floorBotPx) continue;
+          drawSceneEntityWaterReflection(ctx, {
+            x: sc.cx,
+            surfaceY: sc.charFootY + 3,
+            bandTopY: floorTopPx,
+            bandBottomY: floorBotPx,
+            entityWidthPx: Math.max(30, 64 * sc.finalCharScale),
+            entityHeightPx: Math.max(58, 138 * sc.finalCharScale),
+            tintColor:
+              sc.effectiveCharSpec.outfitColor ||
+              sc.effectiveCharSpec.topColor ||
+              effectiveLighting.rimColor ||
+              '#94A3B8',
+            shimmerColor: shot.lightingMood === 'neon' ? '#67E8F9' : effectiveLighting.rimColor || '#E2E8F0',
+            globalSec,
+            waveSpeed: shot.ambientEffect === 'rain' ? 3.2 : 1.9,
+            maxAlpha: 0.14 * effectiveCharOpacity,
+            seed: cIdx + 3,
+          });
+        }
+        ctx.restore();
+      }
     }
   }
 
@@ -43693,6 +44214,29 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       dy: (camFrame.pitchDeg || 0) * (height * 0.0014) * depthRel,
     };
   };
+
+  // Mobile-safe hero-only 3-point lighting cap (active speaker + primary hero, max 2 chars/frame)
+  const heroLightingIndices = selectHeroLightingIndices(
+    characters.map((c, cIdx) => ({
+      zLayer: c?.zLayer,
+      scale: c?.scale,
+      isCrowdHero: Boolean(cIdx === activeSpeakerIndex || c?.zLayer === 'front'),
+    })),
+    activeSpeakerIndex,
+    sceneThreePointLighting.heroOnlyRim,
+    2,
+  );
+  const exprTurnCount = Array.isArray(shot.dialogueTurns) ? shot.dialogueTurns.length : 0;
+  const exprShotDurSec =
+    typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0.05
+      ? shot.durationSec
+      : 4.5;
+  const exprTransitionElapsedSec =
+    dialogueTurnResolution.turnIndex > 0 && exprTurnCount > 0
+      ? dialogueTurnResolution.turnLocalProgress * (exprShotDurSec / exprTurnCount)
+      : localSec;
+  const activeTurnEmotion = dialogueTurnResolution.turn?.emotion;
+  const prevTurnEmotion = dialogueTurnResolution.prevTurn?.emotion;
 
   for (const item of stageQueue) {
     if (item.kind === 'prop_behind' && item.rp) {
@@ -43750,7 +44294,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
             footY: rp.py,
             radiusX: rp.propSize * 0.56 * largeShadowScale,
             radiusY: Math.max(6, rp.propSize * 0.085),
-            opacityMultiplier: (shot.shadowOpacity ?? 0.66) * 0.92,
+            opacityMultiplier: (shot.shadowOpacity ?? 0.72),
             altitudeRatio: 0,
             isDaylight: effectiveLighting.isDaylight,
             lightDir: shotLightDir,
@@ -43780,6 +44324,20 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           isMoving: rp.isMoving,
           volumetricOpts: sceneVolumetricOpts,
         });
+        if (isHeroCelShadedPropKind(rp.prop.type) && !propInWater) {
+          const celScale = Math.max(0.5, Math.min(2.2, rp.prop.scale ?? 1));
+          drawPropTwoToneCelOverlay(ctx, {
+            cx: rp.px,
+            cy: rp.py - rp.propSize * 0.42 * celScale,
+            halfW: rp.propSize * 0.56 * celScale,
+            halfH: rp.propSize * 0.42 * celScale,
+            lightDir: shotLightDir,
+            keyColor: effectiveLighting.isDaylight ? '#FFF7ED' : '#FDE68A',
+            rimColor: sceneThreePointLighting.rimColor || '#38BDF8',
+            shadeOpacity: 0.16,
+            highlightOpacity: 0.13,
+          });
+        }
         ctx.restore();
       } else {
         ctx.save();
@@ -43787,18 +44345,38 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ctx.translate(depthDx, depthDy);
         }
         ctx.globalAlpha *= fgAlpha;
-        if (rp.isGroundedSurface && !propInWater && !rp.prop.trajectory) {
+        const shouldDrawSmallGroundedShadow =
+          (rp.isGroundedSurface ||
+            (rp.py >= (minGroundHorizonFloorY ?? height * 0.648) &&
+              rp.prop.floating !== true &&
+              !rp.prop.attachTo)) &&
+          !propInWater &&
+          !rp.prop.trajectory;
+        if (shouldDrawSmallGroundedShadow) {
           const surfScale = Math.max(0.45, Math.min(2.4, rp.prop.scale ?? 1));
+          const footRatio = String(rp.prop.type || '').toLowerCase() === 'wallet' ? 0.215 : 0.30;
+          const shFootY = rp.py + rp.propSize * footRatio * surfScale;
+          const shRx = rp.propSize * 0.42 * surfScale;
+          const shRy = Math.max(5, rp.propSize * 0.09 * surfScale);
           drawStudioGroundContactShadow(ctx, {
             x: rp.px,
-            footY: rp.py + rp.propSize * 0.30 * surfScale,
-            radiusX: rp.propSize * 0.42 * surfScale,
-            radiusY: Math.max(5, rp.propSize * 0.09 * surfScale),
-            opacityMultiplier: (shot.shadowOpacity ?? 0.58) * 0.9,
+            footY: shFootY,
+            radiusX: shRx,
+            radiusY: shRy,
+            opacityMultiplier: (shot.shadowOpacity ?? 0.70),
             altitudeRatio: 0,
             isDaylight: effectiveLighting.isDaylight,
             lightDir: shotLightDir,
           });
+          // Tight inner AO ellipse anchoring small grounded props (wallet, box, etc.) cleanly to floor
+          ctx.save();
+          ctx.fillStyle = effectiveLighting.isDaylight
+            ? 'rgba(15, 23, 42, 0.46)'
+            : 'rgba(2, 6, 23, 0.58)';
+          ctx.beginPath();
+          ctx.ellipse(rp.px, shFootY, shRx * 0.62, Math.max(2.5, shRy * 0.48), 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
         if (rp.prop.physics) {
           ctx.translate(rp.px, rp.py);
@@ -43841,6 +44419,20 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           cameraOrbitDeg: camFrame.orbitDeg,
           volumetricOpts: sceneVolumetricOpts,
         });
+        if (isHeroCelShadedPropKind(rp.prop.type) && !propInWater) {
+          const celScale = Math.max(0.45, Math.min(2.2, rp.prop.scale ?? 1));
+          drawPropTwoToneCelOverlay(ctx, {
+            cx: rp.px,
+            cy: rp.py,
+            halfW: rp.propSize * 0.36 * celScale,
+            halfH: rp.propSize * 0.34 * celScale,
+            lightDir: shotLightDir,
+            keyColor: effectiveLighting.isDaylight ? '#FFF7ED' : '#FDE68A',
+            rimColor: sceneThreePointLighting.rimColor || '#38BDF8',
+            shadeOpacity: 0.15,
+            highlightOpacity: 0.12,
+          });
+        }
         ctx.restore();
       }
     } else if (item.kind === 'prop_front' && item.rp) {
@@ -43924,18 +44516,38 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ctx.rect(rp.px - sideClipHalfW, item.clipTopY, sideClipHalfW * 2, Math.max(height * 0.65, rp.propSize * 2));
           ctx.clip();
         }
-        if (rp.isGroundedSurface && !propFrontInWater && !rp.prop.trajectory && item.clipTopY === undefined) {
+        const shouldDrawFrontSmallShadow =
+          (rp.isGroundedSurface ||
+            (rp.py >= (minGroundHorizonFloorY ?? height * 0.648) &&
+              rp.prop.floating !== true &&
+              !rp.prop.attachTo)) &&
+          !propFrontInWater &&
+          !rp.prop.trajectory &&
+          item.clipTopY === undefined;
+        if (shouldDrawFrontSmallShadow) {
           const surfScale = Math.max(0.45, Math.min(2.4, rp.prop.scale ?? 1));
+          const footRatio = String(rp.prop.type || '').toLowerCase() === 'wallet' ? 0.215 : 0.30;
+          const shFootY = rp.py + rp.propSize * footRatio * surfScale;
+          const shRx = rp.propSize * 0.42 * surfScale;
+          const shRy = Math.max(5, rp.propSize * 0.09 * surfScale);
           drawStudioGroundContactShadow(ctx, {
             x: rp.px,
-            footY: rp.py + rp.propSize * 0.30 * surfScale,
-            radiusX: rp.propSize * 0.42 * surfScale,
-            radiusY: Math.max(5, rp.propSize * 0.09 * surfScale),
-            opacityMultiplier: (shot.shadowOpacity ?? 0.58) * 0.9,
+            footY: shFootY,
+            radiusX: shRx,
+            radiusY: shRy,
+            opacityMultiplier: (shot.shadowOpacity ?? 0.70),
             altitudeRatio: 0,
             isDaylight: effectiveLighting.isDaylight,
             lightDir: shotLightDir,
           });
+          ctx.save();
+          ctx.fillStyle = effectiveLighting.isDaylight
+            ? 'rgba(15, 23, 42, 0.46)'
+            : 'rgba(2, 6, 23, 0.58)';
+          ctx.beginPath();
+          ctx.ellipse(rp.px, shFootY, shRx * 0.62, Math.max(2.5, shRy * 0.48), 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
         drawBlueprintProp2D(ctx, {
           x: rp.px,
@@ -43973,6 +44585,24 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           volumetricOpts: sceneVolumetricOpts,
           layerPass: typeof item.clipTopY === 'number' ? 'front_overlay' : undefined,
         });
+        if (
+          isHeroCelShadedPropKind(rp.prop.type) &&
+          !propFrontInWater &&
+          item.clipTopY === undefined
+        ) {
+          const celScale = Math.max(0.45, Math.min(2.2, rp.prop.scale ?? 1));
+          drawPropTwoToneCelOverlay(ctx, {
+            cx: rp.px,
+            cy: rp.py,
+            halfW: rp.propSize * 0.36 * celScale,
+            halfH: rp.propSize * 0.34 * celScale,
+            lightDir: shotLightDir,
+            keyColor: effectiveLighting.isDaylight ? '#FFF7ED' : '#FDE68A',
+            rimColor: sceneThreePointLighting.rimColor || '#38BDF8',
+            shadeOpacity: 0.15,
+            highlightOpacity: 0.12,
+          });
+        }
         ctx.restore();
       }
     } else if (item.kind === 'character' && item.sc) {
@@ -44057,6 +44687,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           canvasHeight: height,
           cameraOrbitDeg: camFrame.orbitDeg,
           volumetricOpts: sceneVolumetricOpts,
+          threePointLighting: resolveCharacterPracticalLighting(
+            sceneThreePointLighting,
+            cx,
+            charFootY - 82 * finalCharScale,
+            practicalSceneLights,
+            width,
+            height,
+          ),
+          isHeroLightingTarget: heroLightingIndices.has(idx),
+          expressionTransitionElapsedSec: exprTransitionElapsedSec,
+          activeTurnEmotion: isActiveSpeaker ? activeTurnEmotion : undefined,
+          prevTurnEmotion: isActiveSpeaker ? prevTurnEmotion : undefined,
         });
         ctx.restore();
       } else if (waterClipMetrics) {
@@ -44112,6 +44754,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           travelDisplacementPx: item.sc.travelDisplacementPx,
           cameraOrbitDeg: camFrame.orbitDeg,
           volumetricOpts: sceneVolumetricOpts,
+          threePointLighting: resolveCharacterPracticalLighting(
+            sceneThreePointLighting,
+            cx,
+            charFootY - 82 * finalCharScale,
+            practicalSceneLights,
+            width,
+            height,
+          ),
+          isHeroLightingTarget: heroLightingIndices.has(idx),
+          expressionTransitionElapsedSec: exprTransitionElapsedSec,
+          activeTurnEmotion: isActiveSpeaker ? activeTurnEmotion : undefined,
+          prevTurnEmotion: isActiveSpeaker ? prevTurnEmotion : undefined,
           waterSubmersion: {
             active: true,
             isSwimming: isSwimChar,
@@ -44155,13 +44809,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         drawBlueprintCharacter2D(ctx, {
           cx,
           footY: renderFootY,
-          groundFootY:
-            vehicleSeatMount ||
-            effectiveCharSpec.pose === 'seated' ||
-            effectiveCharSpec.action === 'driving' ||
-            effectiveCharSpec.lockFeetToGround === false
-              ? charFootY
-              : Math.max(charFootY, footY),
+          groundFootY: charFootY,
           preAppliedJumpLiftY: true,
           scale: finalCharScale,
           spec: effectiveCharSpec,
@@ -44197,6 +44845,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           cameraOrbitDeg: camFrame.orbitDeg,
           vehicleSeatMount,
           volumetricOpts: sceneVolumetricOpts,
+          threePointLighting: resolveCharacterPracticalLighting(
+            sceneThreePointLighting,
+            cx,
+            charFootY - 82 * finalCharScale,
+            practicalSceneLights,
+            width,
+            height,
+          ),
+          isHeroLightingTarget: heroLightingIndices.has(idx),
+          expressionTransitionElapsedSec: exprTransitionElapsedSec,
+          activeTurnEmotion: isActiveSpeaker ? activeTurnEmotion : undefined,
+          prevTurnEmotion: isActiveSpeaker ? prevTurnEmotion : undefined,
           ...(showWalkOnWaterRipples && shotWaterAnalysis
             ? {
                 waterSubmersion: {
@@ -44591,12 +45251,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       }> = [];
 
       for (const { sc, pillName, ownerIdx } of visibleWorldPillEntries) {
-        const minFontPx = worldCrowdCount >= 6 ? (isPortrait ? 11 : 12) : 13;
-        const maxFontPx = worldCrowdCount >= 10 ? 14 : worldCrowdCount >= 6 ? 15 : 17;
+        const minFontPx = worldCrowdCount >= 6 ? (isPortrait ? 11 : 12) : 18;
+        const maxFontPx = worldCrowdCount >= 10 ? 14 : worldCrowdCount >= 6 ? 15 : 22;
         const effVisualScale = Math.min(1.15, Math.max(0.88, sc.finalCharScale));
         const baseFontPx = Math.max(
           minFontPx,
-          Math.min(maxFontPx, Math.round(14 * effVisualScale * worldCrowdDensity)),
+          Math.min(maxFontPx, Math.round((worldCrowdCount >= 6 ? 14 : 19) * effVisualScale * worldCrowdDensity)),
         );
         const screenFontPx = isCompactWorldThumb
           ? Math.max(3, Math.round(baseFontPx * worldThumbScale))
@@ -44686,8 +45346,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         const clearancePx = isCompactWorldThumb
           ? Math.max(3, Math.round(14 * worldThumbScale))
           : hasTallHeadgear
-            ? 16
-            : 14;
+            ? 22
+            : 20;
         const worldClearance = clearancePx * invCamScale;
 
         const dDx = sc.depthParallaxDx || 0;
@@ -45086,19 +45746,58 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
             : Math.round(width * 0.95),
         obstacleBoxes: hudStageObstacles,
         topBrandText: !shot.hideHud ? brandName : '',
-        footerBrandText: !shot.hideHud ? ((shot as { footerHandle?: string }).footerHandle || brandName) : '',
+        footerBrandText: !shot.hideHud ? String((shot as { footerHandle?: string }).footerHandle || '').trim() : '',
         clipDecorBelowY: !shot.hideHud && topHeaderClearY > 0 ? topHeaderClearY + 8 : undefined,
       },
     );
   }
 
+  // Shared screen-space safe bounds computed once per frame for both `4d-pills` and `4e. speech bubbles`
+  const bubbleSafeMinX =
+    _insideSplitPanel && _splitPanelSafeBounds
+      ? Math.round(_splitPanelSafeBounds.safeLeftX)
+      : Math.max(12, Math.round(width * 0.04));
+  const bubbleSafeMaxX =
+    _insideSplitPanel && _splitPanelSafeBounds
+      ? Math.round(_splitPanelSafeBounds.safeRightX)
+      : Math.min(width - 12, Math.round(width * 0.96));
+  const bubbleSafeMinY =
+    _insideSplitPanel && _splitPanelSafeBounds
+      ? Math.round(Math.max(8, _splitPanelSafeBounds.safeTopY))
+      : computeDialogueBubbleMinY({
+          width,
+          height,
+          isPortrait,
+          shot,
+          topHeadlineExclusionBoxes,
+          brandName,
+          hasBrandLogo: Boolean(brandLogoImage || brandLogoUrl),
+        });
+  const bubbleSafeMaxY =
+    _insideSplitPanel && _splitPanelSafeBounds
+      ? Math.round(Math.max(bubbleSafeMinY + 56, _splitPanelSafeBounds.safeBottomY - 6))
+      : Math.round(height * 0.76);
+
   // 4d-pills. Screen-Space Character Name Pills (drawn AFTER `4d. hud_overlay` so UI cards/pills never hide or clip
-  // character names, yet strictly projected from each character's exact live world-space anchor and beneath `4e. speech bubbles`).
+  // character names, strictly clamped inside safe viewport margins even during camera pan/zoom!).
   if (stashedDeferredNamePills && stashedDeferredNamePills.length > 0 && fgAlpha > 0.015) {
+    const pillMarginX = Math.max(8, Math.round(width * 0.03));
+    const pillCaptionTopY =
+      _insideSplitPanel && _splitPanelSafeBounds
+        ? _splitPanelSafeBounds.safeBottomY
+        : shot.hideCaption === true
+          ? height * 0.855
+          : height * (isPortrait ? 0.785 : 0.78);
     for (const pill of stashedDeferredNamePills) {
       const screenPos = projectStageToScreen(pill.worldCx, pill.worldCy);
-      const pillX = screenPos.x - pill.screenPillW * 0.5;
-      const pillY = screenPos.y - pill.screenPillH * 0.5;
+      const minCx = Math.min(width * 0.5, pillMarginX + pill.screenPillW * 0.5);
+      const maxCx = Math.max(width * 0.5, width - pillMarginX - pill.screenPillW * 0.5);
+      const minCy = Math.min(pillCaptionTopY, bubbleSafeMinY + pill.screenPillH * 0.5);
+      const maxCy = Math.max(minCy, pillCaptionTopY - pill.screenPillH * 0.5);
+      const clampedCx = Math.max(minCx, Math.min(maxCx, screenPos.x));
+      const clampedCy = Math.max(minCy, Math.min(maxCy, screenPos.y));
+      const pillX = clampedCx - pill.screenPillW * 0.5;
+      const pillY = clampedCy - pill.screenPillH * 0.5;
       ctx.save();
       ctx.globalAlpha = pill.alpha;
       ctx.font = `700 ${pill.screenFontPx}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
@@ -45113,8 +45812,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       ctx.textBaseline = 'middle';
       ctx.fillText(
         pill.pillName,
-        screenPos.x,
-        screenPos.y + 0.5 + pill.screenMidBaselineOffset,
+        clampedCx,
+        clampedCy + 0.5 + pill.screenMidBaselineOffset,
         pill.screenTextMaxWidth,
       );
       ctx.restore();
@@ -45125,30 +45824,6 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   // Drawn AFTER foreground sky/clouds/sun layers (`shot.layers`), foreground particles, post-FX, and `4d. hud_overlay`
   // with viewport edge padding so Hindi Devanagari dialogue, shout starbursts, and tails are never occluded or clipped!
   if (fgAlpha > 0.015) {
-    const bubbleSafeMinX =
-      _insideSplitPanel && _splitPanelSafeBounds
-        ? Math.round(_splitPanelSafeBounds.safeLeftX)
-        : Math.max(12, Math.round(width * 0.04));
-    const bubbleSafeMaxX =
-      _insideSplitPanel && _splitPanelSafeBounds
-        ? Math.round(_splitPanelSafeBounds.safeRightX)
-        : Math.min(width - 12, Math.round(width * 0.96));
-    const bubbleSafeMinY =
-      _insideSplitPanel && _splitPanelSafeBounds
-        ? Math.round(Math.max(8, _splitPanelSafeBounds.safeTopY))
-        : computeDialogueBubbleMinY({
-            width,
-            height,
-            isPortrait,
-            shot,
-            topHeadlineExclusionBoxes,
-            brandName,
-            hasBrandLogo: Boolean(brandLogoImage || brandLogoUrl),
-          });
-    const bubbleSafeMaxY =
-      _insideSplitPanel && _splitPanelSafeBounds
-        ? Math.round(Math.max(bubbleSafeMinY + 56, _splitPanelSafeBounds.safeBottomY - 6))
-        : Math.round(height * 0.76);
     const bubbleSafeW = Math.max(120, bubbleSafeMaxX - bubbleSafeMinX);
     const bubbleSafeH = Math.max(72, bubbleSafeMaxY - bubbleSafeMinY);
 
@@ -45355,32 +46030,99 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       ];
       let finalX: number;
       let finalY: number;
+      let bubbleCompactScale = 1;
       if (noTail) {
-        finalX = Math.max(
-          effSafeMinX,
-          Math.min(Math.max(effSafeMinX, effSafeMaxX - boxW), width * 0.5 - boxW * 0.5),
-        );
-        const topBandStart = effSafeMinY + Math.max(4, Math.round(height * 0.012));
-        const topBandMaxY = Math.min(effSafeMaxY - boxH, effSafeMinY + Math.max(boxH * 1.4, height * 0.14));
         const noTailObstacles = [
           ...placedScreenSpeechBoxes,
           ...placedScreenNamePillBoxes,
           ...screenPropLabelBoxes,
           ...compactSkyShapeObstacles,
         ];
-        finalY = topBandStart;
-        for (const ob of noTailObstacles) {
-          const hit =
-            finalX < ob.x + ob.w + bubbleObstaclePad &&
-            finalX + boxW + bubbleObstaclePad > ob.x &&
-            finalY < ob.y + ob.h + bubbleObstaclePad &&
-            finalY + boxH + bubbleObstaclePad > ob.y;
-          const nextY = ob.y + ob.h + bubbleObstaclePad;
-          if (hit && nextY <= topBandMaxY) {
-            finalY = nextY;
+        const collidesAt = (tx: number, ty: number, tw: number, th: number): boolean => {
+          for (let oi = 0; oi < noTailObstacles.length; oi++) {
+            const ob = noTailObstacles[oi];
+            if (
+              tx < ob.x + ob.w + bubbleObstaclePad &&
+              tx + tw + bubbleObstaclePad > ob.x &&
+              ty < ob.y + ob.h + bubbleObstaclePad &&
+              ty + th + bubbleObstaclePad > ob.y
+            ) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const tryPlaceNoTail = (tw: number, th: number): { x: number; y: number; ok: boolean } => {
+          const centerX = Math.max(
+            effSafeMinX,
+            Math.min(Math.max(effSafeMinX, effSafeMaxX - tw), width * 0.5 - tw * 0.5),
+          );
+          const minX = effSafeMinX;
+          const maxX = Math.max(effSafeMinX, effSafeMaxX - tw);
+          const topStart = effSafeMinY + Math.max(4, Math.round(height * 0.012));
+          const maxAllowedY = Math.max(topStart, effSafeMaxY - th);
+          const topBandMaxY = Math.min(maxAllowedY, effSafeMinY + Math.max(th * 1.6, height * 0.18));
+          const xCandidates = [centerX, minX, maxX];
+          // Step 1: advance vertically across obstacles on each horizontal slot
+          for (let xi = 0; xi < xCandidates.length; xi++) {
+            const cxCand = xCandidates[xi];
+            let cyCand = topStart;
+            let guard = 0;
+            while (guard < 6) {
+              let hitBottom = -1;
+              for (let oi = 0; oi < noTailObstacles.length; oi++) {
+                const ob = noTailObstacles[oi];
+                if (
+                  cxCand < ob.x + ob.w + bubbleObstaclePad &&
+                  cxCand + tw + bubbleObstaclePad > ob.x &&
+                  cyCand < ob.y + ob.h + bubbleObstaclePad &&
+                  cyCand + th + bubbleObstaclePad > ob.y
+                ) {
+                  hitBottom = Math.max(hitBottom, ob.y + ob.h + bubbleObstaclePad);
+                }
+              }
+              if (hitBottom < 0) return { x: cxCand, y: cyCand, ok: true };
+              if (hitBottom <= topBandMaxY) {
+                cyCand = hitBottom;
+              } else {
+                break;
+              }
+              guard++;
+            }
+          }
+          // Step 2: allow stepping past topBandMaxY up to effSafeMaxY - th
+          let fallbackY = topStart;
+          for (let oi = 0; oi < noTailObstacles.length; oi++) {
+            const ob = noTailObstacles[oi];
+            if (
+              centerX < ob.x + ob.w + bubbleObstaclePad &&
+              centerX + tw + bubbleObstaclePad > ob.x &&
+              fallbackY < ob.y + ob.h + bubbleObstaclePad &&
+              fallbackY + th + bubbleObstaclePad > ob.y
+            ) {
+              fallbackY = Math.min(maxAllowedY, ob.y + ob.h + bubbleObstaclePad);
+            }
+          }
+          return {
+            x: centerX,
+            y: Math.max(effSafeMinY, Math.min(maxAllowedY, fallbackY)),
+            ok: !collidesAt(centerX, fallbackY, tw, th),
+          };
+        };
+
+        let placed = tryPlaceNoTail(boxW, boxH);
+        if (!placed.ok) {
+          // Compact 0.88x scale fallback when full-size pill cannot clear obstacles
+          const compactW = Math.round(boxW * 0.88);
+          const compactH = Math.round(boxH * 0.88);
+          const compactAttempt = tryPlaceNoTail(compactW, compactH);
+          if (compactAttempt.ok) {
+            placed = compactAttempt;
+            bubbleCompactScale = 0.88;
           }
         }
-        finalY = Math.max(effSafeMinY, Math.min(Math.max(effSafeMinY, effSafeMaxY - boxH), finalY));
+        finalX = placed.x;
+        finalY = placed.y;
       } else {
         const solvedBubblePos = solveClampedBubblePosition({
           anchorX,
@@ -45401,10 +46143,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         finalX = Math.max(effSafeMinX, Math.min(Math.max(effSafeMinX, effSafeMaxX - boxW), solvedBubblePos.x));
         finalY = Math.max(effSafeMinY, Math.min(Math.max(effSafeMinY, effSafeMaxY - boxH), solvedBubblePos.y));
       }
-      placedScreenSpeechBoxes.push({ x: finalX, y: finalY, w: boxW, h: boxH });
+      const placedW = Math.round(boxW * bubbleCompactScale);
+      const placedH = Math.round(boxH * bubbleCompactScale);
+      placedScreenSpeechBoxes.push({ x: finalX, y: finalY, w: placedW, h: placedH });
 
       const clampedTargetX = Math.max(bubbleSafeMinX, Math.min(bubbleSafeMaxX, screenAnchor.x));
-      const bubbleBottomY = finalY + boxH;
+      const bubbleBottomY = finalY + placedH;
       const rawTargetY = Math.max(
         bubbleSafeMinY,
         Math.min(height * 0.86, screenAnchor.y + Math.round(fontPx * 0.9)),
@@ -45415,26 +46159,51 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           : rawTargetY;
       const clampedTargetY = Math.min(rawTargetY, pillClearanceTargetY);
 
-      drawBoundSpeechBubble(ctx, {
-        bubble,
-        boxX: finalX,
-        boxY: finalY,
-        boxW,
-        boxH,
-        lines,
-        fontPx,
-        lineHeight,
-        targetX: clampedTargetX,
-        targetY: clampedTargetY,
-        accentColor,
-        noTail,
-        viewportBounds: {
-          minX: bubbleSafeMinX,
-          maxX: bubbleSafeMaxX,
-          minY: bubbleSafeMinY,
-          maxY: Math.max(bubbleSafeMaxY, Math.round(height * 0.86)),
-        },
-      });
+      if (bubbleCompactScale < 0.99) {
+        ctx.translate(finalX, finalY);
+        ctx.scale(bubbleCompactScale, bubbleCompactScale);
+        drawBoundSpeechBubble(ctx, {
+          bubble,
+          boxX: 0,
+          boxY: 0,
+          boxW,
+          boxH,
+          lines,
+          fontPx,
+          lineHeight,
+          targetX: (clampedTargetX - finalX) / bubbleCompactScale,
+          targetY: (clampedTargetY - finalY) / bubbleCompactScale,
+          accentColor,
+          noTail,
+          viewportBounds: {
+            minX: (bubbleSafeMinX - finalX) / bubbleCompactScale,
+            maxX: (bubbleSafeMaxX - finalX) / bubbleCompactScale,
+            minY: (bubbleSafeMinY - finalY) / bubbleCompactScale,
+            maxY: (Math.max(bubbleSafeMaxY, Math.round(height * 0.86)) - finalY) / bubbleCompactScale,
+          },
+        });
+      } else {
+        drawBoundSpeechBubble(ctx, {
+          bubble,
+          boxX: finalX,
+          boxY: finalY,
+          boxW,
+          boxH,
+          lines,
+          fontPx,
+          lineHeight,
+          targetX: clampedTargetX,
+          targetY: clampedTargetY,
+          accentColor,
+          noTail,
+          viewportBounds: {
+            minX: bubbleSafeMinX,
+            maxX: bubbleSafeMaxX,
+            minY: bubbleSafeMinY,
+            maxY: Math.max(bubbleSafeMaxY, Math.round(height * 0.86)),
+          },
+        });
+      }
       ctx.restore();
     };
 

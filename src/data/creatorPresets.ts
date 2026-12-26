@@ -157,7 +157,7 @@ export const STUDIO_REMIX_SAFE_DEFAULTS = {
   autoFixGuardrailJson: true,
   zeroPresetCustomFirst: true,
   defaultAudioMode: 'free_hindi_voice' as const,
-  defaultFreeVoiceId: 'hi_madhur_male' as const,
+  defaultFreeVoiceId: 'en_neerja_india' as const,
   storageSchemaVersion: 2,
 } as const;
 
@@ -366,7 +366,7 @@ export const CREATOR_VISUAL_PRESETS: CreatorVisualPreset[] = [
     bgHex: '#091112',
     description: 'Blank-slate flexible video layout for tutorials, reviews, news, travel, or any idea.',
     defaultVisualStyle: 'clean modern editorial canvas adaptable to custom topic imagery and overlays',
-    sampleTopic: 'Create a custom 30-second video breakdown on any topic you choose',
+    sampleTopic: 'How One Simple Idea Changes Everything',
     defaultHouses: [],
     defaultSlices: [
       { label: 'Intro', value: 25, color: '#14b8a6' },

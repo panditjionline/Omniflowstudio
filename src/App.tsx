@@ -167,27 +167,36 @@ const NAV_TABS: Array<{
 
 const NAV_ROUTE_STORAGE_KEY = 'omniflow_active_route_v1';
 const VALID_STUDIO_TABS: StudioTab[] = ['chat', 'files', 'preview', 'media', 'pc', 'keys'];
-const VALID_MEDIA_SUBTABS: MediaSubTab[] = ['image', 'animation', 'voice', 'video', 'bridge'];
+const VALID_MEDIA_SUBTABS: MediaSubTab[] = ['image', 'animation', 'voice', 'video', 'bridge', 'rig'];
 
 function resolveInitialNavigationRoute(): { tab: StudioTab; mediaSubTab: MediaSubTab } {
   let tab: StudioTab = 'chat';
   let mediaSubTab: MediaSubTab = 'image';
 
-  // 1. Check URL hash first (e.g., #/media/bridge, #/chat, #/files, #/preview)
+  // 1. Check URL hash first (e.g., #/media/bridge, #/media/rig, #/chat, #/files)
   try {
     const rawHash = (window.location.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
     if (rawHash) {
       const [seg1, seg2] = rawHash.split('/').filter(Boolean);
       const normalizedTab =
-        seg1 === 'mp4-studio' || seg1 === 'quick-reel' ? 'media' : seg1;
+        seg1 === 'mp4-studio' || seg1 === 'mp4' || seg1 === 'quick-reel' || seg1 === 'rig-studio'
+          ? 'media'
+          : seg1;
       if (VALID_STUDIO_TABS.includes(normalizedTab as StudioTab)) {
         tab = normalizedTab as StudioTab;
-        if (seg1 === 'mp4-studio') {
+        if (seg1 === 'mp4-studio' || seg1 === 'mp4') {
           mediaSubTab = 'bridge';
+        } else if (seg1 === 'rig-studio') {
+          mediaSubTab = 'rig';
         } else if (seg1 === 'quick-reel') {
           mediaSubTab = 'video';
         } else if (seg2) {
-          const normalizedSub = seg2 === 'mp4-studio' ? 'bridge' : seg2;
+          const normalizedSub =
+            seg2 === 'mp4-studio' || seg2 === 'mp4' || seg2 === 'mp4_studio'
+              ? 'bridge'
+              : seg2 === 'rig-studio' || seg2 === 'rig_studio'
+                ? 'rig'
+                : seg2;
           if (VALID_MEDIA_SUBTABS.includes(normalizedSub as MediaSubTab)) {
             mediaSubTab = normalizedSub as MediaSubTab;
           }
@@ -2633,6 +2642,11 @@ export function App() {
               onClearSharedAudio={() => setSharedVideoAudio(null)}
               incomingStudioDraft={incomingStudioDraft}
               onConsumeIncomingStudioDraft={() => setIncomingStudioDraft(null)}
+              onSendRigDraftToMp4Studio={(draft) => {
+                setIncomingStudioDraft(draft);
+                setMediaSubTab('bridge');
+                setActiveTab('media');
+              }}
               onNavigateKeys={() => navigateMainTab('keys')}
             />
           )}

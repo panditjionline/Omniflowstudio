@@ -148,6 +148,8 @@ interface SimpleStudioModeViewProps {
   onImportVisualAsset?: UniversalFileImporterBarProps['onImportVisualAsset'];
   brand?: CreatorBrandProfile;
   compilerConfig?: Partial<ProBlueprintCompilerConfig>;
+  starterPreviewNode?: ReactNode;
+  rigPickerSlot?: ReactNode;
 }
 
 const STARTER_CHIPS: Array<{
@@ -335,6 +337,8 @@ export function SimpleStudioModeView({
   onImportVisualAsset,
   brand,
   compilerConfig,
+  starterPreviewNode,
+  rigPickerSlot,
 }: SimpleStudioModeViewProps) {
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const isVerbatimMode =
@@ -427,12 +431,12 @@ export function SimpleStudioModeView({
               rows={isVerbatimMode ? 5 : 3}
               value={topicInput}
               onChange={(e) => onChangeTopic(e.target.value)}
-              placeholder="Write a video topic OR paste your exact Hindi script verbatim (synced automatically with your uploaded audio)..."
+              placeholder="Write a video topic OR paste your exact script verbatim (Hindi, English, Hinglish — synced automatically with your audio)..."
               className="mt-3 w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3.5 text-sm leading-relaxed text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
             />
             {isVerbatimMode && topicInput.trim().length > 0 && (
               <p className="mt-1.5 text-[11px] font-medium text-emerald-300">
-                Verbatim Script Mode active — your exact Hindi lines will be split into shots &amp; matched to 60fps scenes without rewriting.
+                Verbatim Script Mode active — your exact script lines will be split into shots &amp; matched to 60fps scenes without rewriting.
               </p>
             )}
 
@@ -481,14 +485,14 @@ export function SimpleStudioModeView({
               ))}
             </div>
 
-            {/* Unified Shared Brand Kit (Synced across Simple Mode, Pro Mode & v4 JSON) */}
+            {/* Unified Shared Brand Kit (Synced across Simple Mode, Pro Mode & v5 JSON) */}
             <div className="mt-4 space-y-3 border-t border-zinc-800/80 pt-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-zinc-200">
                   Brand Kit &amp; Dynamic Script-Aware Placement
                 </span>
                 <span className="text-[10.5px] text-zinc-500">
-                  Synced with Pro Mode &amp; v4 JSON
+                  Synced with Pro Mode &amp; v5 JSON
                 </span>
               </div>
 
@@ -975,8 +979,9 @@ export function SimpleStudioModeView({
                 )}
               </div>
 
-              <div className="border-t border-zinc-800/70 pt-3">
+              <div className="space-y-3 border-t border-zinc-800/70 pt-3">
                 <CustomAssetVaultCard />
+                {rigPickerSlot}
               </div>
 
               <div className="border-t border-zinc-800/70 pt-3">
@@ -1202,6 +1207,34 @@ export function SimpleStudioModeView({
                   Want a different look? Pick any Visual Style on the left and press Generate again
                   — your existing voice stays ready.
                 </p>
+              </div>
+            ) : starterPreviewNode ? (
+              <div className="space-y-2.5">
+                {isBusy && (
+                  <div className="mt-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-semibold text-emerald-200">
+                        {pipeline.message}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] font-bold text-white">
+                        {Math.round(pipeline.percent)}%
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-900">
+                      <div
+                        className="h-full rounded-full bg-emerald-400 transition-all duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, pipeline.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {pipeline.phase === 'error' && pipeline.error && (
+                  <div className="mt-2 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>{pipeline.error}</span>
+                  </div>
+                )}
+                {starterPreviewNode}
               </div>
             ) : (
               <div className="mt-3 flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-zinc-950/70 p-6 text-center">

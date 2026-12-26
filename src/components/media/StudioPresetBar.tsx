@@ -157,12 +157,12 @@ export function StudioPresetBar({
 
   const handleDownloadSampleBlueprint = () => {
     const sample = createSampleMasterBlueprintFile();
-    triggerJsonFileDownload('omniflow-master-video-blueprint-v4.4-sample.json', sample);
-    trackEvent('sample_blueprint_downloaded', { version: 'v4.4' });
+    triggerJsonFileDownload('omniflow-master-video-blueprint-v5-sample.json', sample);
+    trackEvent('sample_blueprint_downloaded', { version: 'v5' });
     setToast({
       kind: 'success',
       message:
-        'Downloaded Sample Master Blueprint JSON (v4.4 contract) — edit and upload right back!',
+        'Downloaded Sample Master Blueprint JSON (v5 contract) — edit and upload right back!',
     });
   };
 
@@ -198,14 +198,14 @@ export function StudioPresetBar({
     setToast({
       kind: copied ? 'success' : 'error',
       message: copied
-        ? 'Copied v4.4 AI Director Prompt to clipboard! Paste it into ChatGPT, Gemini, or Claude with your story idea to generate a ready-to-render custom JSON.'
+        ? 'Copied v5 AI Director Prompt to clipboard! Paste it into ChatGPT, Gemini, or Claude with your story idea to generate a ready-to-render custom JSON.'
         : 'Clipboard access was blocked by the browser. Please allow clipboard permissions and try copying again.',
     });
   };
 
   return (
     <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
         <input
           ref={fullFileInputRef}
           type="file"
@@ -225,48 +225,52 @@ export function StudioPresetBar({
           type="button"
           onClick={handleDownloadMasterBlueprint}
           title="Download complete v5 Master Blueprint JSON (assets, shot timings, 2.5D depthPreset, carryState & audio.bgmEnabled)"
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/14 px-3.5 text-xs font-semibold text-emerald-100 whitespace-nowrap transition-colors hover:border-emerald-400/75 hover:bg-emerald-500/22"
+          className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/14 px-2.5 text-[11px] font-semibold text-emerald-100 whitespace-nowrap transition-colors hover:border-emerald-400/75 hover:bg-emerald-500/22 sm:min-h-[40px] sm:w-auto sm:justify-start sm:px-3.5 sm:text-xs"
         >
-          <Download className="h-3.5 w-3.5 text-emerald-300" />
-          <span>Download / Save My JSON</span>
+          <Download className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+          <span className="truncate sm:hidden">Save JSON</span>
+          <span className="hidden sm:inline">Download / Save My JSON</span>
         </button>
 
         <button
           type="button"
           onClick={() => fullFileInputRef.current?.click()}
           title="Upload a complete Master Blueprint JSON (restores style, audio, characters & exact shots)"
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-100 whitespace-nowrap transition-colors hover:border-amber-400/60 hover:bg-zinc-800"
+          className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-2.5 text-[11px] font-semibold text-zinc-100 whitespace-nowrap transition-colors hover:border-amber-400/60 hover:bg-zinc-800 sm:min-h-[40px] sm:w-auto sm:justify-start sm:px-3.5 sm:text-xs"
         >
-          <Upload className="h-3.5 w-3.5 text-amber-300" />
-          <span>Upload Blueprint JSON</span>
+          <Upload className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+          <span className="truncate sm:hidden">Upload JSON</span>
+          <span className="hidden sm:inline">Upload Blueprint JSON</span>
         </button>
 
         <button
           type="button"
           onClick={() => void handleCopyAiDirectorPrompt()}
-          title="Copy the lightweight v4.4 AI Director Prompt for ChatGPT, Gemini, or Claude to generate unique custom JSONs in one message"
-          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-violet-500/45 bg-violet-500/14 px-3.5 text-xs font-semibold text-violet-100 whitespace-nowrap transition-colors hover:border-violet-400/75 hover:bg-violet-500/24"
+          title="Copy the lightweight v5 AI Director Prompt for ChatGPT, Gemini, or Claude to generate unique custom JSONs in one message"
+          className="inline-flex min-h-[36px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-violet-500/45 bg-violet-500/14 px-2.5 text-[11px] font-semibold text-violet-100 whitespace-nowrap transition-colors hover:border-violet-400/75 hover:bg-violet-500/24 sm:min-h-[40px] sm:w-auto sm:justify-start sm:px-3.5 sm:text-xs"
         >
-          <Copy className="h-3.5 w-3.5 text-violet-300" />
-          <span>Copy AI Director Prompt</span>
+          <Copy className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+          <span className="truncate sm:hidden">AI Prompt</span>
+          <span className="hidden sm:inline">Copy AI Director Prompt</span>
         </button>
 
         <button
           type="button"
           onClick={() => styleOnlyFileInputRef.current?.click()}
           title="Upload any saved JSON to apply ONLY its visual & audio DNA (characters, colors, typography/safe-zone, 2.5D depthPreset & BGM) onto your new script or uploaded audio"
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/12 px-3.5 text-xs font-semibold text-sky-100 whitespace-nowrap transition-colors hover:border-sky-400/75 hover:bg-sky-500/20"
+          className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-500/45 bg-sky-500/12 px-2.5 text-[11px] font-semibold text-sky-100 whitespace-nowrap transition-colors hover:border-sky-400/75 hover:bg-sky-500/20 sm:min-h-[40px] sm:w-auto sm:justify-start sm:px-3.5 sm:text-xs"
         >
-          <Layers className="h-3.5 w-3.5 text-sky-300" />
-          <span>Style-Only JSON</span>
+          <Layers className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+          <span className="truncate sm:hidden">Style-Only</span>
+          <span className="hidden sm:inline">Style-Only JSON</span>
         </button>
 
         <button
           type="button"
           onClick={handleDownloadSampleBlueprint}
-          className="inline-flex min-h-[40px] items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-400 whitespace-nowrap underline-offset-4 hover:text-zinc-200 hover:underline"
+          className="col-span-2 inline-flex min-h-[32px] items-center justify-center gap-1.5 px-2.5 text-[11px] font-medium text-zinc-400 whitespace-nowrap underline-offset-4 hover:text-zinc-200 hover:underline sm:col-span-1 sm:min-h-[40px] sm:justify-start sm:text-xs"
         >
-          <FileJson className="h-3.5 w-3.5" />
+          <FileJson className="h-3.5 w-3.5 shrink-0" />
           <span>Sample Master Blueprint</span>
         </button>
       </div>

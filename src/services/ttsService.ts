@@ -2548,15 +2548,15 @@ export function parseDialogueAndProsodyTokens(
   const pushCleanSpeech = (fragment: string, emphasized: boolean) => {
     const clean = sanitizeScriptForTts(fragment, { preserveSsmlBreaks: false });
     if (!clean) return;
-    // Preserve natural punctuation cadence (`।`, `,`, `?`, `!`) across BOTH male & female speakers
-    // by inserting gentle organic micro-breaths and natural pauses between sentences & long comma clauses.
-    if (!emphasized) {
+    // Let neural TTS handle natural punctuation cadence (`।`, `,`, `?`, `!`, `—`) inside a single
+    // continuous request per shot (up to ~380 chars) so prosody stays unbroken and HTTP calls stay 1:1 with shots.
+    if (!emphasized && clean.length > 380) {
       const sentenceParts = clean
         .split(/(?<=[।?!.])\s+/)
         .map((s) => s.trim())
         .filter(Boolean);
       const emitClauses = (sentence: string) => {
-        if (sentence.length > 52 && /[,;—–]/.test(sentence)) {
+        if (sentence.length > 380 && /[,;—–]/.test(sentence)) {
           const clauses = sentence
             .split(/(?<=[,;—–])\s+/)
             .map((c) => c.trim())
@@ -3310,6 +3310,27 @@ function warnMaleFallbackOnce(message: string): void {
   console.warn(message);
 }
 
+const MAX_EDGE_NEURAL_CACHE_ENTRIES = 48;
+const edgeNeuralBlobCache = new Map<string, { blob: Blob; voiceUsed: string }>();
+const edgeNeuralInFlight = new Map<string, Promise<{ blob: Blob; voiceUsed: string } | null>>();
+
+function getCachedEdgeNeuralBlob(key: string): { blob: Blob; voiceUsed: string } | null {
+  const hit = edgeNeuralBlobCache.get(key);
+  if (!hit) return null;
+  edgeNeuralBlobCache.delete(key);
+  edgeNeuralBlobCache.set(key, hit);
+  return hit;
+}
+
+function setCachedEdgeNeuralBlob(key: string, val: { blob: Blob; voiceUsed: string }): void {
+  if (edgeNeuralBlobCache.has(key)) edgeNeuralBlobCache.delete(key);
+  edgeNeuralBlobCache.set(key, val);
+  if (edgeNeuralBlobCache.size > MAX_EDGE_NEURAL_CACHE_ENTRIES) {
+    const oldest = edgeNeuralBlobCache.keys().next().value;
+    if (oldest !== undefined) edgeNeuralBlobCache.delete(oldest);
+  }
+}
+
 async function synthesizeGenuineGenderSpeechBlob(params: {
   cleanText: string;
   gender: 'male' | 'female';
@@ -3354,46 +3375,74 @@ async function synthesizeGenuineGenderSpeechBlob(params: {
     providerTag: string;
   } | null> => {
     if (breaker?.edgeNeuralFailed) return null;
+    const clippedText = cleanText.slice(0, 4400);
+    const cacheKey = `${resolvedEdgeVoice}|${lang}|${gender}|${safeRatePercent}|${safePitchHz}|${clippedText}`;
+    const makeResult = (entry: { blob: Blob; voiceUsed: string }, audioBuffer: AudioBuffer) => ({
+      blob: entry.blob,
+      audioBuffer,
+      providerTag:
+        gender === 'female'
+          ? `Microsoft SwaraNeural (${entry.voiceUsed})`
+          : `Microsoft MadhurNeural (${entry.voiceUsed})`,
+    });
+
+    const cached = getCachedEdgeNeuralBlob(cacheKey);
+    if (cached) {
+      const valid = await validateAndDecodeTtsBlob(cached.blob);
+      if (valid) return makeResult(cached, valid.audioBuffer);
+      edgeNeuralBlobCache.delete(cacheKey);
+    }
+
     let edgeOk = false;
     try {
-      const resp = await fetchWithTimeout(
-        '/api/tts/edge-neural',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: cleanText.slice(0, 4400),
-            lang,
-            voice: resolvedEdgeVoice,
-            gender,
-            ratePercent: safeRatePercent,
-            pitchHz: safePitchHz,
-          }),
-        },
-        7500,
-        signal,
-      );
-      if (resp.status === 404 && breaker) {
-        breaker.edgeNeuralFailed = true;
-        breaker.geminiServerFailed = true;
-        breaker.freeNeural404 = true;
-        return null;
+      let pending = edgeNeuralInFlight.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          const resp = await fetchWithTimeout(
+            '/api/tts/edge-neural',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                text: clippedText,
+                lang,
+                voice: resolvedEdgeVoice,
+                gender,
+                ratePercent: safeRatePercent,
+                pitchHz: safePitchHz,
+              }),
+            },
+            7500,
+            signal,
+          );
+          if (resp.status === 404 && breaker) {
+            breaker.edgeNeuralFailed = true;
+            breaker.geminiServerFailed = true;
+            breaker.freeNeural404 = true;
+            return null;
+          }
+          if (resp.ok) {
+            const audioBlob = await resp.blob();
+            const voiceUsed = resp.headers.get('X-TTS-Voice') || resolvedEdgeVoice;
+            const entry = { blob: audioBlob, voiceUsed };
+            setCachedEdgeNeuralBlob(cacheKey, entry);
+            return entry;
+          }
+          return null;
+        })().finally(() => {
+          edgeNeuralInFlight.delete(cacheKey);
+        });
+        edgeNeuralInFlight.set(cacheKey, pending);
       }
-      if (resp.ok) {
-        const audioBlob = await resp.blob();
-        const valid = await validateAndDecodeTtsBlob(audioBlob);
+
+      const fetched = await pending;
+      if (fetched) {
+        const valid = await validateAndDecodeTtsBlob(fetched.blob);
         if (valid) {
           edgeOk = true;
-          const voiceUsed = resp.headers.get('X-TTS-Voice') || resolvedEdgeVoice;
-          return {
-            blob: audioBlob,
-            audioBuffer: valid.audioBuffer,
-            providerTag:
-              gender === 'female'
-                ? `Microsoft SwaraNeural (${voiceUsed})`
-                : `Microsoft MadhurNeural (${voiceUsed})`,
-          };
+          return makeResult(fetched, valid.audioBuffer);
         }
+        edgeNeuralBlobCache.delete(cacheKey);
       }
     } catch (err) {
       if (signal?.aborted) throw err;

@@ -75,10 +75,10 @@ test('iPadOS desktop-class UA + macOS Safari WebKit heuristic steps 1080p/60fps 
   assert.equal(ipadMem.effectiveResolution, '720p');
   assert.equal(ipadMem.effectiveWidth, 720);
   assert.equal(ipadMem.effectiveHeight, 1280);
-  assert.equal(ipadMem.effectiveFps, 30);
-  assert.equal(ipadMem.fpsFallbackApplied, true);
+  assert.equal(ipadMem.effectiveFps, 60);
+  assert.equal(ipadMem.fpsFallbackApplied, false);
   assert.ok(ipadMem.advisory.includes('720p'));
-  assert.ok(ipadMem.advisory.includes('30fps'));
+  assert.ok(ipadMem.advisory.includes('60fps'));
 
   // Desktop Chrome with 8 GB deviceMemory stays at crisp 1080p/60fps
   const desktopChrome = estimateBrowserExportMemory(

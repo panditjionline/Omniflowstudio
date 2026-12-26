@@ -5,9 +5,11 @@ import {
 } from './browserNativeMp4Engine';
 import {
   normalizeBlueprintBlendMode,
+  normalizeSixDigitHexAndOpacity,
   normalizeUniversalBlueprintGradient,
   sanitizeUniversalBlueprintColor,
 } from './blueprintCinematicFx';
+import { sanitizeExpressionMixSpec } from './blueprintFaceExpressionRig';
 import {
   capEntityShapesPreservingCoreRoles,
   normalizeVoiceProfileAlias,
@@ -3631,15 +3633,18 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
             ? 'angry'
             : rawFacial === 'sad' || rawFacial.includes('upset') || rawFacial.includes('cry') || rawFacial.includes('sorrow') || rawFacial.includes('grief')
               ? 'sad'
-              : rawFacial === 'focused' || rawFacial.includes('focus') || rawFacial.includes('serious') || rawFacial.includes('determin') || rawFacial.includes('intense')
-                ? 'focused'
-                : rawFacial === 'confident' || rawFacial.includes('proud') || rawFacial.includes('assured')
-                  ? 'confident'
-                  : rawFacial === 'happy' || rawFacial.includes('smile') || rawFacial.includes('joy') || rawFacial.includes('cheer')
-                    ? 'happy'
-                    : rawFacial === 'neutral' || rawFacial.includes('calm')
-                      ? 'neutral'
-                      : mappedEmotionPreset.facialExpression;
+              : rawFacial === 'suspicious' || rawFacial.includes('suspici') || rawFacial.includes('skeptic') || rawFacial.includes('doubt') || rawFacial.includes('side_eye') || rawFacial === 'wary'
+                ? 'suspicious'
+                : rawFacial === 'focused' || rawFacial.includes('focus') || rawFacial.includes('serious') || rawFacial.includes('determin') || rawFacial.includes('intense')
+                  ? 'focused'
+                  : rawFacial === 'confident' || rawFacial.includes('proud') || rawFacial.includes('assured')
+                    ? 'confident'
+                    : rawFacial === 'happy' || rawFacial.includes('smile') || rawFacial.includes('joy') || rawFacial.includes('cheer')
+                      ? 'happy'
+                      : rawFacial === 'neutral' || rawFacial.includes('calm')
+                        ? 'neutral'
+                        : mappedEmotionPreset.facialExpression;
+    const expressionMix = sanitizeExpressionMixSpec(rec.expressionMix ?? rec.expression_mix);
 
     const clampNumField = (val: unknown, min: number, max: number, digits = 2): number | undefined => {
       if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
@@ -3776,6 +3781,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(!hasAssetRef || hasExplicitPose ? { pose } : {}),
       ...(!hasAssetRef || hasExplicitExpr ? { expression } : {}),
       ...(facialExpression ? { facialExpression } : {}),
+      ...(expressionMix ? { expressionMix } : {}),
       ...(handGesture ? { handGesture } : {}),
       ...(!hasAssetRef || hasExplicitAction ? { action } : {}),
       ...(!hasAssetRef || hasExplicitPos ? { position } : {}),
@@ -4367,6 +4373,8 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       norm.includes('fund')
     ) {
       type = 'money_bag';
+    } else if (norm.includes('wallet') || norm.includes('purse')) {
+      type = 'wallet';
     } else if (
       norm.includes('coin') ||
       norm.includes('money') ||
@@ -4378,7 +4386,6 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       norm.includes('wealth') ||
       norm.includes('income') ||
       norm.includes('revenue') ||
-      norm.includes('wallet') ||
       norm.includes('invest')
     ) {
       type = 'coins';
@@ -5422,11 +5429,50 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         Number.isFinite(rawShotLighting.glowIntensity)
           ? Math.max(0.2, Math.min(1.5, Number(rawShotLighting.glowIntensity.toFixed(2))))
           : undefined;
+      const shotKeyColorNorm =
+        typeof rawShotLighting?.keyColor === 'string' && rawShotLighting.keyColor.trim()
+          ? normalizeSixDigitHexAndOpacity(rawShotLighting.keyColor, '#FFF8E1', 1)
+          : undefined;
+      const shotKeyIntensity =
+        typeof rawShotLighting?.keyIntensity === 'number' && Number.isFinite(rawShotLighting.keyIntensity)
+          ? Number(Math.max(0, Math.min(1, rawShotLighting.keyIntensity)).toFixed(2))
+          : shotKeyColorNorm && shotKeyColorNorm.opacity < 0.999
+            ? Number(shotKeyColorNorm.opacity.toFixed(2))
+            : undefined;
+      const shotRimColorNorm =
+        typeof rawShotLighting?.rimColor === 'string' && rawShotLighting.rimColor.trim()
+          ? normalizeSixDigitHexAndOpacity(rawShotLighting.rimColor, '#FFFBEB', 1)
+          : undefined;
+      const shotRimIntensity =
+        typeof rawShotLighting?.rimIntensity === 'number' && Number.isFinite(rawShotLighting.rimIntensity)
+          ? Number(Math.max(0, Math.min(1, rawShotLighting.rimIntensity)).toFixed(2))
+          : shotRimColorNorm && shotRimColorNorm.opacity < 0.999
+            ? Number(shotRimColorNorm.opacity.toFixed(2))
+            : undefined;
+      const shotTwoToneOpacity =
+        typeof rawShotLighting?.twoToneOpacity === 'number' && Number.isFinite(rawShotLighting.twoToneOpacity)
+          ? Number(Math.max(0, Math.min(0.35, rawShotLighting.twoToneOpacity)).toFixed(2))
+          : undefined;
+      const shotHeroOnlyRim =
+        typeof rawShotLighting?.heroOnlyRim === 'boolean' ? rawShotLighting.heroOnlyRim : undefined;
       const shotLighting =
-        shotVolumetricLayers !== undefined || shotGlowIntensity !== undefined
+        shotVolumetricLayers !== undefined ||
+        shotGlowIntensity !== undefined ||
+        shotKeyColorNorm !== undefined ||
+        shotKeyIntensity !== undefined ||
+        shotRimColorNorm !== undefined ||
+        shotRimIntensity !== undefined ||
+        shotTwoToneOpacity !== undefined ||
+        shotHeroOnlyRim !== undefined
           ? {
               ...(shotVolumetricLayers !== undefined ? { volumetricLayers: shotVolumetricLayers } : {}),
               ...(shotGlowIntensity !== undefined ? { glowIntensity: shotGlowIntensity } : {}),
+              ...(shotKeyColorNorm ? { keyColor: shotKeyColorNorm.hex } : {}),
+              ...(shotKeyIntensity !== undefined ? { keyIntensity: shotKeyIntensity } : {}),
+              ...(shotRimColorNorm ? { rimColor: shotRimColorNorm.hex } : {}),
+              ...(shotRimIntensity !== undefined ? { rimIntensity: shotRimIntensity } : {}),
+              ...(shotTwoToneOpacity !== undefined ? { twoToneOpacity: shotTwoToneOpacity } : {}),
+              ...(shotHeroOnlyRim !== undefined ? { heroOnlyRim: shotHeroOnlyRim } : {}),
             }
           : undefined;
 
@@ -6086,13 +6132,25 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
               const turnSpeaker: 'male' | 'female' | undefined =
                 rawTurnSpeaker === 'male' || rawTurnSpeaker === 'female' ? rawTurnSpeaker : undefined;
               const emoRaw = String(tRec.emotion ?? '').trim().toLowerCase();
-              const emoAlias = emoRaw === 'surprised' ? 'shocked' : emoRaw === 'worried' ? 'sad' : emoRaw === 'thinking' ? 'focused' : emoRaw === 'serene' ? 'confident' : emoRaw;
+              const emoAlias =
+                emoRaw === 'surprised'
+                  ? 'shocked'
+                  : emoRaw === 'worried'
+                    ? 'sad'
+                    : emoRaw === 'thinking'
+                      ? 'focused'
+                      : emoRaw === 'serene'
+                        ? 'confident'
+                        : emoRaw === 'skeptical' || emoRaw === 'doubtful' || emoRaw === 'side_eye'
+                          ? 'suspicious'
+                          : emoRaw;
               const validEmos: readonly BlueprintFacialExpression[] = [
                 'neutral',
                 'happy',
                 'shocked',
                 'angry',
                 'sad',
+                'suspicious',
                 'focused',
                 'confident',
                 'laughing',
@@ -6831,7 +6889,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     schemaVersion: hasMasterShots
       ? rawSchemaVersion === '4.4'
         ? '4.4'
-        : 'omniflow-master-blueprint-v4'
+        : 'omniflow-master-blueprint-v5'
       : 'omniflow-style-animation-v3',
     presetKind: hasMasterShots ? 'master_video_blueprint' : 'style_animation_config',
     presetName,
@@ -7322,7 +7380,7 @@ export function stripBlueprintToStyleOnlyPreset(
 
   return {
     _aiBuilderContract: createCompactAiBuilderContract(),
-    schemaVersion: 'omniflow-master-blueprint-v4',
+    schemaVersion: 'omniflow-master-blueprint-v5',
     presetKind: 'style_animation_config',
     presetName: preset.presetName,
     ...(preset.brandName ? { brandName: preset.brandName } : {}),
@@ -7479,7 +7537,7 @@ export function buildCurrentStudioPresetFile(params: {
     renderMode: explicitRenderMode,
     aspectRatio = '9:16',
     resolution = '1080p',
-    fps = 30,
+    fps = 60,
     glowIntensity = style.glowIntensity ?? 0.88,
     captionPillStyle = style.captionPillStyle ?? 'glass_cinema',
     defaultLayout = style.defaultLayout || 'auto',
@@ -7615,7 +7673,7 @@ export function buildCurrentStudioPresetFile(params: {
 
   const fullV5File: OmniFlowSmartPresetFile = {
     _aiBuilderContract: createCompactAiBuilderContract(),
-    schemaVersion: 'omniflow-master-blueprint-v4',
+    schemaVersion: 'omniflow-master-blueprint-v5',
     presetKind: includeShots ? 'master_video_blueprint' : 'style_animation_config',
     presetName: cleanName,
     ...(storyboard?.language ? { language: storyboard.language } : {}),
@@ -7723,7 +7781,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
 
   return {
     _aiBuilderContract: createCompactAiBuilderContract(),
-    schemaVersion: 'omniflow-master-blueprint-v4',
+    schemaVersion: 'omniflow-master-blueprint-v5',
     presetKind: 'master_video_blueprint',
     presetName: '[Sample Blueprint — Replace With Your Topic Name]',
     language: 'hi',
@@ -7738,7 +7796,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     format: {
       aspectRatio: '9:16',
       resolution: '1080p',
-      fps: 30,
+      fps: 60,
     },
     lighting: {
       volumetricLayers: 4,

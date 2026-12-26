@@ -477,7 +477,7 @@ export function DirectorPreProductionChecklistCard({
           className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-zinc-950 transition-colors hover:bg-emerald-400"
         >
           <CheckCircle2 className="h-3.5 w-3.5" />
-          <span>Compile v4 JSON &amp; MP4 Ready</span>
+          <span>Compile v5 JSON &amp; MP4 Ready</span>
         </button>
       </div>
     </div>

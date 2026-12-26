@@ -18,7 +18,7 @@ export const VIDEO_ASPECT_DIMENSIONS: Record<
 
 export const MAX_TOTAL_VIDEO_DURATION_SEC = 60;
 export const MAX_REEL_SCENES = 6;
-export const DEFAULT_VIDEO_FPS = 30;
+export const DEFAULT_VIDEO_FPS = 60;
 
 export const DEFAULT_REEL_VFX: ReelVfxOptions = {
   goldenParticles: true,

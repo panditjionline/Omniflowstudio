@@ -280,6 +280,40 @@ export async function upsertCustomAssetVaultItems(
   return items;
 }
 
+export async function saveRiggedAssetsToVault(
+  items: CustomAssetVaultItem[],
+  opts?: { enableVault?: boolean },
+): Promise<{ savedCount: number; compositeKeys: string[]; vaultEnabled: boolean }> {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { savedCount: 0, compositeKeys: [], vaultEnabled: vaultEnabledState };
+  }
+  const now = Date.now();
+  const normalized: CustomAssetVaultItem[] = [];
+  for (const item of items) {
+    const cleanId = normalizeVaultAssetKey(item?.id) || normalizeVaultAssetKey(item?.label);
+    if (!cleanId || !item?.payload) continue;
+    normalized.push({
+      ...item,
+      id: cleanId,
+      compositeKey: makeCompositeKey(item.category, cleanId),
+      updatedAt: now,
+      createdAt: item.createdAt || now,
+    });
+  }
+  if (normalized.length === 0) {
+    return { savedCount: 0, compositeKeys: [], vaultEnabled: vaultEnabledState };
+  }
+  await upsertCustomAssetVaultItems(normalized);
+  if (opts?.enableVault !== false && !vaultEnabledState) {
+    setCustomAssetVaultEnabled(true);
+  }
+  return {
+    savedCount: normalized.length,
+    compositeKeys: normalized.map((n) => n.compositeKey),
+    vaultEnabled: vaultEnabledState,
+  };
+}
+
 export async function deleteCustomAssetVaultItem(compositeKey: string): Promise<void> {
   if (typeof window !== 'undefined' && 'indexedDB' in window) {
     try {

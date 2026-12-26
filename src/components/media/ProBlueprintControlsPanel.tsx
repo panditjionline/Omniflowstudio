@@ -103,7 +103,7 @@ export function ProBlueprintControlsPanel({
             </div>
             <p className="mt-0.5 text-[11px] text-zinc-400">
               Direct JSON blueprint rules with Layer-1 AI Strict Contract &amp; Layer-2 Auto-Sanitizer.
-              Works 100% offline with zero API keys — compile valid v4 JSON &amp; export MP4 locally.
+              Works 100% offline with zero API keys — compile valid v5 JSON &amp; export MP4 locally.
             </p>
           </div>
         </div>
@@ -153,7 +153,7 @@ export function ProBlueprintControlsPanel({
               </div>
               <p className="mt-0.5 text-[10.5px] leading-snug text-zinc-400">
                 {config.autoTriggerJsonBlueprint
-                  ? 'Automatically compiles pasted scripts into sanitized v4 JSON (with compact _aiBuilderContract) and binds live to the 2D/2.5D renderer.'
+                  ? 'Automatically compiles pasted scripts into sanitized v5 JSON (with compact _aiBuilderContract) and binds live to the 2D/2.5D renderer.'
                   : 'Manual mode: draft scripts freely without auto-updating JSON until you click Compile or Apply.'}
               </p>
             </div>
@@ -461,7 +461,7 @@ export function ProBlueprintControlsPanel({
               audio.bgmEnabled: {bgmEnabled ? 'true' : 'false'}
             </span>
             <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
-              v4 Blueprint · Strict Contract
+              v5 Blueprint · Strict Contract
             </span>
           </div>
         </div>
@@ -471,7 +471,7 @@ export function ProBlueprintControlsPanel({
           onChange={(e) => onChangeScriptText(e.target.value)}
           rows={3}
           disabled={isExporting}
-          placeholder="Paste any plain script (or Blueprint JSON) in Hindi, Hinglish, English, or any language — no API key or internet required. Auto-Trigger compiles v4 JSON live when ON..."
+          placeholder="Paste any plain script (or Blueprint JSON) in Hindi, Hinglish, English, or any language — no API key or internet required. Auto-Trigger compiles v5 JSON live when ON..."
           className="w-full rounded-xl border border-zinc-700 bg-zinc-900/90 px-3 py-2 text-xs leading-relaxed text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none disabled:opacity-50"
         />
 
@@ -484,7 +484,7 @@ export function ProBlueprintControlsPanel({
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-bold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
-              <span>Compile Local v4 JSON (0 AI)</span>
+              <span>Compile Local v5 JSON (0 AI)</span>
             </button>
 
             <button

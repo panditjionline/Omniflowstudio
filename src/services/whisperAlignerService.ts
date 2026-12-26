@@ -348,3 +348,112 @@ export async function alignTimelineAudioWithWhisperWasm(params: {
     return emptyFallback('whisper_runtime_error');
   }
 }
+
+/**
+ * Energy-Valley Caption-Audio Snapper (0.0ms/frame during render — runs once at audio decode time).
+ * Anchors phonetic_fallback inter-word transitions to real spoken silence/dip valleys
+ * extracted from `lipSyncVisemeTrack.energy` (`Float32Array`) without loading Whisper WASM.
+ */
+export function snapWordsToEnergyValleys(params: {
+  words: TimedWordToken[];
+  energy: Float32Array;
+  sampleHz: number;
+  leadInSec?: number;
+  shotStartSec: number;
+  shotEndSec: number;
+  maxShiftNorm?: number;
+}): TimedWordToken[] {
+  const {
+    words,
+    energy,
+    sampleHz,
+    leadInSec = 0,
+    shotStartSec,
+    shotEndSec,
+    maxShiftNorm = 0.09,
+  } = params;
+  if (!Array.isArray(words) || words.length <= 1 || !energy || energy.length < 4 || sampleHz <= 0) {
+    return words;
+  }
+  const shotDur = shotEndSec - shotStartSec;
+  if (!Number.isFinite(shotDur) || shotDur < 0.25) {
+    return words;
+  }
+
+  const binStart = Math.max(0, Math.floor((shotStartSec - leadInSec) * sampleHz));
+  const binEnd = Math.min(energy.length - 1, Math.ceil((shotEndSec - leadInSec) * sampleHz));
+  const spanBins = binEnd - binStart;
+  if (spanBins < 6) {
+    return words;
+  }
+
+  // Compute adaptive silence/dip threshold for this shot window
+  let sum = 0;
+  let peak = 0;
+  for (let b = binStart; b <= binEnd; b++) {
+    const v = energy[b] || 0;
+    sum += v;
+    if (v > peak) peak = v;
+  }
+  if (peak < 0.04) {
+    return words;
+  }
+  const mean = sum / (spanBins + 1);
+  const valleyCap = Math.min(peak * 0.62, Math.max(0.05, mean * 0.78));
+
+  // Collect local energy minima (real spoken word/clause dips) in normalized shot coords [0..1]
+  const valleysNorm: number[] = [];
+  for (let b = binStart + 1; b < binEnd; b++) {
+    const cur = energy[b] || 0;
+    if (cur <= valleyCap && cur <= (energy[b - 1] || 0) && cur <= (energy[b + 1] || 0)) {
+      const tSec = leadInSec + b / sampleHz;
+      const norm = (tSec - shotStartSec) / shotDur;
+      if (norm > 0.03 && norm < 0.97) {
+        if (valleysNorm.length === 0 || norm - valleysNorm[valleysNorm.length - 1] >= 0.025) {
+          valleysNorm.push(norm);
+        } else {
+          // Keep the deeper valley if two dips sit right next to each other
+          const prevNorm = valleysNorm[valleysNorm.length - 1];
+          const prevBin = Math.max(
+            binStart,
+            Math.min(binEnd, Math.round((shotStartSec + prevNorm * shotDur - leadInSec) * sampleHz)),
+          );
+          if (cur < (energy[prevBin] || 0)) {
+            valleysNorm[valleysNorm.length - 1] = norm;
+          }
+        }
+      }
+    }
+  }
+  if (valleysNorm.length === 0) {
+    return words;
+  }
+
+  const out: TimedWordToken[] = words.map((w) => ({ ...w }));
+  let minAllowed = 0;
+  for (let i = 0; i < out.length - 1; i++) {
+    const target = out[i].endNorm;
+    let bestNorm = target;
+    let bestDist = maxShiftNorm;
+    for (let vi = 0; vi < valleysNorm.length; vi++) {
+      const vn = valleysNorm[vi];
+      if (vn <= minAllowed + 0.012 || vn >= 0.985) continue;
+      const d = Math.abs(vn - target);
+      if (d < bestDist) {
+        bestDist = d;
+        bestNorm = vn;
+      }
+    }
+    const clampedEnd = Number(
+      Math.max(minAllowed + 0.012, Math.min(0.985, bestNorm)).toFixed(5),
+    );
+    out[i].endNorm = clampedEnd;
+    out[i + 1].startNorm = clampedEnd;
+    if (out[i + 1].endNorm < clampedEnd + 0.01) {
+      out[i + 1].endNorm = Number(Math.min(1, clampedEnd + 0.01).toFixed(5));
+    }
+    minAllowed = clampedEnd;
+  }
+  out[out.length - 1].endNorm = Math.max(out[out.length - 1].startNorm, Math.min(1, out[out.length - 1].endNorm));
+  return out;
+}

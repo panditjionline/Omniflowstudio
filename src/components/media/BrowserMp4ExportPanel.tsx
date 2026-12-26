@@ -334,7 +334,7 @@ export function BrowserMp4ExportPanel({
   const [presetModeDraft, setPresetModeDraft] = useState<CustomExportMode>('mp4');
   const [presetWidthDraft, setPresetWidthDraft] = useState('1080');
   const [presetHeightDraft, setPresetHeightDraft] = useState('1350');
-  const [presetFpsDraft, setPresetFpsDraft] = useState<CustomExportFps>(30);
+  const [presetFpsDraft, setPresetFpsDraft] = useState<CustomExportFps>(60);
   const [presetBitrateDraft, setPresetBitrateDraft] = useState('8');
 
   useEffect(() => {
@@ -1210,7 +1210,7 @@ export function BrowserMp4ExportPanel({
             </h3>
           </div>
           <span className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-300">
-            Controlled by Direct JSON Blueprint Controls · HarfBuzz Devanagari
+            Controlled by Direct JSON Blueprint Controls · 60fps 2.5D Engine
           </span>
         </div>
 
@@ -1880,7 +1880,7 @@ export function BrowserMp4ExportPanel({
                 <span>
                   {isRendering
                     ? `Live Encoding Frame ${exportProgress.frameIndex} / ${exportProgress.totalFrames}`
-                    : 'Live Canvas Preview (HarfBuzz Devanagari, Vedic/2.5D Motion & Transitions)'}
+                    : 'Live Canvas Preview (2.5D Motion, Lighting & Transitions)'}
                 </span>
                 <span className="font-mono text-[10px] text-zinc-500">
                   {dims.width}×{dims.height} @ {dims.fps}fps

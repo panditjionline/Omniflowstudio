@@ -1740,7 +1740,7 @@ test('evaluatePartKeyframeMap keeps granular 16-joint limb sub-roles independent
 test('Sample Master Blueprint v4.4 aligns 100% with _aiBuilderContract v4.4, validates cleanly with 0 errors/warnings, and round-trips language, seo, 4:5/1:1, minimal assetRef cast, FX & legacy shot.speaker', () => {
   const sample = createSampleMasterBlueprintFile();
   const contract = sample._aiBuilderContract;
-  assert.equal(sample.schemaVersion, 'omniflow-master-blueprint-v4');
+  assert.equal(sample.schemaVersion, 'omniflow-master-blueprint-v5');
   assert.equal(contract?.version, 'omniflow-ai-contract-v4.4');
   assert.equal(sample.language, 'hi');
   assert.ok(sample.seo && sample.seo.title.includes('[Sample') && sample.seo.hashtags.length > 0);
@@ -6526,7 +6526,7 @@ test('84. RUN 1 Fix 3: Male voices (hi_madhur_male, hi_acharya_deep, hi_vikram_i
 
   const studioSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/media/CreatorRenderStudio.tsx'), 'utf8');
   assert.ok(
-    studioSrc.includes("selectedVoiceId={audioPrefs.freeHindiVoice || 'hi_madhur_male'}"),
+    studioSrc.includes("selectedVoiceId={audioPrefs.freeHindiVoice || 'en_neerja_india'}"),
     'CreatorRenderStudio must pass all male voice IDs cleanly to SimpleStudioModeView without coercing them to hi_madhur_male',
   );
   assert.ok(
@@ -7451,7 +7451,7 @@ test('96. RUN 7 Fix 9: Organic flickering flame & volumetric multi-stop glow ani
   assert.notDeepEqual(sceneFlame1.moveTos, sceneFlame2.moveTos);
 });
 
-test('97. RUN 7 Fix 10: Ground contact shadows use unified rgba(0, 0, 0, 0.320) daylight radial alpha in helper & scene engine', () => {
+test('97. RUN 7 Fix 10: Ground contact shadows use unified rgba(0, 0, 0, 0.420) daylight radial alpha in helper & scene engine', () => {
   const rec = createRun7RecordingMockCtx();
   drawStudioGroundContactShadow(rec.ctx, {
     x: 640,
@@ -7463,11 +7463,11 @@ test('97. RUN 7 Fix 10: Ground contact shadows use unified rgba(0, 0, 0, 0.320) 
     isDaylight: true,
   });
   assert.ok(
-    rec.gradStops.some((s) => s.offset === 0 && s.color === 'rgba(0, 0, 0, 0.320)'),
-    `Expected daylight contact shadow stop rgba(0, 0, 0, 0.320), got ${JSON.stringify(rec.gradStops)}`,
+    rec.gradStops.some((s) => s.offset === 0 && s.color === 'rgba(0, 0, 0, 0.420)'),
+    `Expected daylight contact shadow stop rgba(0, 0, 0, 0.420), got ${JSON.stringify(rec.gradStops)}`,
   );
 
-  // Verify daylight full scene grounded character shadow ALSO emits 0.320 stop (not clipped/double-stacked 0.294)
+  // Verify daylight full scene grounded character shadow ALSO emits 0.420 stop (unified peak alpha)
   const sceneRec = createRun7RecordingMockCtx();
   drawBlueprint2dScene({
     ctx: sceneRec.ctx,
@@ -7489,8 +7489,8 @@ test('97. RUN 7 Fix 10: Ground contact shadows use unified rgba(0, 0, 0, 0.320) 
     driverState: run7BaseDriver,
   });
   assert.ok(
-    sceneRec.gradStops.some((s) => s.offset === 0 && s.color === 'rgba(0, 0, 0, 0.320)'),
-    'Expected full scene daylight character ground contact shadow to use peak alpha rgba(0, 0, 0, 0.320)',
+    sceneRec.gradStops.some((s) => s.offset === 0 && s.color === 'rgba(0, 0, 0, 0.420)'),
+    'Expected full scene daylight character ground contact shadow to use peak alpha rgba(0, 0, 0, 0.420)',
   );
 });
 

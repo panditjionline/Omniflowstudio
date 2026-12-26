@@ -39,6 +39,11 @@ import {
   mapDirectorTransition,
 } from './parametricSynthesisEngine';
 import type { CustomAssetVaultItem } from './customAssetVaultService';
+import {
+  convertImageStoryboardToBlueprintV5,
+  isImageStoryboardV1Json,
+  validateImageStoryboardV1,
+} from './imageStoryboardAdapter';
 
 export type SupportedUniversalImportFormat =
   | 'txt'
@@ -2232,5 +2237,42 @@ export function injectVisualAssetIntoBlueprintJson(params: {
       ...asset.warnings,
       ...finalCheck.warnings.map((w) => w.message),
     ],
+  };
+}
+
+export function tryImportImageStoryboardV1Json(
+  rawText: string,
+  fileName: string,
+  brand?: CreatorBrandProfile,
+): {
+  matched: boolean;
+  ok: boolean;
+  preset?: OmniFlowSmartPresetFile;
+  summaryToast?: string;
+  warnings?: string[];
+  error?: string;
+} {
+  if (!isImageStoryboardV1Json(rawText)) {
+    return { matched: false, ok: false };
+  }
+  const val = validateImageStoryboardV1(rawText);
+  if (!val.ok || !val.doc) {
+    return {
+      matched: true,
+      ok: false,
+      error: val.errors.join(' '),
+    };
+  }
+  const converted = convertImageStoryboardToBlueprintV5({
+    doc: val.doc,
+    riggedAssetsBySlotId: {},
+    brand,
+  });
+  return {
+    matched: true,
+    ok: true,
+    preset: converted.preset,
+    summaryToast: `Converted Image Storyboard v1 "${fileName}" (${converted.shotCount} shots, ${converted.totalDurationSec}s) -> v5 Blueprint.`,
+    warnings: [...val.warnings, ...converted.warnings],
   };
 }

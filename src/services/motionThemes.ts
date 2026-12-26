@@ -7749,18 +7749,19 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
   const brandEstPillH = Math.max(brandIndicMetrics.pillMinHeight, brandLogoDiam + 10) + brandIndicMetrics.padY * 2;
   let brandCenterY = Math.round(topMarginPx + brandEstPillH * 0.5);
   if (willRenderTopBrandPill) {
+    const brandBottomGapPx = Math.max(14, Math.round(topStackGapPx * 1.45));
     if (typeof brandBadgeCfg?.y === 'number' && Number.isFinite(brandBadgeCfg.y)) {
       const normY = Math.abs(brandBadgeCfg.y) > 1.5 ? brandBadgeCfg.y / 100 : brandBadgeCfg.y;
       brandCenterY = Math.round(
         Math.max(brandEstPillH * 0.5 + 8, Math.min(height * 0.35, normY * height)),
       );
       if (!renderAsSubtleCorner) {
-        topCursorY = Math.max(topCursorY, Math.round(brandCenterY + brandEstPillH * 0.5 + topStackGapPx));
+        topCursorY = Math.max(topCursorY, Math.round(brandCenterY + brandEstPillH * 0.5 + brandBottomGapPx));
       }
     } else {
       brandCenterY = Math.round(topCursorY + brandEstPillH * 0.5);
       if (!renderAsSubtleCorner) {
-        topCursorY = Math.round(brandCenterY + brandEstPillH * 0.5 + topStackGapPx);
+        topCursorY = Math.round(brandCenterY + brandEstPillH * 0.5 + brandBottomGapPx);
       }
     }
   }

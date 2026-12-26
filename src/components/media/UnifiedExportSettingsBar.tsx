@@ -207,7 +207,7 @@ export function UnifiedExportSettingsBar({
         </div>
         {fps === 60 && (
           <p className="text-[10px] text-zinc-500">
-            Auto-steps cleanly to 30fps on low-RAM phones
+            60 fps locked · auto-tunes resolution &amp; bitrate on low-RAM phones
           </p>
         )}
       </div>

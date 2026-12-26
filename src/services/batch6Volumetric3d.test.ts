@@ -227,12 +227,12 @@ function createVolumetricSpyCtx(width = 1080, height = 1920) {
   };
 }
 
-test('Batch 6: volumetric renderMode defaults to OFF ("2d") across store, preset, and compiler', () => {
+test('Batch 6: volumetric renderMode defaults to unified SSOT ("volumetric_25d") across store, preset, and compiler', () => {
   assert.equal(VOLUMETRIC_RENDER_MODE_KEY, 'omniflow_volumetric_render_mode_v1');
-  assert.equal(loadSavedVolumetricRenderMode(), '2d');
+  assert.equal(loadSavedVolumetricRenderMode(), 'volumetric_25d');
 
   const proDefaults = loadSavedProBlueprintConfig();
-  assert.equal(proDefaults.renderMode ?? '2d', '2d');
+  assert.equal(proDefaults.renderMode, 'volumetric_25d');
 
   const compiled = compileScriptToV5BlueprintJson({
     script: 'पहला दृश्य यहाँ शुरू होता है। दूसरा दृश्य आगे बढ़ता है।',
@@ -249,7 +249,7 @@ test('Batch 6: volumetric renderMode defaults to OFF ("2d") across store, preset
     config: proDefaults,
     aspectRatio: '9:16',
   });
-  assert.equal(compiled.storyboard.renderMode ?? '2d', '2d');
+  assert.equal(compiled.storyboard.renderMode, 'volumetric_25d');
 
   const savedPreset = buildCurrentStudioPresetFile({
     voiceMode: 'hi_madhur_male',
@@ -259,7 +259,7 @@ test('Batch 6: volumetric renderMode defaults to OFF ("2d") across store, preset
     isStyleLocked: false,
     storyboard: compiled.storyboard,
   });
-  assert.equal(savedPreset.renderMode ?? '2d', '2d');
+  assert.equal(savedPreset.renderMode, 'volumetric_25d');
 });
 
 test('Batch 6: schema validator & preset parser preserve renderMode="volumetric_25d" and extrudeDepth cleanly', () => {
@@ -421,11 +421,11 @@ test('Batch 6: rim edge, per-foot/wheel contact shadows & pseudo-3D extrusion re
     lightDir,
   });
 
-  // Ground contact shadows (squashed radial arcs) + rim light (elliptical stroke)
+  // Ground contact shadows (squashed radial arcs) + silhouette-clipped rim gradient (zero unclipped strokes!)
   assert.ok(spy.arcs.length >= 3);
   assert.ok(spy.ellipses.length >= 1);
   assert.ok(spy.arcs.length + spy.ellipses.length >= 4);
-  assert.ok(spy.ops.some((o) => o.op === 'stroke'));
+  assert.equal(spy.ops.some((o) => o.op === 'stroke'), false);
 
   const ext0 = resolvePseudo3dExtrusionOffset(0, 15, 220, 160, 1);
   const ext90 = resolvePseudo3dExtrusionOffset(90, 15, 220, 160, 1);

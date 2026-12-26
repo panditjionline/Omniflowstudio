@@ -681,13 +681,13 @@ test('Fix 4 unit: easing aliases normalize cleanly and match snake_case curves i
   assert.equal(camCamel.offsetY, camSnake.offsetY);
 });
 
-test('Fix 4 defaults & parser: default FPS is 30 across renderer/presets and camelCase easing survives JSON import', () => {
-  assert.equal(DEFAULT_VIDEO_FPS, 30);
-  assert.equal(resolveRenderOutputSettings('9:16', '1080p').fps, 30);
-  assert.equal(loadSavedRenderOutputPrefs().fps, 30);
+test('Fix 4 defaults & parser: default FPS is 60 across renderer/presets and camelCase easing survives JSON import', () => {
+  assert.equal(DEFAULT_VIDEO_FPS, 60);
+  assert.equal(resolveRenderOutputSettings('9:16', '1080p').fps, 60);
+  assert.equal(loadSavedRenderOutputPrefs().fps, 60);
 
   const sampleBlueprint = createSampleMasterBlueprintFile();
-  assert.equal(sampleBlueprint.format?.fps, 30);
+  assert.equal(sampleBlueprint.format?.fps, 60);
 
   const exported = buildCurrentStudioPresetFile({
     voiceMode: 'hi_madhur_male',
@@ -696,7 +696,7 @@ test('Fix 4 defaults & parser: default FPS is 30 across renderer/presets and cam
     style: BUILTIN_CINEMA_STYLES[0],
     isStyleLocked: false,
   });
-  assert.equal(exported.format?.fps, 30);
+  assert.equal(exported.format?.fps, 60);
 
   const parsed = parseAndValidatePresetJson(
     JSON.stringify({
