@@ -1213,6 +1213,13 @@ export function evaluateBlueprintEasing(
       return 1 - Math.pow(1 - c, 3);
     case 'ease_in_out_cubic':
       return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+    case 'ease_out_back': {
+      if (c <= 0) return 0;
+      if (c >= 1) return 1;
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      return 1 + c3 * Math.pow(c - 1, 3) + c1 * Math.pow(c - 1, 2);
+    }
     case 'bounce': {
       const n1 = 7.5625;
       const d1 = 2.75;
@@ -2574,10 +2581,20 @@ export function drawPostStageLightingMoodWash(params: {
   mood: BlueprintLightingMood | undefined;
   globalSec: number;
   glowIntensity?: number;
+  contrastPreserve?: boolean;
 }): void {
-  const { ctx, width, height, mood, globalSec, glowIntensity = 1.0 } = params;
+  const {
+    ctx,
+    width,
+    height,
+    mood,
+    globalSec,
+    glowIntensity = 1.0,
+    contrastPreserve = false,
+  } = params;
   if (!mood || mood === 'auto') return;
-  const gMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.45, 1.65);
+  const rawGMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.45, 1.65);
+  const gMul = contrastPreserve ? Math.min(rawGMul, 0.72) : rawGMul;
 
   ctx.save();
   if (mood === 'golden_hour') {
@@ -2661,6 +2678,7 @@ export function drawDeterministicAmbientEffect(params: {
   metallic: string;
   topHeaderClearY?: number;
   glowIntensity?: number;
+  maxGlowAlpha?: number;
 }): void {
   const {
     ctx,
@@ -2672,8 +2690,14 @@ export function drawDeterministicAmbientEffect(params: {
     metallic,
     topHeaderClearY = 0,
     glowIntensity = 1.0,
+    maxGlowAlpha,
   } = params;
   if (!effect || effect === 'none') return;
+  const sparkGlowMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.25, 1.45);
+  const sparkAlphaCap =
+    typeof maxGlowAlpha === 'number' && Number.isFinite(maxGlowAlpha)
+      ? clamp(maxGlowAlpha, 0.08, 1)
+      : 1;
 
   const scaleUnit = Math.max(0.85, Math.min(2.0, Math.min(width, height) / 720));
   const safeTopY = Math.max(0, Math.min(height * 0.28, topHeaderClearY));
@@ -2707,7 +2731,11 @@ export function drawDeterministicAmbientEffect(params: {
       const x = ((h1 * width + Math.sin(globalSec * (0.35 + h3 * 0.3) + i * 1.4) * width * 0.05) + width) % width;
       const y = minY + (((h2 * spanY - globalSec * (10 + h3 * 14)) % spanY + spanY) % spanY);
       const r = (2.1 + h3 * 3.4) * scaleUnit;
-      const alpha = (0.34 + (0.5 + 0.5 * Math.sin(globalSec * 2.1 + i * 2.3)) * 0.42) * headerAlphaAtten(y);
+      const alpha =
+        Math.min(
+          sparkAlphaCap,
+          (0.34 + (0.5 + 0.5 * Math.sin(globalSec * 2.1 + i * 2.3)) * 0.42) * sparkGlowMul,
+        ) * headerAlphaAtten(y);
       // Soft luminous outer halo + crisp bright core
       ctx.fillStyle = i % 3 === 0 ? `rgba(255, 251, 235, ${(alpha * 0.35).toFixed(2)})` : `rgba(253, 224, 71, ${(alpha * 0.32).toFixed(2)})`;
       ctx.beginPath();
@@ -2771,7 +2799,8 @@ export function drawDeterministicAmbientEffect(params: {
   } else if (effect === 'sparks') {
     const count = 28;
     const minY = Math.max(height * 0.10, safeTopY + 8);
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation =
+      sparkGlowMul <= 0.9 || sparkAlphaCap < 0.85 ? 'screen' : 'lighter';
     for (let i = 0; i < count; i++) {
       const h1 = detHash(i * 3.9 + 21);
       const h2 = detHash(i * 5.3 + 23);
@@ -2780,19 +2809,22 @@ export function drawDeterministicAmbientEffect(params: {
       const y = height * 0.80 - prog * Math.max(height * 0.45, height * 0.80 - minY);
       const curl = Math.sin(globalSec * (2.6 + h3 * 1.5) + i * 1.9) * width * 0.038;
       const x = ((h1 * width + curl) % width + width) % width;
-      const alpha = Math.sin(prog * Math.PI) * 0.88 * headerAlphaAtten(y);
+      const alpha = Math.min(
+        sparkAlphaCap,
+        Math.sin(prog * Math.PI) * 0.88 * sparkGlowMul * headerAlphaAtten(y),
+      );
       const r = (2.4 + (1 - prog) * 3.4) * scaleUnit;
       ctx.fillStyle = i % 2 === 0 ? accent : metallic;
-      ctx.globalAlpha = alpha * 0.34;
+      ctx.globalAlpha = Math.min(sparkAlphaCap, alpha * 0.34);
       ctx.beginPath();
       ctx.arc(x, y, r * 2.35, 0, Math.PI * 2);
       ctx.fill();
-      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.globalAlpha = Math.min(sparkAlphaCap, alpha);
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#FFFBEB';
-      ctx.globalAlpha = Math.min(1, alpha * 0.92);
+      ctx.globalAlpha = Math.min(sparkAlphaCap * 0.9, alpha * 0.82);
       ctx.beginPath();
       ctx.arc(x, y, r * 0.45, 0, Math.PI * 2);
       ctx.fill();
@@ -3947,15 +3979,37 @@ function drawArbitraryLayerShapes(
     if ((kind === 'rect' || kind === 'rounded_rect') && typeof sh.w === 'number' && typeof sh.h === 'number') {
       const rw = Math.abs(sh.w);
       const rh = Math.abs(sh.h);
+      const halfSpanX = rw * 0.5;
+      const halfSpanY = rh * 0.5;
+      const shAnchor = (sh as { anchor?: string }).anchor;
+      const isCenteredZeroToHundredSpan =
+        (shAnchor === 'center' &&
+          x - halfSpanX >= -15 &&
+          x + halfSpanX <= 115 &&
+          (x + halfSpanX > 54 || y + halfSpanY > 54)) ||
+        (x >= 35 &&
+          x - halfSpanX >= -5 &&
+          x + halfSpanX <= 108 &&
+          x + halfSpanX > 54 &&
+          y >= -30 &&
+          y <= 110) ||
+        (y >= 35 &&
+          y - halfSpanY >= -5 &&
+          y + halfSpanY <= 108 &&
+          y + halfSpanY > 54 &&
+          x >= -30 &&
+          x <= 110);
       if (
-        x >= -15 &&
-        y >= -15 &&
-        x + rw <= 125 &&
-        y + rh <= 125 &&
-        ((x <= 2 && y > 2 && y + rh > 52) ||
-          (y <= 2 && x > 2 && x + rw > 52) ||
-          (x <= 2 && y <= 2 && rw >= 35 && rh >= 10) ||
-          (x >= 0 && y >= 0 && (x + rw > 54 || y + rh > 54)))
+        isCenteredZeroToHundredSpan ||
+        (shAnchor !== 'center' &&
+          x >= -15 &&
+          y >= -15 &&
+          x + rw <= 125 &&
+          y + rh <= 125 &&
+          ((x <= 2 && y > 2 && y + rh > 52) ||
+            (y <= 2 && x > 2 && x + rw > 52) ||
+            (x <= 2 && y <= 2 && rw >= 35 && rh >= 10) ||
+            (x >= 0 && y >= 0 && (x + rw > 54 || y + rh > 54))))
       ) {
         hasTopLeftEdgeBand = true;
       }
@@ -4542,7 +4596,9 @@ function drawArbitraryLayerShapes(
           if (k === 0) ctx.moveTo(x, wy);
           else ctx.lineTo(x, wy);
         }
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.42)';
+        ctx.strokeStyle = volumetricOpts?.crispEdges
+          ? 'rgba(224, 242, 254, 0.56)'
+          : 'rgba(224, 242, 254, 0.42)';
         ctx.lineWidth = Math.max(1.2, Math.min(2.6, shH * 0.008));
         ctx.stroke();
         drawLiquidWaterShimmerHighlights(ctx, {
@@ -4739,11 +4795,18 @@ function drawArbitraryLayerShapes(
           (sh as BlueprintCustomShape & { name?: string }).name ||
           '',
       );
-      const isCloudOrGlowNamed = /(?:cloud|mist|fog|haze|glow|aura|halo|orb|beam|steam|smoke|nebula|aurora|bloom|light|sun_ray|ray|flare)/i.test(
-        layerShapeId,
-      );
+      const isExplicitSourceOverLayer = String(sh.blendMode || '').trim().toLowerCase() === 'source-over';
       const effLayerAlpha = baseOpacity * inlineLayerAlpha;
       const isSoftBlendMode = normalizedLayerBlend === 'screen' || normalizedLayerBlend === 'lighter';
+      const isMatteSmokeLayer =
+        /(?:smoke|soot|ash|shadow|shade|umbra|silhouette)/i.test(layerShapeId) &&
+        !isSoftBlendMode;
+      const isCloudOrGlowNamed =
+        !isExplicitSourceOverLayer &&
+        !isMatteSmokeLayer &&
+        /(?:cloud|mist|fog|haze|glow|aura|halo|orb|beam|steam|nebula|aurora|bloom|light|sun_ray|ray|flare)/i.test(
+          layerShapeId,
+        );
       const maxGlowRadPx = shapeKind === 'circle' ? sr : Math.max(sw * 0.5, shH * 0.5);
       const isSoftLayerAmbientGlow = Boolean(
         (shapeKind === 'circle' || shapeKind === 'ellipse') &&
@@ -4751,9 +4814,10 @@ function drawArbitraryLayerShapes(
           !strokeCol &&
           !sh.surfaceDeform &&
           typeof fillStyle === 'string' &&
+          !isMatteSmokeLayer &&
           ((isSoftBlendMode && effLayerAlpha < 0.65) ||
             (isCloudOrGlowNamed && effLayerAlpha < 0.78) ||
-            (shapeKind === 'ellipse' && effLayerAlpha <= 0.45 && maxGlowRadPx >= 18)),
+            (!isExplicitSourceOverLayer && shapeKind === 'ellipse' && effLayerAlpha <= 0.45 && maxGlowRadPx >= 18)),
       );
       if (isSoftLayerAmbientGlow && typeof fillStyle === 'string') {
         const glowHex = extractRepresentativeHexColor(fillStyle) || cssColorToHex6(fillStyle);
@@ -4762,12 +4826,17 @@ function drawArbitraryLayerShapes(
         const gG = cleanH.length === 6 ? parseInt(cleanH.slice(2, 4), 16) : NaN;
         const gB = cleanH.length === 6 ? parseInt(cleanH.slice(4, 6), 16) : NaN;
         if (Number.isFinite(gR) && Number.isFinite(gG) && Number.isFinite(gB)) {
+          const glowAlphaCap =
+            typeof volumetricOpts?.maxGlowAlpha === 'number' && Number.isFinite(volumetricOpts.maxGlowAlpha)
+              ? clamp(volumetricOpts.maxGlowAlpha, 0.05, 1)
+              : 1;
+          const clampedLayerStopAlpha = Math.min(glowAlphaCap, inlineLayerAlpha);
           const rxGlow = shapeKind === 'circle' ? Math.max(1, sr) : Math.max(1, sw * 0.5);
           const ryGlow = shapeKind === 'circle' ? Math.max(1, sr) : Math.max(1, shH * 0.5);
           const softGrad = ctx.createRadialGradient(0, 0, Math.max(0.5, rxGlow * 0.04), 0, 0, rxGlow);
-          softGrad.addColorStop(0, `rgba(${gR}, ${gG}, ${gB}, ${inlineLayerAlpha.toFixed(3)})`);
-          softGrad.addColorStop(0.38, `rgba(${gR}, ${gG}, ${gB}, ${(inlineLayerAlpha * 0.46).toFixed(3)})`);
-          softGrad.addColorStop(0.75, `rgba(${gR}, ${gG}, ${gB}, ${(inlineLayerAlpha * 0.13).toFixed(3)})`);
+          softGrad.addColorStop(0, `rgba(${gR}, ${gG}, ${gB}, ${clampedLayerStopAlpha.toFixed(3)})`);
+          softGrad.addColorStop(0.38, `rgba(${gR}, ${gG}, ${gB}, ${(clampedLayerStopAlpha * 0.46).toFixed(3)})`);
+          softGrad.addColorStop(0.75, `rgba(${gR}, ${gG}, ${gB}, ${(clampedLayerStopAlpha * 0.13).toFixed(3)})`);
           softGrad.addColorStop(1, `rgba(${gR}, ${gG}, ${gB}, 0)`);
           ctx.save();
           if (shapeKind === 'ellipse' && Math.abs(ryGlow - rxGlow) > 0.5) {
@@ -4793,9 +4862,11 @@ function drawArbitraryLayerShapes(
       ctx.shadowOffsetY = 0;
       if (
         volumetricOpts?.enabled &&
+        !volumetricOpts?.crispEdges &&
         volHex &&
         !isSoftLayerAmbientGlow &&
         !sh.surfaceDeform &&
+        !/shadow|shade|umbra|silhouette/i.test(layerShapeId) &&
         effLayerAlpha >= 0.72 &&
         (shapeKind === 'circle' || shapeKind === 'ellipse') &&
         Math.max(volW, volH) >= 18
@@ -5667,6 +5738,51 @@ export function deriveSkyLightPalette(
  * When `horizonColor` is provided (e.g. from `shot.canvasGradient`), tints the mist band
  * cleanly with the scene's own horizon palette at low opacity (0.08..0.16).
  */
+export function resolveAtmosphericHazeBudget(opts: {
+  depthHazeAlpha: number;
+  isDaylight: boolean;
+  plane: 'far_to_mid' | 'mid_to_fg';
+  maxHazeAlpha?: number;
+  disableScreenHaze?: boolean;
+  contrastPreserve?: boolean;
+}): { effAlpha: number; screenWashAlpha: number } {
+  const {
+    depthHazeAlpha,
+    isDaylight,
+    plane,
+    maxHazeAlpha,
+    disableScreenHaze = false,
+    contrastPreserve = false,
+  } = opts;
+  let alpha = clamp(depthHazeAlpha, 0, 0.45);
+  if (typeof maxHazeAlpha === 'number' && Number.isFinite(maxHazeAlpha)) {
+    alpha = Math.min(alpha, clamp(maxHazeAlpha, 0, 0.45));
+  }
+  if (contrastPreserve) {
+    alpha = Math.min(alpha, isDaylight ? 0.16 : 0.085);
+  }
+  if (alpha <= 0.005) return { effAlpha: 0, screenWashAlpha: 0 };
+
+  const mult = plane === 'far_to_mid' ? 1.0 : 0.62;
+  let effAlpha = clamp(alpha * mult, 0, 0.24);
+  if (typeof maxHazeAlpha === 'number' && Number.isFinite(maxHazeAlpha)) {
+    effAlpha = Math.min(effAlpha, clamp(maxHazeAlpha, 0, 0.24));
+  }
+  if (effAlpha <= 0.004) return { effAlpha: 0, screenWashAlpha: 0 };
+
+  let screenWashAlpha = 0;
+  if (!disableScreenHaze && !(contrastPreserve && !isDaylight) && plane === 'far_to_mid' && effAlpha > 0.02) {
+    screenWashAlpha = clamp(effAlpha * 0.48, 0, 0.12);
+    if (contrastPreserve) {
+      screenWashAlpha *= 0.52;
+    }
+    if (typeof maxHazeAlpha === 'number' && Number.isFinite(maxHazeAlpha)) {
+      screenWashAlpha = Math.min(screenWashAlpha, clamp(maxHazeAlpha * 0.48, 0, 0.12));
+    }
+  }
+  return { effAlpha, screenWashAlpha };
+}
+
 export function drawStudioAtmosphericDepthHaze(
   ctx: CanvasRenderingContext2D,
   opts: {
@@ -5677,15 +5793,34 @@ export function drawStudioAtmosphericDepthHaze(
     isDaylight: boolean;
     plane: 'far_to_mid' | 'mid_to_fg';
     horizonColor?: string;
+    maxHazeAlpha?: number;
+    disableScreenHaze?: boolean;
+    contrastPreserve?: boolean;
   },
 ): void {
-  const { width, height, depthHazeAlpha, rimColor, isDaylight, plane, horizonColor } = opts;
-  const alpha = clamp(depthHazeAlpha, 0, 0.45);
-  if (alpha <= 0.005) return;
+  const {
+    width,
+    height,
+    depthHazeAlpha,
+    rimColor,
+    isDaylight,
+    plane,
+    horizonColor,
+    maxHazeAlpha,
+    disableScreenHaze = false,
+    contrastPreserve = false,
+  } = opts;
+  const { effAlpha, screenWashAlpha } = resolveAtmosphericHazeBudget({
+    depthHazeAlpha,
+    isDaylight,
+    plane,
+    maxHazeAlpha,
+    disableScreenHaze,
+    contrastPreserve,
+  });
+  if (effAlpha <= 0.004) return;
 
   ctx.save();
-  const mult = plane === 'far_to_mid' ? 1.0 : 0.62;
-  const effAlpha = clamp(alpha * mult, 0, 0.24);
   const grad = ctx.createLinearGradient(0, height * 0.14, 0, height * 0.92);
   const parsedHorizon = parseFxColorRgb(horizonColor);
   const hazeBase = parsedHorizon
@@ -5700,9 +5835,9 @@ export function drawStudioAtmosphericDepthHaze(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  if (plane === 'far_to_mid' && effAlpha > 0.02) {
+  if (screenWashAlpha > 0.004) {
     ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = clamp(effAlpha * 0.48, 0, 0.12);
+    ctx.globalAlpha = screenWashAlpha;
     const horizonGlow = ctx.createRadialGradient(
       width * 0.5,
       height * 0.56,
@@ -6189,6 +6324,9 @@ export function drawDynamicAnchorConnector(
     opacity?: number;
     globalSec: number;
     lineDash?: number[];
+    trimProgress?: number;
+    arrowHead?: boolean;
+    headSize?: number;
   },
 ): void {
   const {
@@ -6203,11 +6341,18 @@ export function drawDynamicAnchorConnector(
     opacity = 0.92,
     globalSec,
     lineDash,
+    trimProgress,
+    arrowHead = false,
+    headSize,
   } = opts;
   const dx = x2 - x1;
   const dy = y2 - y1;
   const dist = Math.hypot(dx, dy);
   if (dist < 2) return;
+
+  const hasTrim = typeof trimProgress === 'number' && Number.isFinite(trimProgress);
+  const effTrim = hasTrim ? clamp(trimProgress, 0, 1) : 1;
+  if (hasTrim && effTrim <= 0.001) return;
 
   const nx = -dy / dist;
   const ny = dx / dist;
@@ -6217,19 +6362,26 @@ export function drawDynamicAnchorConnector(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  const tracePath = (jitterSeedOffset: number) => {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
+  const wave = Math.sin(globalSec * 3.1) * Math.min(28, dist * 0.08);
+  const bend = Math.min(72, dist * 0.22) + wave;
+  const curveCx = (x1 + x2) * 0.5 + nx * bend;
+  const curveCy = (y1 + y2) * 0.5 + ny * bend;
+
+  const sampleConnectorPoints = (jitterSeedOffset: number): Array<{ x: number; y: number }> => {
+    const pts: Array<{ x: number; y: number }> = [{ x: x1, y: y1 }];
     if (style === 'straight') {
-      ctx.lineTo(x2, y2);
+      pts.push({ x: x2, y: y2 });
     } else if (style === 'curved') {
-      const wave = Math.sin(globalSec * 3.1) * Math.min(28, dist * 0.08);
-      const bend = Math.min(72, dist * 0.22) + wave;
-      const cx = (x1 + x2) * 0.5 + nx * bend;
-      const cy = (y1 + y2) * 0.5 + ny * bend;
-      ctx.quadraticCurveTo(cx, cy, x2, y2);
+      const curveSteps = 20;
+      for (let i = 1; i <= curveSteps; i++) {
+        const u = i / curveSteps;
+        const inv = 1 - u;
+        pts.push({
+          x: inv * inv * x1 + 2 * inv * u * curveCx + u * u * x2,
+          y: inv * inv * y1 + 2 * inv * u * curveCy + u * u * y2,
+        });
+      }
     } else {
-      // 'jagged' or 'energy' beam with deterministic 60fps wave/lightning jitter
       const steps = Math.max(6, Math.min(18, Math.round(dist / 26)));
       const amp = clamp(jitterAmp, 2, 42);
       const timeStep = Math.floor(globalSec * (style === 'jagged' ? 18 : 10));
@@ -6242,11 +6394,57 @@ export function drawDynamicAnchorConnector(
           style === 'jagged'
             ? (detHash(i * 19.3 + timeStep * 7.1 + jitterSeedOffset) - 0.5) * 2 * amp * env
             : Math.sin(u * Math.PI * 4 - globalSec * 7.5 + jitterSeedOffset) * amp * env;
-        ctx.lineTo(px + nx * waveOff, py + ny * waveOff);
+        pts.push({ x: px + nx * waveOff, y: py + ny * waveOff });
       }
+      pts.push({ x: x2, y: y2 });
+    }
+    return pts;
+  };
+
+  const tracePath = (jitterSeedOffset: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    if (style === 'straight') {
       ctx.lineTo(x2, y2);
+    } else if (style === 'curved') {
+      ctx.quadraticCurveTo(curveCx, curveCy, x2, y2);
+    } else {
+      const pts = sampleConnectorPoints(jitterSeedOffset);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
     }
   };
+
+  let totalLen = dist;
+  let tipState: { x: number; y: number; angleRad: number } | null = null;
+  if (hasTrim || arrowHead) {
+    const mainPts = sampleConnectorPoints(0);
+    const cumDists: number[] = [0];
+    let acc = 0;
+    for (let i = 1; i < mainPts.length; i++) {
+      acc += Math.hypot(mainPts[i].x - mainPts[i - 1].x, mainPts[i].y - mainPts[i - 1].y);
+      cumDists.push(acc);
+    }
+    totalLen = Math.max(1, acc);
+    const target = totalLen * effTrim;
+    for (let i = 1; i < mainPts.length; i++) {
+      if (cumDists[i] >= target || i === mainPts.length - 1) {
+        const segLen = Math.max(1e-6, cumDists[i] - cumDists[i - 1]);
+        const frac = clamp((target - cumDists[i - 1]) / segLen, 0, 1);
+        const p0 = mainPts[i - 1];
+        const p1 = mainPts[i];
+        tipState = {
+          x: p0.x + (p1.x - p0.x) * frac,
+          y: p0.y + (p1.y - p0.y) * frac,
+          angleRad: Math.atan2(p1.y - p0.y, p1.x - p0.x),
+        };
+        break;
+      }
+    }
+  }
+
+  const shouldTrimDash = hasTrim && effTrim < 0.999;
 
   if (style === 'energy' || style === 'jagged') {
     ctx.save();
@@ -6254,14 +6452,22 @@ export function drawDynamicAnchorConnector(
     ctx.strokeStyle = stroke;
     ctx.lineWidth = Math.max(4, strokeWidth * 2.4);
     ctx.globalAlpha *= 0.34;
+    if (shouldTrimDash) {
+      ctx.setLineDash([totalLen * effTrim, totalLen]);
+      ctx.lineDashOffset = 0;
+    }
     tracePath(0);
     ctx.stroke();
+    if (shouldTrimDash) ctx.setLineDash([]);
     ctx.restore();
   }
 
   ctx.strokeStyle = stroke;
   ctx.lineWidth = Math.max(1.2, strokeWidth);
-  if (Array.isArray(lineDash) && lineDash.length > 0) {
+  if (shouldTrimDash) {
+    ctx.setLineDash([totalLen * effTrim, totalLen]);
+    ctx.lineDashOffset = 0;
+  } else if (Array.isArray(lineDash) && lineDash.length > 0) {
     ctx.setLineDash(lineDash);
     ctx.lineDashOffset = -globalSec * 48;
   } else if (style === 'energy') {
@@ -6270,15 +6476,37 @@ export function drawDynamicAnchorConnector(
   }
   tracePath(0);
   ctx.stroke();
+  if (shouldTrimDash) ctx.setLineDash([]);
 
   if (style === 'energy' || style === 'jagged') {
-    ctx.setLineDash([]);
+    if (shouldTrimDash) {
+      ctx.setLineDash([totalLen * effTrim, totalLen]);
+      ctx.lineDashOffset = 0;
+    } else {
+      ctx.setLineDash([]);
+    }
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = Math.max(1, strokeWidth * 0.42);
     ctx.globalAlpha *= 0.85;
     tracePath(3.7);
     ctx.stroke();
+    ctx.setLineDash([]);
   }
+
+  if (arrowHead && effTrim > 0.05 && tipState) {
+    const hs = Math.max(6, headSize ?? strokeWidth * 3.2);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.2, strokeWidth);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(tipState.x - Math.cos(tipState.angleRad - 0.5) * hs, tipState.y - Math.sin(tipState.angleRad - 0.5) * hs);
+    ctx.lineTo(tipState.x, tipState.y);
+    ctx.lineTo(tipState.x - Math.cos(tipState.angleRad + 0.5) * hs, tipState.y - Math.sin(tipState.angleRad + 0.5) * hs);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
   ctx.restore();
 }
 
@@ -6351,6 +6579,9 @@ export function drawBlueprintParticleEmitters(
     accent: string;
     opacityMultiplier?: number;
     topHeaderClearY?: number;
+    glowIntensity?: number;
+    maxGlowAlpha?: number;
+    preserveFlameCores?: boolean;
   },
 ): void {
   const {
@@ -6362,8 +6593,16 @@ export function drawBlueprintParticleEmitters(
     accent,
     opacityMultiplier = 1,
     topHeaderClearY = 0,
+    glowIntensity = 1.0,
+    maxGlowAlpha,
+    preserveFlameCores = false,
   } = opts;
   if (!emitters || emitters.length === 0 || opacityMultiplier <= 0.01) return;
+  const emitterGlowMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.25, 1.5);
+  const explicitGlowAlphaCap =
+    typeof maxGlowAlpha === 'number' && Number.isFinite(maxGlowAlpha)
+      ? clamp(maxGlowAlpha, 0.05, 1)
+      : undefined;
 
   const safeTopY = Math.max(0, Math.min(height * 0.28, topHeaderClearY));
   const captionBandTopY = height * 0.72;
@@ -6392,8 +6631,12 @@ export function drawBlueprintParticleEmitters(
   }
   const densityAlphaScale =
     totalLayerParticles > 80 ? clamp(Math.pow(64 / totalLayerParticles, 0.56), 0.16, 1) : 1;
-  const maxParticleAlphaCap =
+  const baseParticleAlphaCap =
     totalLayerParticles > 600 ? 0.24 : totalLayerParticles > 200 ? 0.42 : 0.96;
+  const maxParticleAlphaCap =
+    explicitGlowAlphaCap !== undefined
+      ? Math.min(baseParticleAlphaCap, explicitGlowAlphaCap)
+      : baseParticleAlphaCap;
   const maxLayerParticlesBudget = 900;
   const budgetScale =
     totalLayerParticles > maxLayerParticlesBudget
@@ -6427,20 +6670,31 @@ export function drawBlueprintParticleEmitters(
       accent ||
       '#FDE68A';
     const altColor = em.secondaryColor || '#FFFFFF';
+    const emIdMeta = String(em.customShape?.id || em.customShape?.partRole || '').trim();
+    const isMatteSmokeParticle =
+      /(?:smoke|soot|ash)/i.test(emIdMeta) &&
+      String(em.customShape?.blendMode || '').trim().toLowerCase() !== 'lighter';
     const isLuminousShape =
-      shapeKind === 'spark' ||
-      shapeKind === 'star' ||
-      shapeKind === 'ember' ||
-      shapeKind === 'circle' ||
-      shapeKind === 'bubble';
+      !isMatteSmokeParticle &&
+      (shapeKind === 'spark' ||
+        shapeKind === 'star' ||
+        shapeKind === 'ember' ||
+        shapeKind === 'circle' ||
+        shapeKind === 'bubble');
 
     ctx.save();
     if (isLuminousShape) {
-      // Never stack `'lighter'` across hundreds of particles (causes white-yellow blowout); keep `'screen'` or `'source-over'` at stress density
+      // Never stack `'lighter'` across hundreds of particles or when preserveFlameCores/maxGlowAlpha clamps glow
+      const allowLighter =
+        !preserveFlameCores &&
+        explicitGlowAlphaCap === undefined &&
+        emitterGlowMul > 0.9 &&
+        (shapeKind === 'spark' || shapeKind === 'ember') &&
+        totalLayerParticles <= 140;
       ctx.globalCompositeOperation =
         totalLayerParticles > 260
           ? 'source-over'
-          : (shapeKind === 'spark' || shapeKind === 'ember') && totalLayerParticles <= 140
+          : allowLighter
             ? 'lighter'
             : 'screen';
     }
@@ -6508,7 +6762,7 @@ export function drawBlueprintParticleEmitters(
         const safeEmberColor = sanitizeUniversalBlueprintColor(color, false) || '#F97316';
         const prevAlpha = ctx.globalAlpha;
         ctx.fillStyle = safeEmberColor;
-        ctx.globalAlpha = prevAlpha * 0.34;
+        ctx.globalAlpha = prevAlpha * 0.34 * emitterGlowMul;
         ctx.beginPath();
         ctx.arc(0, 0, sz * 2.1, 0, Math.PI * 2);
         ctx.fill();
@@ -6516,8 +6770,8 @@ export function drawBlueprintParticleEmitters(
         ctx.beginPath();
         ctx.arc(0, 0, sz * 1.05, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = prevAlpha;
-        ctx.fillStyle = '#FFFBEB';
+        ctx.globalAlpha = preserveFlameCores ? prevAlpha * 0.78 : prevAlpha;
+        ctx.fillStyle = preserveFlameCores ? '#FEF08A' : '#FFFBEB';
         ctx.beginPath();
         ctx.arc(0, 0, sz * 0.5, 0, Math.PI * 2);
         ctx.fill();
@@ -6759,6 +7013,14 @@ export interface VolumetricShadingOptions {
   rimIntensity?: number;
   isDaylight?: boolean;
   entityFlipX?: number;
+  /** Optional glow multiplier propagated for additive flame/spark guards */
+  glowIntensity?: number;
+  /** Optional hard cap (0..1) on per-primitive ambient/spark/flame glow alpha */
+  maxGlowAlpha?: number;
+  /** Opt-in: preserves red -> orange -> yellow flame core separation */
+  preserveFlameCores?: boolean;
+  /** Opt-in: keeps wave crests, strokes, and dark shadows crisp */
+  crispEdges?: boolean;
 }
 
 /**
@@ -7385,9 +7647,10 @@ export function drawClippedTwoToneShade(
       cy - ly * halfH * 0.95,
     );
     shadGrad.addColorStop(0, sixDigitHexToRgba(lighting.twoToneColor, 0));
-    shadGrad.addColorStop(0.40, sixDigitHexToRgba(lighting.twoToneColor, 0));
-    shadGrad.addColorStop(0.54, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.78));
-    shadGrad.addColorStop(1, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha));
+    shadGrad.addColorStop(0.28, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.08));
+    shadGrad.addColorStop(0.56, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.36));
+    shadGrad.addColorStop(0.80, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.72));
+    shadGrad.addColorStop(1, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.92));
     ctx.fillStyle = shadGrad;
     ctx.fillRect(cx - halfW * 1.3, cy - halfH * 1.3, halfW * 2.6, halfH * 2.6);
   }

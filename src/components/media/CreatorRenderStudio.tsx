@@ -221,15 +221,22 @@ import {
   listMp4HistoryProjects,
   loadActiveMp4WorkspaceSnapshot,
   loadActiveSessionBlobs,
+  loadAutoSaveProjectJson,
   MP4_STUDIO_HISTORY_CHANGED_EVENT,
   Mp4StudioHistoryProject,
   saveActiveMp4WorkspaceSnapshot,
+  saveAutoSaveProjectJson,
   saveActiveSessionGeneratedAudio,
   saveActiveSessionRenderedMp4,
   saveActiveSessionUploadedAudio,
   ShotAudioBlobEntry,
   upsertMp4HistoryProject,
 } from '../../services/mp4StudioSessionStore';
+import {
+  stampShotDurationFromAudioTime,
+  validateAndAutoFixImportJson,
+  type ImportJsonAutoFixResult,
+} from '../../services/studioQolUtilities';
 import { RecentProjectsHistoryBar } from './RecentProjectsHistoryBar';
 import {
   deleteViralFormatTemplate,
@@ -756,7 +763,7 @@ export function CreatorRenderStudio({
           setBgmBlob(savedSingle.blob);
           setBgmFileName(savedSingle.fileName);
         } else {
-          setBgmMode((prev) => (prev === 'upload_bgm' ? 'auto_match' : prev));
+          setBgmMode((prev) => (prev === 'upload_bgm' ? 'none' : prev));
         }
         setBgmLibraryTracks(libraryList);
       },
@@ -1335,6 +1342,118 @@ export function CreatorRenderStudio({
     return () => window.clearTimeout(timer);
   }, [buildCurrentWorkspaceSnapshot]);
 
+  // Phase 4: Studio QoL state (JSON auto-fix report, Mark Shot End notice, 10s IndexedDB auto-save)
+  const [qolJsonReport, setQolJsonReport] = useState<ImportJsonAutoFixResult | null>(null);
+  const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
+  const [autoSavedAtMs, setAutoSavedAtMs] = useState<number | null>(null);
+  const [hasAutoSaveBackup, setHasAutoSaveBackup] = useState(false);
+  const latestAutoSavePayloadRef = useRef({
+    sessionId: activeSessionId,
+    jsonText,
+    topicInput,
+    aspectRatio,
+    fps,
+  });
+  latestAutoSavePayloadRef.current = {
+    sessionId: activeSessionId,
+    jsonText,
+    topicInput,
+    aspectRatio,
+    fps,
+  };
+
+  useEffect(() => {
+    let active = true;
+    void loadAutoSaveProjectJson().then((rec) => {
+      if (!active || !rec || !rec.jsonText) return;
+      setHasAutoSaveBackup(true);
+      setAutoSavedAtMs(rec.savedAt);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      const payload = latestAutoSavePayloadRef.current;
+      if (!payload.jsonText.trim()) return;
+      void saveAutoSaveProjectJson({
+        sessionId: payload.sessionId,
+        jsonText: payload.jsonText,
+        topicInput: payload.topicInput,
+        aspectRatio: payload.aspectRatio,
+        fps: payload.fps,
+      }).then((savedAt) => {
+        if (savedAt) {
+          setAutoSavedAtMs(savedAt);
+          setHasAutoSaveBackup(true);
+        }
+      });
+    }, 10000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  const handleRestoreAutoSave = useCallback(() => {
+    void loadAutoSaveProjectJson().then((rec) => {
+      if (!rec?.jsonText) return;
+      setJsonText(rec.jsonText);
+      if (rec.topicInput) setTopicInput(rec.topicInput);
+      if (rec.aspectRatio) setAspectRatio(rec.aspectRatio);
+      if (rec.fps === 30 || rec.fps === 60) setFps(rec.fps);
+      setAutoSavedAtMs(rec.savedAt);
+      setStoryboardNotice('Restored latest IndexedDB auto-saved project backup.');
+    });
+  }, []);
+
+  const handleRunQolAutoFix = useCallback(() => {
+    const result = validateAndAutoFixImportJson(jsonText);
+    setQolJsonReport(result);
+    if (!result.ok) {
+      setStoryboardNotice(result.syntaxError || 'JSON syntax error.');
+      return;
+    }
+    const fixedTotal = result.stats.hex8Fixed + result.stats.negativeYClamped;
+    if (fixedTotal > 0 && result.fixedJsonText !== jsonText) {
+      setJsonText(result.fixedJsonText);
+    }
+    if (fixedTotal > 0 || result.warnings.length > 0) {
+      const parts: string[] = [];
+      if (fixedTotal > 0) parts.push(`${fixedTotal} auto-fixed`);
+      if (result.warnings.length > 0) parts.push(`${result.warnings.length} missing ref warning(s)`);
+      setStoryboardNotice(`JSON check: ${parts.join(' · ')}.`);
+    } else {
+      setStoryboardNotice('JSON check: Valid (no issues found).');
+    }
+  }, [jsonText]);
+
+  const handleMarkShotEnd = useCallback(
+    (audioTimeSec: number, shotIndex: number) => {
+      let startSec = 0;
+      try {
+        const parsed = JSON.parse(jsonText) as { shots?: Array<{ durationSec?: number }>; scenes?: Array<{ durationSec?: number }> };
+        const arr = Array.isArray(parsed.shots) ? parsed.shots : Array.isArray(parsed.scenes) ? parsed.scenes : [];
+        for (let i = 0; i < shotIndex && i < arr.length; i++) {
+          startSec += Number(arr[i]?.durationSec) || 0;
+        }
+      } catch {
+        // leave startSec = 0 if JSON is unparseable
+      }
+      const res = stampShotDurationFromAudioTime({
+        rawJson: jsonText,
+        shotIndex,
+        audioTimeSec,
+        shotStartSec: startSec,
+      });
+      if (!res) return;
+      setJsonText(res.updatedJson);
+      const msg = `${res.shotLabel} → ${res.newDurationSec.toFixed(2)}s`;
+      setLastSyncNotice(msg);
+      setStoryboardNotice(`Stamped ${msg} from playback time.`);
+    },
+    [jsonText],
+  );
+
   // Save/Upsert current project into Last-5-Projects History IndexedDB store (auto-prunes > 5)
   const persistCurrentProjectToHistory = useCallback(
     async (opts?: {
@@ -1485,11 +1604,24 @@ export function CreatorRenderStudio({
     if (!jsonText.trim() || jsonText === lastPreFlightSanitizedRef.current) return;
     const timer = window.setTimeout(() => {
       lastPreFlightSanitizedRef.current = jsonText;
-      const report = validateAndAutoFixBlueprint(jsonText, {
+      const qolRes = validateAndAutoFixImportJson(jsonText);
+      setQolJsonReport(qolRes);
+      if (!qolRes.ok) return;
+      const qolChanged =
+        (qolRes.stats.hex8Fixed > 0 || qolRes.stats.negativeYClamped > 0) &&
+        qolRes.fixedJsonText !== jsonText;
+      const workingJson = qolChanged ? qolRes.fixedJsonText : jsonText;
+      const report = validateAndAutoFixBlueprint(workingJson, {
         refreshContract: false,
         stripLegacyBloatHeaders: false,
       });
-      if (!report.fixedObject) return;
+      if (!report.fixedObject) {
+        if (qolChanged) {
+          lastPreFlightSanitizedRef.current = workingJson;
+          setJsonText(workingJson);
+        }
+        return;
+      }
       const preFlightFixes = report.autoFixes.filter(
         (f) => f.code === 'DEVANAGARI_DIGITS_NORMALIZED' || f.code === 'EMPTY_DIALOGUE_TURN_STRIPPED',
       );
@@ -1505,16 +1637,30 @@ export function CreatorRenderStudio({
       if (preFlightFixes.length > 0 && report.fixedJsonText && report.fixedJsonText !== jsonText) {
         lastPreFlightSanitizedRef.current = report.fixedJsonText;
         setJsonText(report.fixedJsonText);
+        const totalFixed = preFlightFixes.length + qolRes.stats.hex8Fixed + qolRes.stats.negativeYClamped;
+        const warnCount = missingRefWarnings.length + qolRes.stats.missingAssetRefs;
         const warnTail =
-          missingRefWarnings.length > 0
-            ? ` (${missingRefWarnings.length} missing ref warning${missingRefWarnings.length > 1 ? 's' : ''} — see Health Summary)`
+          warnCount > 0
+            ? ` (${warnCount} missing ref warning${warnCount > 1 ? 's' : ''} — see Tools)`
             : '';
         setStoryboardNotice(
-          `Pre-flight auto-sanitizer cleaned ${preFlightFixes.length} item${preFlightFixes.length > 1 ? 's' : ''}${warnTail}.`,
+          `Pre-flight auto-sanitizer cleaned ${totalFixed} item${totalFixed > 1 ? 's' : ''}${warnTail}.`,
         );
-      } else if (missingRefWarnings.length > 0) {
+      } else if (qolChanged) {
+        lastPreFlightSanitizedRef.current = workingJson;
+        setJsonText(workingJson);
+        const fixedTotal = qolRes.stats.hex8Fixed + qolRes.stats.negativeYClamped;
+        const warnTail =
+          qolRes.stats.missingAssetRefs > 0
+            ? ` (${qolRes.stats.missingAssetRefs} missing ref warning${qolRes.stats.missingAssetRefs > 1 ? 's' : ''})`
+            : '';
         setStoryboardNotice(
-          `Pre-flight check: ${missingRefWarnings.length} missing asset/character reference warning${missingRefWarnings.length > 1 ? 's' : ''} (non-blocking).`,
+          `Auto-fixed ${fixedTotal} JSON item${fixedTotal > 1 ? 's' : ''}${warnTail}.`,
+        );
+      } else if (missingRefWarnings.length > 0 || qolRes.stats.missingAssetRefs > 0) {
+        const warnTotal = Math.max(missingRefWarnings.length, qolRes.stats.missingAssetRefs);
+        setStoryboardNotice(
+          `Pre-flight check: ${warnTotal} missing asset/character reference warning${warnTotal > 1 ? 's' : ''} (non-blocking).`,
         );
       }
     }, 450);
@@ -4381,7 +4527,11 @@ export function CreatorRenderStudio({
 
       setMotionTheme(analysis.recommendedMotionTheme);
 
-      if (bgmModeLatestRef.current !== 'upload_bgm') {
+      const docDisablesBgm = doc.audio?.bgmEnabled === false || doc.audio?.bgmMode === 'none';
+      if (docDisablesBgm) {
+        setBgmMode('none');
+        savePersistedBgmMode('none');
+      } else if (bgmModeLatestRef.current !== 'upload_bgm' && bgmModeLatestRef.current !== 'none') {
         setBgmMode(analysis.recommendedBgm);
         savePersistedBgmMode(analysis.recommendedBgm);
       }
@@ -4765,10 +4915,13 @@ export function CreatorRenderStudio({
 
         if (!isMountedRef.current || controller.signal.aborted) return;
 
-        // Resolve Smart Auto-Select BGM from IndexedDB library (skips vocal-flagged tracks, respects Voice Only)
-        let exportBgmMode: BgmMode = bgmMode;
-        let exportBgmBlob: Blob | null = bgmBlob;
-        if (bgmMode !== 'none') {
+        // Resolve Smart Auto-Select BGM from IndexedDB library (skips vocal-flagged tracks, respects Voice Only / bgmEnabled:false)
+        const docDisablesBgm =
+          verified.normalized.audio?.bgmEnabled === false ||
+          verified.normalized.audio?.bgmMode === 'none';
+        let exportBgmMode: BgmMode = docDisablesBgm ? 'none' : bgmMode;
+        let exportBgmBlob: Blob | null = docDisablesBgm ? null : bgmBlob;
+        if (exportBgmMode !== 'none') {
           if (smartAutoSelectBgm && bgmLibraryTracks.length > 0) {
             const autoPick = pickSmartLibraryTrackForContext(bgmLibraryTracks, {
               visualPreset: activeBrand.visualPreset,
@@ -5386,9 +5539,11 @@ export function CreatorRenderStudio({
         if (controller.signal.aborted) throw new DOMException('Batch stopped', 'AbortError');
 
         // Per-video Smart Auto-Select BGM resolution for Batch Factory
-        let batchBgmMode: BgmMode = bgmMode;
-        let batchBgmBlob: Blob | null = bgmBlob;
-        if (bgmMode !== 'none') {
+        const batchDocDisablesBgm =
+          doc.audio?.bgmEnabled === false || doc.audio?.bgmMode === 'none';
+        let batchBgmMode: BgmMode = batchDocDisablesBgm ? 'none' : bgmMode;
+        let batchBgmBlob: Blob | null = batchDocDisablesBgm ? null : bgmBlob;
+        if (batchBgmMode !== 'none') {
           if (smartAutoSelectBgm && bgmLibraryTracks.length > 0) {
             const autoPick = pickSmartLibraryTrackForContext(bgmLibraryTracks, {
               visualPreset: brand.visualPreset,
@@ -5566,9 +5721,12 @@ export function CreatorRenderStudio({
         );
       }
 
-      let exportBgmMode: BgmMode = bgmMode;
-      let exportBgmBlob: Blob | null = bgmBlob;
-      if (bgmMode !== 'none') {
+      const wavDocDisablesBgm =
+        verified.normalized.audio?.bgmEnabled === false ||
+        verified.normalized.audio?.bgmMode === 'none';
+      let exportBgmMode: BgmMode = wavDocDisablesBgm ? 'none' : bgmMode;
+      let exportBgmBlob: Blob | null = wavDocDisablesBgm ? null : bgmBlob;
+      if (exportBgmMode !== 'none') {
         if (smartAutoSelectBgm && bgmLibraryTracks.length > 0) {
           const autoPick = pickSmartLibraryTrackForContext(bgmLibraryTracks, {
             visualPreset: brand.visualPreset,
@@ -5816,10 +5974,15 @@ export function CreatorRenderStudio({
         topicHint: config.topic,
         preserveShotOverrides: true,
       });
+      const blueprintDisablesBgm =
+        styledStoryboardBase.audio?.bgmEnabled === false ||
+        styledStoryboardBase.audio?.bgmMode === 'none' ||
+        bgmMode === 'none';
       const styledStoryboard: NormalizedStoryboardDoc = {
         ...styledStoryboardBase,
         audio: {
-          ...(styledStoryboardBase.audio || { bgmEnabled: bgmMode !== 'none' }),
+          ...(styledStoryboardBase.audio || { bgmEnabled: !blueprintDisablesBgm }),
+          ...(blueprintDisablesBgm ? { bgmEnabled: false, bgmMode: 'none' } : {}),
           voiceMode: resolvedSetupVoice,
         },
       };
@@ -8217,7 +8380,9 @@ export function CreatorRenderStudio({
         ...brand,
         visualPreset: workingDoc.preset || brand.visualPreset,
       };
-      const effectiveBgmMode: BgmMode = bgmMode;
+      const simpleDocDisablesBgm =
+        workingDoc.audio?.bgmEnabled === false || workingDoc.audio?.bgmMode === 'none';
+      const effectiveBgmMode: BgmMode = simpleDocDisablesBgm ? 'none' : bgmMode;
       if (effectiveBgmMode === 'upload_bgm' && !bgmBlob) {
         setAudioActionNotice(
           'Custom BGM mode is selected without an uploaded MP3/WAV file — exporting video without background music.',
@@ -8764,16 +8929,16 @@ export function CreatorRenderStudio({
     }
   }, [bgmMode]);
 
-  // Keep JSON audio.bgmEnabled synced whenever user edits JSON manually
+  // Keep JSON audio.bgmEnabled / audio.bgmMode === 'none' synced whenever user edits JSON manually
   useEffect(() => {
     const jsonBgmEnabled = jsonReport.normalized.audio?.bgmEnabled;
-    if (typeof jsonBgmEnabled === 'boolean') {
-      if (!jsonBgmEnabled && bgmMode !== 'none') {
-        setBgmMode('none');
-        savePersistedBgmMode('none');
-      }
+    const jsonBgmMode = jsonReport.normalized.audio?.bgmMode;
+    const explicitlyOff = jsonBgmEnabled === false || jsonBgmMode === 'none';
+    if (explicitlyOff && bgmMode !== 'none') {
+      setBgmMode('none');
+      savePersistedBgmMode('none');
     }
-  }, [jsonReport.normalized.audio?.bgmEnabled]);
+  }, [jsonReport.normalized.audio?.bgmEnabled, jsonReport.normalized.audio?.bgmMode, bgmMode]);
 
   const syncAudioFieldsIntoJson = useCallback(
     (
@@ -9303,8 +9468,13 @@ export function CreatorRenderStudio({
       setEnable3dCharacter(restored3d);
       savePersistedEnable3dCharacter(restored3d);
       setMotionTheme(snap.motionTheme || 'paper-atlas');
-      setBgmMode(snap.bgmMode || 'auto_match');
-      savePersistedBgmMode(snap.bgmMode || 'auto_match');
+      const restoredBgmMode: BgmMode =
+        snap.bgmMode === 'none' ||
+        (snap.audioPrefs && (snap.audioPrefs as { bgmEnabled?: boolean }).bgmEnabled === false)
+          ? 'none'
+          : snap.bgmMode || 'auto_match';
+      setBgmMode(restoredBgmMode);
+      savePersistedBgmMode(restoredBgmMode);
       setSmartAutoSelectBgm(snap.smartAutoSelectBgm ?? true);
       setSelectedLibraryTrackId(snap.selectedLibraryTrackId ?? null);
       setEnableAutoSfx(snap.enableAutoSfx ?? true);
@@ -9457,8 +9627,13 @@ export function CreatorRenderStudio({
       setEnable3dCharacter(dup3d);
       savePersistedEnable3dCharacter(dup3d);
       setMotionTheme(snap.motionTheme || 'paper-atlas');
-      setBgmMode(snap.bgmMode || 'auto_match');
-      savePersistedBgmMode(snap.bgmMode || 'auto_match');
+      const dupBgmMode: BgmMode =
+        snap.bgmMode === 'none' ||
+        (snap.audioPrefs && (snap.audioPrefs as { bgmEnabled?: boolean }).bgmEnabled === false)
+          ? 'none'
+          : snap.bgmMode || 'auto_match';
+      setBgmMode(dupBgmMode);
+      savePersistedBgmMode(dupBgmMode);
       setSmartAutoSelectBgm(snap.smartAutoSelectBgm ?? true);
       setSelectedLibraryTrackId(snap.selectedLibraryTrackId ?? null);
       setEnableAutoSfx(snap.enableAutoSfx ?? true);
@@ -9582,8 +9757,13 @@ export function CreatorRenderStudio({
         setEnable3dCharacter(restored3d);
         savePersistedEnable3dCharacter(restored3d);
         setMotionTheme(snap.motionTheme);
-        setBgmMode(snap.bgmMode);
-        savePersistedBgmMode(snap.bgmMode);
+        const backupBgmMode: BgmMode =
+          snap.bgmMode === 'none' ||
+          (snap.audioPrefs && (snap.audioPrefs as { bgmEnabled?: boolean }).bgmEnabled === false)
+            ? 'none'
+            : snap.bgmMode || 'auto_match';
+        setBgmMode(backupBgmMode);
+        savePersistedBgmMode(backupBgmMode);
         setSmartAutoSelectBgm(snap.smartAutoSelectBgm ?? true);
         setSelectedLibraryTrackId(snap.selectedLibraryTrackId ?? null);
         setEnableAutoSfx(snap.enableAutoSfx ?? true);
@@ -12860,6 +13040,13 @@ export function CreatorRenderStudio({
         manualOverrideRef={manualOverrideRef}
         onActivePreviewShotChange={setActivePreviewShotIndex}
         onEditCurrentScene={handleFocusEditCurrentScene}
+        qolJsonReport={qolJsonReport}
+        onRunQolAutoFix={handleRunQolAutoFix}
+        onMarkShotEnd={handleMarkShotEnd}
+        lastSyncNotice={lastSyncNotice}
+        autoSavedAtMs={autoSavedAtMs}
+        hasAutoSaveBackup={hasAutoSaveBackup}
+        onRestoreAutoSave={handleRestoreAutoSave}
       />
 
       {aiErrorToast && (

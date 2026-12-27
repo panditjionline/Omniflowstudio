@@ -793,4 +793,46 @@ export function advanceMediaRecorderFrameDeadline(params: {
   return { shouldDraw: true, nextTargetWallMs: advanced };
 }
 
+/**
+ * Shared render-mode resolution helper guaranteeing 1:1 parity across live canvas preview,
+ * thumbnail/cover PNG export, and offline WebCodecs/MediaRecorder MP4 export.
+ */
+export function resolveEffectiveRenderModeParity(opts: {
+  explicitRenderMode?: '2d' | 'volumetric_25d';
+  shotRenderMode?: '2d' | 'volumetric_25d';
+  docRenderMode?: '2d' | 'volumetric_25d';
+  blueprintConfigRenderMode?: '2d' | 'volumetric_25d';
+  savedRenderMode?: '2d' | 'volumetric_25d';
+}): '2d' | 'volumetric_25d' {
+  const pick =
+    opts.explicitRenderMode ??
+    opts.shotRenderMode ??
+    opts.docRenderMode ??
+    opts.blueprintConfigRenderMode ??
+    opts.savedRenderMode;
+  return pick === 'volumetric_25d' ? 'volumetric_25d' : '2d';
+}
 
+/**
+ * Shared glow-intensity resolution helper guaranteeing 1:1 glow clamping across preview & export.
+ */
+export function resolveEffectiveGlowIntensityParity(opts: {
+  shotLightingGlowIntensity?: number;
+  overrideGlowIntensity?: number;
+  cinemaStyleGlowIntensity?: number;
+  fallbackGlowIntensity?: number;
+}): number {
+  const raw =
+    (typeof opts.shotLightingGlowIntensity === 'number' && Number.isFinite(opts.shotLightingGlowIntensity)
+      ? opts.shotLightingGlowIntensity
+      : undefined) ??
+    (typeof opts.overrideGlowIntensity === 'number' && Number.isFinite(opts.overrideGlowIntensity)
+      ? opts.overrideGlowIntensity
+      : undefined) ??
+    (typeof opts.cinemaStyleGlowIntensity === 'number' && Number.isFinite(opts.cinemaStyleGlowIntensity)
+      ? opts.cinemaStyleGlowIntensity
+      : undefined) ??
+    opts.fallbackGlowIntensity ??
+    0.88;
+  return Math.max(0.2, Math.min(2.0, Number.isFinite(raw) ? raw : 0.88));
+}

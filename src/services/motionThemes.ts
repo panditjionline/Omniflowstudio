@@ -10,6 +10,10 @@ import {
   resolveShotDialogueTurnTimeline,
 } from './blueprint2dSceneEngine';
 import {
+  resolveEffectiveGlowIntensityParity,
+  resolveEffectiveRenderModeParity,
+} from './exportPipelineHelpers';
+import {
   applyCinematicCameraTransform,
   computeCinematicCameraFrame,
   withAlpha,
@@ -5635,6 +5639,7 @@ function drawSingleSceneLayer(opts: {
   skipCaptions?: boolean;
   prevBlueprintShot?: import('./mp4DirectorService').BlueprintShotSpec | null;
   renderMode?: BlueprintRenderMode;
+  glowIntensityOverride?: number;
   captionClearanceText?: string;
   hasVisibleFooterHandle?: boolean;
   reservedBottomFooterTopY?: number;
@@ -5676,6 +5681,7 @@ function drawSingleSceneLayer(opts: {
     skipCaptions = false,
     prevBlueprintShot = null,
     renderMode,
+    glowIntensityOverride,
     captionClearanceText,
     hasVisibleFooterHandle,
     reservedBottomFooterTopY,
@@ -5787,7 +5793,7 @@ function drawSingleSceneLayer(opts: {
       energy: 0,
     };
     sampleLipSyncVisemeAtTime(lipSyncTrack, globalTimeSec, bpViseme);
-    if (bpViseme.jawOpen < 0.065) {
+    if (bpViseme.jawOpen < 0.06) {
       // Genuine silence, breath pause, lead-in, or holdEndSec tail: keep lips strictly closed
       driverState.mouthOpenness = 0;
       driverState.viseme = 'rest';
@@ -6057,10 +6063,13 @@ function drawSingleSceneLayer(opts: {
         blueprintShot.houses && blueprintShot.houses.length > 0
           ? blueprintShot.houses
           : resolveActiveKundliHouses(false),
-      glowIntensity:
-        (customAnim?.cinemaStyleId
+      glowIntensity: resolveEffectiveGlowIntensityParity({
+        shotLightingGlowIntensity: blueprintShot.lighting?.glowIntensity,
+        overrideGlowIntensity: glowIntensityOverride,
+        cinemaStyleGlowIntensity: customAnim?.cinemaStyleId
           ? getCinemaStyleById(customAnim.cinemaStyleId)?.glowIntensity
-          : undefined) ?? 0.88,
+          : undefined,
+      }),
       volumetricLayers:
         blueprintShot.lighting?.volumetricLayers ??
         (customAnim?.cinemaStyleId
@@ -6080,7 +6089,11 @@ function drawSingleSceneLayer(opts: {
       dialogueTurnWindows: scene.dialogueTurnWindows,
       voicedStartNorm: scene.voicedStartNorm,
       voicedEndNorm: scene.voicedEndNorm,
-      renderMode: renderMode ?? blueprintShot.renderMode ?? loadSavedVolumetricRenderMode(),
+      renderMode: resolveEffectiveRenderModeParity({
+        explicitRenderMode: renderMode,
+        shotRenderMode: blueprintShot.renderMode,
+        savedRenderMode: loadSavedVolumetricRenderMode(),
+      }),
       captionClearanceText: captionClearanceText ?? (scene.cleanCaption || scene.scene.caption || scene.scene.narration || ''),
       hasVisibleFooterHandle,
       reservedBottomFooterTopY,
@@ -6949,6 +6962,7 @@ export interface DrawBrowserFrameParams {
   customOverlayImages?: Map<string, HTMLImageElement>;
   rich2dSceneEngineEnabled?: boolean;
   renderMode?: BlueprintRenderMode;
+  glowIntensityOverride?: number;
 }
 
 export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
@@ -6979,6 +6993,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     customOverlayImages,
     rich2dSceneEngineEnabled = true,
     renderMode,
+    glowIntensityOverride,
   } = params;
 
   const frameSafeLayout = resolveMultiFormatSafeZoneLayout(width, height);
@@ -7172,6 +7187,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     activeHookBannerTitle: isHookBannerActive ? shot1CoverTitle : '',
     rich2dSceneEngineEnabled,
     renderMode,
+    glowIntensityOverride,
     captionClearanceText: activeSceneCaptionClearanceText,
     hasVisibleFooterHandle: preSceneFooterMetrics.hasVisibleFooterHandle,
     reservedBottomFooterTopY: preSceneFooterMetrics.reservedBottomFooterTopY,

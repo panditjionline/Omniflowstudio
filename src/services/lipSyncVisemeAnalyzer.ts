@@ -37,6 +37,75 @@ const ZERO_SAMPLE: LipSyncVisemeSample = {
   energy: 0,
 };
 
+export type RmsMouthState = 'closed' | 'slight' | 'medium' | 'wide';
+
+/**
+ * Computes a lightweight, offline-safe normalized RMS amplitude envelope (`Float32Array`, `0..1`)
+ * at `sampleHz` (default 60fps) from any decoded `AudioBuffer` or compatible PCM buffer object.
+ */
+export function computeRmsAmplitudeEnvelope(
+  audioBuffer: Pick<AudioBuffer, 'sampleRate' | 'length' | 'duration' | 'getChannelData'> | null | undefined,
+  sampleHz = 60,
+): Float32Array {
+  if (!audioBuffer || audioBuffer.length === 0 || audioBuffer.duration <= 0) {
+    return new Float32Array(0);
+  }
+  const sr = Math.max(1, audioBuffer.sampleRate);
+  const hz = Math.max(1, sampleHz);
+  const ch0 = audioBuffer.getChannelData(0);
+  const totalSamples = ch0.length;
+  const samplesPerBin = Math.max(1, Math.floor(sr / hz));
+  const totalBins = Math.max(1, Math.ceil(totalSamples / samplesPerBin));
+  const rawRms = new Float32Array(totalBins);
+  const stride = sr >= 40000 ? 2 : 1;
+  let peakRms = 1e-4;
+
+  for (let b = 0; b < totalBins; b++) {
+    const start = b * samplesPerBin;
+    const end = Math.min(totalSamples, start + samplesPerBin);
+    let sumSq = 0;
+    let used = 0;
+    for (let i = start; i < end; i += stride) {
+      const x = ch0[i] || 0;
+      sumSq += x * x;
+      used++;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, used));
+    rawRms[b] = rms;
+    if (rms > peakRms) peakRms = rms;
+  }
+
+  const out = new Float32Array(totalBins);
+  const normPeak = Math.max(1e-4, peakRms);
+  let prev = 0;
+  for (let b = 0; b < totalBins; b++) {
+    const norm = Math.min(1, rawRms[b] / normPeak);
+    const smoothed = norm < 0.06 ? norm * 0.45 : norm;
+    prev += (smoothed - prev) * (smoothed > prev ? 0.52 : 0.28);
+    out[b] = prev < 0.005 ? 0 : Math.min(1, prev);
+  }
+  return out;
+}
+
+/**
+ * Classifies a normalized `0..1` RMS loudness sample into discrete mouth openness states:
+ * closed (`< 0.06`), slight (`0.06..0.28`), medium (`0.28..0.62`), and wide (`>= 0.62`).
+ */
+export function classifyRmsMouthOpenness(rms: number): { state: RmsMouthState; openness: number } {
+  const v = Number.isFinite(rms) ? Math.max(0, Math.min(1, rms)) : 0;
+  if (v < 0.06) return { state: 'closed', openness: 0 };
+  if (v < 0.28) {
+    const frac = (v - 0.06) / 0.22;
+    return { state: 'slight', openness: Number((0.16 + frac * 0.2).toFixed(4)) };
+  }
+  if (v < 0.62) {
+    const frac = (v - 0.28) / 0.34;
+    return { state: 'medium', openness: Number((0.36 + frac * 0.32).toFixed(4)) };
+  }
+  const frac = (v - 0.62) / 0.38;
+  return { state: 'wide', openness: Number((0.68 + frac * 0.32).toFixed(4)) };
+}
+
 /**
  * Lightweight 1-pole IIR filter bank over mono PCM samples to separate low, mid,
  * and high vocal bands cleanly in < 12ms on mobile Chrome (zero FFT allocation overhead).
@@ -124,8 +193,8 @@ export function buildLipSyncVisemeTrack(
 
   for (let b = 0; b < totalBins; b++) {
     const eRaw = Math.min(1, rawRms[b] / normPeak);
-    // Speech noise gate so breaths/silence keep lips closed
-    const speechActive = eRaw > 0.065 ? (eRaw - 0.065) / 0.935 : 0;
+    // Speech noise gate so breaths/silence (RMS < 0.06) keep lips closed
+    const speechActive = eRaw >= 0.06 ? (eRaw - 0.06) / 0.94 : 0;
 
     const bandSum = rawLow[b] + rawMid[b] + rawHigh[b] + 1e-6;
     const lowShare = rawLow[b] / bandSum;

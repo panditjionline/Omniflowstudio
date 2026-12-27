@@ -55,6 +55,7 @@ import {
   BlueprintCustomShapePartRole,
   BlueprintDepthPreset,
   BlueprintDialogueTurn,
+  BlueprintEntityKeyframe,
   BlueprintEyewearType,
   BlueprintFacialExpression,
   BlueprintFocusTarget,
@@ -3071,7 +3072,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
   const sanitizePartKeyframes = (rawKfs: unknown): BlueprintPartKeyframe[] | undefined => {
     if (!Array.isArray(rawKfs) || rawKfs.length === 0) return undefined;
     const validKfEasings: BlueprintMotionEasing[] = [
-      'linear', 'ease_in', 'ease_out', 'ease_in_out', 'bounce', 'ease_out_cubic', 'ease_in_out_cubic', 'spring_soft', 'snappy_expo',
+      'linear', 'ease_in', 'ease_out', 'ease_in_out', 'bounce', 'ease_out_cubic', 'ease_in_out_cubic', 'ease_out_back', 'spring_soft', 'snappy_expo',
     ];
     const out: BlueprintPartKeyframe[] = [];
     for (const item of rawKfs.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxPartKeyframes)) {
@@ -3121,6 +3122,12 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           : {}),
         ...(typeof kRec.scaleY === 'number' && Number.isFinite(kRec.scaleY)
           ? { scaleY: Number(Math.max(-4.0, Math.min(4.0, kRec.scaleY)).toFixed(3)) }
+          : {}),
+        ...(typeof kRec.pivotX === 'number' && Number.isFinite(kRec.pivotX)
+          ? { pivotX: Number(Math.max(-240, Math.min(240, kRec.pivotX)).toFixed(2)) }
+          : {}),
+        ...(typeof kRec.pivotY === 'number' && Number.isFinite(kRec.pivotY)
+          ? { pivotY: Number(Math.max(-240, Math.min(240, kRec.pivotY)).toFixed(2)) }
           : {}),
         ...(typeof kRec.opacity === 'number' && Number.isFinite(kRec.opacity)
           ? { opacity: Number(Math.max(0, Math.min(1, kRec.opacity)).toFixed(3)) }
@@ -3502,6 +3509,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       'bounce',
       'ease_out_cubic',
       'ease_in_out_cubic',
+      'ease_out_back',
       'spring_soft',
       'snappy_expo',
     ];
@@ -3875,6 +3883,10 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(eyeLookX !== undefined ? { eyeLookX } : {}),
       ...(eyeLookY !== undefined ? { eyeLookY } : {}),
       ...(mouthMode ? { mouthMode } : {}),
+      ...(() => {
+        const vis = sanitizeBlueprintVisemes(rec.visemes);
+        return vis ? { visemes: vis } : {};
+      })(),
       ...(headTiltDeg !== undefined ? { headTiltDeg } : {}),
       ...(torsoLeanDeg !== undefined ? { torsoLeanDeg } : {}),
       ...(waistDeg !== undefined ? { waistDeg } : {}),
@@ -3901,6 +3913,10 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(() => {
         const partKeyframes = sanitizePartKeyframes(rec.partKeyframes ?? rec.part_keyframes);
         return partKeyframes ? { partKeyframes } : {};
+      })(),
+      ...(() => {
+        const keyframes = sanitizeEntityKeyframes(rec.keyframes);
+        return keyframes ? { keyframes } : {};
       })(),
       ...(() => {
         const rawIk = rec.ikTargets ?? rec.ik_targets;
@@ -4557,6 +4573,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       'bounce',
       'ease_out_cubic',
       'ease_in_out_cubic',
+      'ease_out_back',
       'spring_soft',
       'snappy_expo',
     ];
@@ -4726,6 +4743,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     const customShapes = sanitizeCustomShapes(rec.customShapes ?? rec.shapes, 'entity', propAssetLabel);
     const propViews = sanitizeMultiViewShapes(rec.views);
     const propPartKeyframes = sanitizePartKeyframes(rec.partKeyframes ?? rec.part_keyframes);
+    const propKeyframes = sanitizeEntityKeyframes(rec.keyframes);
     const propId =
       typeof rec.propId === 'string' && rec.propId.trim()
         ? rec.propId
@@ -4847,6 +4865,10 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(customShapes && customShapes.length > 0 ? { customShapes } : {}),
       ...(propViews ? { views: propViews } : {}),
       ...(propPartKeyframes ? { partKeyframes: propPartKeyframes } : {}),
+      ...(propKeyframes ? { keyframes: propKeyframes } : {}),
+      ...(typeof (rec.atWord ?? rec.at_word) === 'string' && String(rec.atWord ?? rec.at_word).trim()
+        ? { atWord: String(rec.atWord ?? rec.at_word).trim().slice(0, 80) }
+        : {}),
       ...(() => {
         const refKey = normalizeAssetRefKey(rec.assetRef) || normalizeAssetRefKey(rec.$ref);
         return refKey ? { assetRef: refKey } : {};
@@ -6256,6 +6278,10 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         ...(shotDepthOfField !== undefined ? { depthOfField: shotDepthOfField } : {}),
         ...(shotMotionBlur !== undefined ? { motionBlur: shotMotionBlur } : {}),
         ...(dialogueTurns && dialogueTurns.length > 0 ? { dialogueTurns } : {}),
+        ...(() => {
+          const vis = sanitizeBlueprintVisemes(rec.visemes);
+          return vis ? { visemes: vis } : {};
+        })(),
         ...(autoFocusSpeaker !== undefined ? { autoFocusSpeaker } : {}),
         ...(focusTarget ? { focusTarget } : {}),
         ...(lightingMood ? { lightingMood } : {}),
@@ -7788,11 +7814,11 @@ export function buildCurrentStudioPresetFile(params: {
 }
 
 /**
- * Sample Unified Master Video & Scene Blueprint JSON (aligned 100% with `omniflow-ai-contract-v4.4`)
- * demonstrating 100% custom `blank_canvas` worlds, custom `backgroundShapes`, custom `props`,
- * custom `text`/`badge` overlays, full `assetLibrary` (`backgrounds`, `characters`, `props`,
- * `media`, `fonts`), `dialogueTurns[]`, `seo`, `language`, and clean script-first labels
- * with zero preset cards/diagrams/characterPresets or contract mismatches.
+ * Sample Unified Master Video & Scene Blueprint JSON (aligned 100% with `omniflow-ai-contract-v5.1`)
+ * demonstrating 100% custom `blank_canvas` worlds, `kind: "group"` + `children[]`, universal `keyframes[]`,
+ * trim-path `drawStartT`/`drawEndT` + `arrowHead`, `motion.useGlobalTime: true`, `lipSync: "rms_auto"`,
+ * `atWord` narration-synced reveals, animated `clipMask`, full `assetLibrary`, `dialogueTurns[]`, `seo`,
+ * and `language` with zero artificial size cap and zero preset traps.
  */
 export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
   const sampleEmblemSvg =
@@ -7811,7 +7837,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     brandName: 'YourBrand',
     footerHandle: '@YourHandle',
     description:
-      'Zero-preset Sample Master Blueprint JSON (omniflow-ai-contract-v4.4) showing 100% custom blank_canvas scenes, custom backgroundShapes, custom vector props, custom text/badge callouts, reusable assetLibrary definitions (backgrounds/characters/props/media/fonts), minimal assetRef shot cast, offline inline media, dialogueTurns, transitions, SFX, ambientEffect, and 0..1 particleEmitters. Replace all sample text, narration, and SEO fields with your actual topic.',
+      'Zero-preset Sample Master Blueprint JSON (omniflow-ai-contract-v5.1) showing 100% custom blank_canvas scenes, universal keyframes[], kind:"group" nested containers, drawStartT/drawEndT + arrowHead trim paths, motion.useGlobalTime:true, lipSync:"rms_auto", atWord reveals, animated clipMask, reusable assetLibrary definitions (backgrounds/characters/props/media/fonts), minimal assetRef shot cast, offline inline media, dialogueTurns, transitions, SFX, ambientEffect, and 0..1 particleEmitters. Replace all sample text, narration, brandName, footerHandle, palette, and SEO fields with your actual topic.',
     exportedAt: new Date().toISOString(),
     rich2dSceneEngineEnabled: true,
     visualPreset: 'storytelling',
@@ -7879,7 +7905,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           },
           backgroundShapes: [
             { kind: 'circle', cx: 50, cy: 32, r: 26, fill: '#F59E0B', opacity: 0.14, motion: { type: 'pulse', speed: 0.8, amp: 0.08 } },
-            { kind: 'ring', cx: 50, cy: 32, r: 20, stroke: '#FDE68A', strokeWidth: 2, opacity: 0.34, motion: { type: 'rotate', speed: 0.12 } },
+            { kind: 'ring', cx: 50, cy: 32, r: 20, stroke: '#FDE68A', strokeWidth: 2, opacity: 0.34, motion: { type: 'rotate', speed: 0.12, useGlobalTime: true } },
             { kind: 'path', x: 50, y: 78, d: 'M -52 0 Q 0 -14 52 0 L 52 24 L -52 24 Z', fill: '#0B1324', opacity: 0.9 },
             { kind: 'star', cx: 18, cy: 22, r: 3, fill: '#FEF08A', opacity: 0.72, motion: { type: 'flicker', speed: 2.0 } },
             { kind: 'star', cx: 82, cy: 24, r: 3.2, fill: '#FDE68A', opacity: 0.76, motion: { type: 'flicker', speed: 1.7 } },
@@ -8011,9 +8037,39 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         background: 'blank_canvas',
         backgroundAssetRef: 'aurora_story_stage',
         backgroundShapes: [
-          { kind: 'image', src: '#/assetLibrary/media/studio_emblem', anchor: 'center', x: 14, y: 20, w: 8, h: 5, fit: 'contain' },
+          {
+            kind: 'image',
+            src: '#/assetLibrary/media/studio_emblem',
+            anchor: 'center',
+            x: 16,
+            y: 20,
+            w: 8,
+            h: 5,
+            fit: 'contain',
+            keyframes: [
+              { t: 0, y: 17, scale: 0.78, opacity: 0, easing: 'ease_out_back' },
+              { t: 0.22, y: 20, scale: 1.0, opacity: 1, easing: 'ease_out_back' },
+              { t: 1.0, y: 19, scale: 1.04, opacity: 1, easing: 'ease_in_out' },
+            ],
+          },
+          {
+            kind: 'badge',
+            text: 'सही दिशा',
+            x: 50,
+            y: 18,
+            fill: '#1E293B',
+            stroke: '#F59E0B',
+            textColor: '#FEF08A',
+            fontSize: 14,
+            atWord: 'दिशा',
+            keyframes: [
+              { t: 0, scale: 0.9, easing: 'ease_out_back' },
+              { t: 0.45, scale: 1.0, easing: 'ease_out_back' },
+            ],
+          },
         ],
         speakerCharacterId: 'story_guide',
+        lipSync: 'rms_auto',
         dialogueTurns: [
           {
             speakerCharacterId: 'story_guide',
@@ -8052,11 +8108,22 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           },
         ],
         props: [
-          { type: 'custom', assetRef: 'golden_compass_orb', x: 0.5, y: 0.28, scale: 0.9 },
+          {
+            type: 'custom',
+            assetRef: 'golden_compass_orb',
+            x: 0.5,
+            y: 0.3,
+            scale: 0.9,
+            keyframes: [
+              { t: 0, y: 0.27, scale: 0.82, opacity: 0.4, easing: 'ease_out' },
+              { t: 0.25, y: 0.3, scale: 0.94, opacity: 1, easing: 'ease_out_back' },
+              { t: 1.0, y: 0.29, scale: 0.9, opacity: 1, easing: 'ease_in_out' },
+            ],
+          },
         ],
         ambientEffect: 'sun_dust',
         sfx: 'chime',
-        sfxVolume: 0.3,
+        sfxVolume: 0.28,
         transition: 'cut',
         cameraMove: 'zoom_in',
       },
@@ -8077,15 +8144,69 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           ],
         },
         backgroundShapes: [
-          { kind: 'rounded_rect', anchor: 'center', x: 28, y: 23, w: 40, h: 17, borderRadius: 10, fill: '#1E293B', stroke: '#F87171', strokeWidth: 2, opacity: 0.92 },
-          { kind: 'badge', text: 'बिना दिशा', x: 28, y: 17, fill: '#7F1D1D', textColor: '#FECACA', fontSize: 15 },
-          { kind: 'text', text: 'बिखरा हुआ ध्यान', x: 28, y: 25.5, fontSize: 15, fill: '#F8FAFC', align: 'center' },
-          { kind: 'rounded_rect', anchor: 'center', x: 72, y: 23, w: 40, h: 17, borderRadius: 10, fill: '#064E3B', stroke: '#34D399', strokeWidth: 2, opacity: 0.92 },
-          { kind: 'badge', text: 'स्पष्ट योजना', x: 72, y: 17, fill: '#065F46', textColor: '#A7F3D0', fontSize: 15 },
-          { kind: 'text', text: 'नियमित अभ्यास', x: 72, y: 25.5, fontSize: 15, fill: '#ECFDF5', align: 'center' },
-          { kind: 'rounded_rect', anchor: 'center', x: 50, y: 76, w: 92, h: 24, borderRadius: 12, fill: '#0B1324', opacity: 0.74 },
+          {
+            kind: 'group',
+            x: 28,
+            y: 23,
+            scale: 1,
+            keyframes: [
+              { t: 0, y: 27, scale: 0.92, opacity: 0, easing: 'ease_out' },
+              { t: 0.22, y: 23, scale: 1.0, opacity: 1, easing: 'ease_out_back' },
+            ],
+            children: [
+              { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 40, h: 16, borderRadius: 10, fill: '#1E293B', stroke: '#F87171', strokeWidth: 2, opacity: 0.92 },
+              { kind: 'badge', text: 'बिना दिशा', x: 0, y: -5.5, fill: '#7F1D1D', textColor: '#FECACA', fontSize: 15 },
+              { kind: 'text', text: 'बिखरा हुआ ध्यान', x: 0, y: 2.5, fontSize: 15, fill: '#F8FAFC', align: 'center' },
+            ],
+          },
+          {
+            kind: 'group',
+            x: 72,
+            y: 23,
+            scale: 1,
+            atWord: 'स्पष्ट',
+            keyframes: [
+              { t: 0, y: 27, scale: 0.92, easing: 'ease_out' },
+              { t: 0.6, y: 23, scale: 1.0, easing: 'ease_out_back' },
+            ],
+            children: [
+              { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 40, h: 16, borderRadius: 10, fill: '#064E3B', stroke: '#34D399', strokeWidth: 2, opacity: 0.92 },
+              { kind: 'badge', text: 'स्पष्ट योजना', x: 0, y: -5.5, fill: '#065F46', textColor: '#A7F3D0', fontSize: 15 },
+              { kind: 'text', text: 'नियमित अभ्यास', x: 0, y: 2.5, fontSize: 15, fill: '#ECFDF5', align: 'center' },
+            ],
+          },
+          {
+            kind: 'rounded_rect',
+            anchor: 'top_left',
+            x: 18,
+            y: 35,
+            w: 64,
+            h: 2.6,
+            borderRadius: 4,
+            fill: '#1E293B',
+            opacity: 0.9,
+          },
+          {
+            kind: 'rect',
+            anchor: 'top_left',
+            x: 18,
+            y: 35,
+            w: 64,
+            h: 2.6,
+            fill: '#1E293B',
+            clipMask: true,
+            keyframes: [
+              { t: 0, scale: 0.08, easing: 'ease_out' },
+              { t: 0.78, scale: 1.0, easing: 'ease_in_out' },
+            ],
+            clipChildren: [
+              { kind: 'rounded_rect', anchor: 'top_left', x: 18, y: 35, w: 64, h: 2.6, borderRadius: 4, fill: '#34D399' },
+            ],
+          },
+          { kind: 'rounded_rect', anchor: 'center', x: 50, y: 74, w: 92, h: 20, borderRadius: 12, fill: '#0B1324', opacity: 0.74 },
         ],
         speakerCharacterId: 'mentor_neha',
+        lipSync: 'rms_auto',
         characters: [
           {
             characterId: 'mentor_neha',
@@ -8104,7 +8225,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           { type: 'custom', assetRef: 'focus_beacon_prism', x: 0.74, y: 0.58, scale: 1.45 },
         ],
         sfx: 'whoosh',
-        sfxVolume: 0.32,
+        sfxVolume: 0.25,
         transition: 'smooth_fade',
         cameraMove: 'pan_right',
       },
@@ -8118,16 +8239,17 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         background: 'blank_canvas',
         backgroundAssetRef: 'aurora_story_stage',
         backgroundShapes: [
-          { kind: 'ring', cx: 50, cy: 62, r: 22, stroke: '#38BDF8', strokeWidth: 2, opacity: 0.26, motion: { type: 'rotate', speed: 0.16 } },
-          { kind: 'line', x1: 30, y1: 21, x2: 70, y2: 21, stroke: '#F59E0B', strokeWidth: 2.5, opacity: 0.65 },
-          { kind: 'line', x1: 70, y1: 21, x2: 30, y2: 30, stroke: '#38BDF8', strokeWidth: 2, opacity: 0.5 },
-          { kind: 'line', x1: 30, y1: 30, x2: 70, y2: 30, stroke: '#34D399', strokeWidth: 2.5, opacity: 0.65 },
-          { kind: 'badge', text: '1. चिंतन', x: 30, y: 21, fill: '#1E293B', stroke: '#38BDF8', textColor: '#F8FAFC', fontSize: 13 },
-          { kind: 'badge', text: '2. लक्ष्य', x: 70, y: 21, fill: '#1E293B', stroke: '#F59E0B', textColor: '#FEF08A', fontSize: 13 },
-          { kind: 'badge', text: '3. कर्म', x: 30, y: 30, fill: '#1E293B', stroke: '#34D399', textColor: '#D1FAE5', fontSize: 13 },
-          { kind: 'badge', text: '4. परिणाम', x: 70, y: 30, fill: '#065F46', stroke: '#A7F3D0', textColor: '#ECFDF5', fontSize: 13 },
+          { kind: 'ring', cx: 50, cy: 60, r: 22, stroke: '#38BDF8', strokeWidth: 2, opacity: 0.26, motion: { type: 'rotate', speed: 0.16, useGlobalTime: true } },
+          { kind: 'line', x1: 30, y1: 21, x2: 70, y2: 21, stroke: '#F59E0B', strokeWidth: 2.5, opacity: 0.82, drawStartT: 0.12, drawEndT: 0.34, arrowHead: true },
+          { kind: 'line', x1: 70, y1: 21, x2: 30, y2: 31, stroke: '#38BDF8', strokeWidth: 2.2, opacity: 0.75, drawStartT: 0.36, drawEndT: 0.58, arrowHead: true },
+          { kind: 'line', x1: 30, y1: 31, x2: 70, y2: 31, stroke: '#34D399', strokeWidth: 2.5, opacity: 0.85, drawStartT: 0.6, drawEndT: 0.82, arrowHead: true },
+          { kind: 'badge', text: '1. चिंतन', x: 30, y: 21, fill: '#1E293B', stroke: '#38BDF8', textColor: '#F8FAFC', fontSize: 13, atWord: 'चिंतन' },
+          { kind: 'badge', text: '2. लक्ष्य', x: 70, y: 21, fill: '#1E293B', stroke: '#F59E0B', textColor: '#FEF08A', fontSize: 13, atWord: 'लक्ष्य' },
+          { kind: 'badge', text: '3. कर्म', x: 30, y: 31, fill: '#1E293B', stroke: '#34D399', textColor: '#D1FAE5', fontSize: 13, atWord: 'कर्म' },
+          { kind: 'badge', text: '4. परिणाम', x: 70, y: 31, fill: '#065F46', stroke: '#A7F3D0', textColor: '#ECFDF5', fontSize: 13, atWord: 'परिणाम' },
         ],
         speakerCharacterId: 'story_guide',
+        lipSync: 'rms_auto',
         characters: [
           {
             characterId: 'story_guide',
@@ -8144,7 +8266,18 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           },
         ],
         props: [
-          { type: 'custom', assetRef: 'golden_compass_orb', x: 0.16, y: 0.48, scale: 0.88 },
+          {
+            type: 'custom',
+            assetRef: 'golden_compass_orb',
+            x: 0.18,
+            y: 0.48,
+            scale: 0.88,
+            keyframes: [
+              { t: 0, y: 0.52, rotationDeg: -10, easing: 'ease_out' },
+              { t: 0.5, y: 0.46, rotationDeg: 10, easing: 'ease_in_out' },
+              { t: 1.0, y: 0.48, rotationDeg: 0, easing: 'ease_in_out' },
+            ],
+          },
         ],
         ambientEffect: 'sparks',
         particleEmitters: [
@@ -8259,7 +8392,87 @@ export function sanitizeBlueprintShapeMotion(raw: unknown): BlueprintShapeMotion
       : {}),
     ...(easing ? { easing } : {}),
     ...(typeof rec.drawStroke === 'boolean' ? { drawStroke: rec.drawStroke } : {}),
+    ...(typeof rec.useGlobalTime === 'boolean' ? { useGlobalTime: rec.useGlobalTime } : {}),
   };
+}
+
+export function sanitizeBlueprintVisemes(
+  rawVisemes: unknown,
+): Array<{ t: number; shape: 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F' }> | undefined {
+  if (!Array.isArray(rawVisemes) || rawVisemes.length === 0) return undefined;
+  const validShapes = new Set(['X', 'A', 'E', 'O', 'U', 'M', 'F']);
+  const out: Array<{ t: number; shape: 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F' }> = [];
+  for (const item of rawVisemes.slice(0, 512)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const t = typeof rec.t === 'number' && Number.isFinite(rec.t) && rec.t >= 0 ? Number(rec.t.toFixed(4)) : NaN;
+    const shape = String(rec.shape ?? '').trim().toUpperCase();
+    if (!Number.isFinite(t) || !validShapes.has(shape)) continue;
+    out.push({ t, shape: shape as 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F' });
+  }
+  if (out.length === 0) return undefined;
+  out.sort((a, b) => a.t - b.t);
+  return out;
+}
+
+export function sanitizeEntityKeyframes(rawKfs: unknown): BlueprintEntityKeyframe[] | undefined {
+  if (!Array.isArray(rawKfs) || rawKfs.length === 0) return undefined;
+  const validEasings: BlueprintMotionEasing[] = [
+    'linear',
+    'ease_in',
+    'ease_out',
+    'ease_in_out',
+    'ease_out_back',
+    'bounce',
+    'ease_out_cubic',
+    'ease_in_out_cubic',
+    'spring_soft',
+    'snappy_expo',
+  ];
+  const out: BlueprintEntityKeyframe[] = [];
+  for (const item of rawKfs.slice(0, 128)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const kRec = item as Record<string, unknown>;
+    const rawT = typeof kRec.t === 'number' && Number.isFinite(kRec.t) ? kRec.t : NaN;
+    if (!Number.isFinite(rawT)) continue;
+    const normT = Number(Math.max(0, Math.min(1, rawT > 1 && rawT <= 100 ? rawT / 100 : rawT)).toFixed(4));
+    const easeRaw = String(kRec.easing ?? '')
+      .trim()
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    const easeNorm =
+      easeRaw === 'spring'
+        ? 'spring_soft'
+        : easeRaw === 'bounce_out'
+          ? 'bounce'
+          : easeRaw === 'snappy_overshoot'
+            ? 'snappy_expo'
+            : easeRaw;
+    const easing = validEasings.includes(easeNorm as BlueprintMotionEasing)
+      ? (easeNorm as BlueprintMotionEasing)
+      : undefined;
+    out.push({
+      t: normT,
+      ...(typeof kRec.x === 'number' && Number.isFinite(kRec.x)
+        ? { x: Number(Math.max(-10000, Math.min(10000, kRec.x)).toFixed(4)) }
+        : {}),
+      ...(typeof kRec.y === 'number' && Number.isFinite(kRec.y)
+        ? { y: Number(Math.max(-10000, Math.min(10000, kRec.y)).toFixed(4)) }
+        : {}),
+      ...(typeof kRec.scale === 'number' && Number.isFinite(kRec.scale)
+        ? { scale: Number(Math.max(0, Math.min(10, kRec.scale)).toFixed(4)) }
+        : {}),
+      ...(typeof kRec.rotationDeg === 'number' && Number.isFinite(kRec.rotationDeg)
+        ? { rotationDeg: Number(Math.max(-3600, Math.min(3600, kRec.rotationDeg)).toFixed(2)) }
+        : {}),
+      ...(typeof kRec.opacity === 'number' && Number.isFinite(kRec.opacity)
+        ? { opacity: Number(Math.max(0, Math.min(1, kRec.opacity)).toFixed(4)) }
+        : {}),
+      ...(easing ? { easing } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /**
@@ -8292,6 +8505,7 @@ export function sanitizeBlueprintCustomShapes(
     'wedge',
     'connector',
     'image',
+    'group',
   ];
   const isBgOrLayer = mode === 'background' || mode === 'layer';
   // Generous coordinate range (-220..+220 bg/layer, -260..+260 entities) so wide quadrupeds,
@@ -8548,6 +8762,21 @@ export function sanitizeBlueprintCustomShapes(
     }
     const motion = sanitizeBlueprintShapeMotion(rec.motion);
     if (motion) shape.motion = motion;
+    const entityKeyframes = sanitizeEntityKeyframes(rec.keyframes);
+    if (entityKeyframes) shape.keyframes = entityKeyframes;
+    if (typeof rec.drawStartT === 'number' && Number.isFinite(rec.drawStartT)) {
+      shape.drawStartT = Number(Math.max(0, Math.min(1, rec.drawStartT)).toFixed(4));
+    }
+    if (typeof rec.drawEndT === 'number' && Number.isFinite(rec.drawEndT)) {
+      shape.drawEndT = Number(Math.max(0, Math.min(1, rec.drawEndT)).toFixed(4));
+    }
+    if (typeof rec.arrowHead === 'boolean') {
+      shape.arrowHead = rec.arrowHead;
+    }
+    const rawAtWord = rec.atWord ?? rec.at_word;
+    if (typeof rawAtWord === 'string' && rawAtWord.trim()) {
+      shape.atWord = rawAtWord.trim().slice(0, 80);
+    }
 
     const rawPartRole = String(rec.partRole ?? rec.part_role ?? '')
       .trim()
@@ -8647,6 +8876,23 @@ export function sanitizeBlueprintCustomShapes(
     // 5 Universal Procedural Drawing Primitives pass-through
     if (rec.clipMask === true) {
       shape.clipMask = true;
+    }
+    if (kind === 'group') {
+      if (typeof rec.scale === 'number' && Number.isFinite(rec.scale)) {
+        shape.scale = Number(Math.max(0, Math.min(10, rec.scale)).toFixed(4));
+      }
+      if (depth < BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth && Array.isArray(rec.children) && rec.children.length > 0) {
+        const sanitizedGroupChildren = sanitizeBlueprintCustomShapes(
+          rec.children.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren),
+          mode,
+          depth + 1,
+          warningsOut,
+          contextLabel,
+        );
+        if (sanitizedGroupChildren && sanitizedGroupChildren.length > 0) {
+          shape.children = sanitizedGroupChildren;
+        }
+      }
     }
     if (depth < BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth && Array.isArray(rec.clipChildren) && rec.clipChildren.length > 0) {
       const sanitizedChildren = sanitizeBlueprintCustomShapes(

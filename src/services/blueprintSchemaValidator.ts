@@ -228,9 +228,10 @@ function isGroundAnchoredPropRecord(pr: Record<string, unknown>): boolean {
 }
 
 export interface AiBuilderContractSpec {
-  version: 'omniflow-ai-contract-v4.4';
+  version: 'omniflow-ai-contract-v5.1';
   schemaVersion: 'omniflow-master-blueprint-v4' | 'omniflow-master-blueprint-v5';
   presetKind: 'master_video_blueprint';
+  strictAiGuardrails: string[];
   coreRules: string[];
   workflow: {
     turn1: string;
@@ -256,10 +257,56 @@ export interface AiBuilderContractSpec {
     badge: string;
     image: string;
     connector: string;
+    group: string;
     fillGradient: string;
     compositing: string;
     partRoles: string[];
     surfaceDeform: string[];
+  };
+  enginePrimitives: {
+    universalKeyframes: {
+      appliesTo: string;
+      schema: string;
+      easings: string[];
+      fallback: string;
+      example: Record<string, unknown>;
+    };
+    parentChildGroup: {
+      appliesTo: string;
+      schema: string;
+      maxDepth: number;
+      behavior: string;
+      example: Record<string, unknown>;
+    };
+    trimPathLineDraw: {
+      appliesTo: string;
+      schema: string;
+      behavior: string;
+      example: Record<string, unknown>;
+    };
+    globalTimeMotion: {
+      appliesTo: string;
+      schema: string;
+      behavior: string;
+      example: Record<string, unknown>;
+    };
+    lipSyncAndVisemes: {
+      appliesTo: string;
+      schema: string;
+      visemeShapes: string[];
+      behavior: string;
+      example: Record<string, unknown>;
+    };
+    atWordAndAnimatedClipMask: {
+      appliesTo: string;
+      atWordSchema: string;
+      atWordFallback: string;
+      clipMaskSchema: string;
+      examples: {
+        atWord: Record<string, unknown>;
+        animatedClipMask: Record<string, unknown>;
+      };
+    };
   };
   ranges: {
     charScale: [number, number];
@@ -329,14 +376,25 @@ export interface AiBuilderContractSpec {
 }
 
 /**
- * Generates the single, compact `_aiBuilderContract` (v4.4) embedded at the top
- * of every exported, compiled, or generated OmniFlow Master Blueprint JSON.
+ * Generates the comprehensive `_aiBuilderContract` (omniflow-ai-contract-v5.1)
+ * embedded at the top of every exported, compiled, or generated OmniFlow Master
+ * Blueprint JSON (zero artificial KB cap — prioritize clarity & complete examples).
  */
 export function createCompactAiBuilderContract(): AiBuilderContractSpec {
   return {
-    version: 'omniflow-ai-contract-v4.4',
+    version: 'omniflow-ai-contract-v5.1',
     schemaVersion: 'omniflow-master-blueprint-v5',
     presetKind: 'master_video_blueprint',
+    strictAiGuardrails: [
+      '1. ZERO 8-DIGIT HEX COLORS: Always use 6-digit hex (#RRGGBB) plus a separate numeric "opacity" (0..1). Never emit #RRGGBBAA.',
+      '2. ZERO UNDEFINED assetRef POINTERS: Every assetRef / backgroundAssetRef / #/assetLibrary/media/<id> MUST exist inside root assetLibrary.{backgrounds,characters,props,media}.',
+      '3. ZERO NEGATIVE Y IN backgroundShapes: Keep all y, cy, y1, y2, and polygon/path points strictly >= 0 inside backgroundShapes[] (no off-canvas negative-Y rays).',
+      '4. SAFE ZONES (y: 15..76): Keep all titles, badges, callouts, and non-ground props within y: 15..76 (and x: 15..85) so they never overlap top headers or bottom captions.',
+      '5. ALWAYS INCLUDE TOP-LEVEL narration ALONGSIDE dialogueTurns[]: Every shot MUST carry clean spoken top-level "narration" even when dialogueTurns[] is present.',
+      '6. DEFINE ONCE & REUSE VIA assetRef: Define reusable characters, props, and backgrounds ONCE inside root assetLibrary and keep per-shot entries minimal using assetRef.',
+      '7. SINGLE-HIERARCHY LIMBS ONLY: Use EITHER parent roles (left_arm/right_arm/left_leg/right_leg) OR granular sub-roles (upper_arm/forearm/hand & thigh/shin/foot) per character — never mix overlapping limb sets.',
+      '8. ZERO SAMPLE LEAK: Always regenerate topic, presetName, description, language, SEO (title/description/hashtags), brandName, footerHandle, and color palette freshly from the user topic.',
+    ],
     coreRules: [
       'ONE FILE, OPTIONAL CONTRACT & TRUE ASSET REUSE: Keep language, format (9:16|16:9|1:1|4:5), audio, style, assetLibrary (backgrounds/characters/props/media/fonts), seo ({title,description,hashtags}) & shots[] in ONE JSON (_aiBuilderContract is optional on Lite imports and always accepted when present). Define reusable characters ONCE in assetLibrary.characters and keep per-shot character entries minimal ({characterId,assetRef,x/y/position,action,pose,expression,facialExpression,facing,turnYaw,fromX/toX}) instead of repeating full character objects across shots.',
       'ZERO-PRESET CUSTOM FIRST & SPRITE PACKS: Always default to sceneType:"custom", background:"blank_canvas"+canvasGradient+backgroundShapes[], style:"custom" chars+customShapes[] (or saved sprite packs resolved via baseSpriteId/libraryPosePackId), type:"custom" props, and custom text/badge shapes instead of preset comparison_card/diagram/checklist/characterPresets (legacy presets remain 100% accepted for backward compatibility). Prefer native vector shapes and self-contained offline media (#/assetLibrary/media/<key> or compact data:image/... within maxInlineMediaKB) over external network URLs.',
@@ -379,9 +437,10 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       text: '{kind:"text",text,x,y,fontSize,fontFamily?,fill|textColor,strokeColor?,strokeWidth?,textOutline?,align?} (center x,y)',
       badge: '{kind:"badge",text,x,y,w?,h?,borderRadius?,fill,textColor?,stroke?,fontSize?} (center x,y)',
       image: '{kind:"image",src:"#/assetLibrary/media/id|data:image/... (preferred offline-safe) | https://...png/.webp",x,y,w,h,fit?,partRole?,pivotX?,pivotY?}',
-      connector: '{kind:"connector",fromId,toId,connectorStyle,stroke,strokeWidth?|lineWidth?}',
+      connector: '{kind:"connector",fromId,toId,connectorStyle,stroke,strokeWidth?|lineWidth?,drawStartT?,drawEndT?,arrowHead?}',
+      group: '{kind:"group",x?,y?,cx?,cy?,pivotX?,pivotY?,scale?,rotationDeg?,opacity?,motion?,keyframes?,atWord?,children:Shape[]} (local coordinate container, recursive nesting up to depth 4)',
       fillGradient: '{type:"linear"|"radial",angleDeg?,x1?,y1?,x2?,y2?,cx?,cy?,r?,stops:[{offset,color}]}',
-      compositing: `per-shape & layer blendMode ("source-over"|"screen"|"multiply"|"overlay"|"lighter"), shadowBlur (0..18), shadowColor, shadowOffsetX, shadowOffsetY, clipToPrevious:true (clips to immediately preceding zIndex-sorted shape; supported kinds: ${CLIP_TO_PREVIOUS_SUPPORTED_KINDS.join('|')}; open/text/image kinds line|arrow|bezier|arc|text|badge|image|connector fall back unclipped) | clipMask:true+clipChildren[]`,
+      compositing: `per-shape & layer blendMode ("source-over"|"screen"|"multiply"|"overlay"|"lighter"), shadowBlur (0..18), shadowColor, shadowOffsetX, shadowOffsetY, clipToPrevious:true (clips to immediately preceding zIndex-sorted shape; supported kinds: ${CLIP_TO_PREVIOUS_SUPPORTED_KINDS.join('|')}; open/text/image kinds line|arrow|bezier|arc|text|badge|image|connector fall back unclipped) | clipMask:true+clipChildren[] (keyframes[] on clipMask shape evaluate BEFORE ctx.clip() for smooth reveal animations)`,
       partRoles: [
         'head', 'hair', 'eyebrows', 'eyes', 'mouth',
         'neck', 'chest', 'mid_spine', 'pelvis', 'torso',
@@ -394,6 +453,134 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
         'tail', 'tail_tip', 'snout', 'jaw', 'horns', 'wheel', 'front_wheel', 'back_wheel', 'spokes', 'decor',
       ],
       surfaceDeform: ['liquid', 'cloth', 'flame'],
+    },
+    enginePrimitives: {
+      universalKeyframes: {
+        appliesTo: 'ALL renderable entities: backgroundShapes[], props[], customShapes[], text, badge, image, group, and characters[]',
+        schema: 'keyframes?: Array<{ t: number (0..1 normalized shot progress); x?: number; y?: number; scale?: number; rotationDeg?: number; opacity?: number; easing?: "linear"|"ease_in"|"ease_out"|"ease_in_out"|"ease_out_back" }>',
+        easings: ['linear', 'ease_in', 'ease_out', 'ease_in_out', 'ease_out_back'],
+        fallback: 'When keyframes is omitted or empty, renderer falls back 100% to static/motion/fromX..toX/trajectory behavior.',
+        example: {
+          kind: 'badge',
+          text: 'Key Insight',
+          x: 50,
+          y: 22,
+          fill: '#0F172A',
+          stroke: '#38BDF8',
+          textColor: '#F8FAFC',
+          fontSize: 15,
+          keyframes: [
+            { t: 0, y: 18, scale: 0.86, opacity: 0, easing: 'ease_out_back' },
+            { t: 0.2, y: 22, scale: 1.0, opacity: 1, easing: 'ease_out_back' },
+            { t: 1.0, y: 21, scale: 1.02, opacity: 1, easing: 'ease_in_out' },
+          ],
+        },
+      },
+      parentChildGroup: {
+        appliesTo: 'backgroundShapes[] and customShapes[]',
+        schema: '{ kind: "group", x?: number, y?: number, cx?: number, cy?: number, pivotX?: number, pivotY?: number, scale?: number, rotationDeg?: number, opacity?: number, motion?: {...}, keyframes?: [...], atWord?: string, children: Shape[] }',
+        maxDepth: 4,
+        behavior: 'Applies ctx.save(), group evaluated position/opacity/rotation/scale around pivot, renders children[] in local coordinates (up to depth 4), then ctx.restore(). Works cleanly with clipMask and zIndex.',
+        example: {
+          kind: 'group',
+          x: 50,
+          y: 26,
+          scale: 1,
+          keyframes: [
+            { t: 0, y: 30, scale: 0.9, opacity: 0, easing: 'ease_out' },
+            { t: 0.25, y: 26, scale: 1.0, opacity: 1, easing: 'ease_out_back' },
+          ],
+          children: [
+            { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 72, h: 16, borderRadius: 10, fill: '#1E293B', stroke: '#34D399', strokeWidth: 2, opacity: 0.94 },
+            { kind: 'text', x: 0, y: 0, text: 'Grouped Card Title', fontSize: 15, fill: '#ECFDF5', align: 'center' },
+          ],
+        },
+      },
+      trimPathLineDraw: {
+        appliesTo: 'line, arc, path, and connector shapes',
+        schema: 'drawStartT?: number (0..1), drawEndT?: number (0..1), arrowHead?: boolean',
+        behavior: 'Computes p = clamp((t - drawStartT) / (drawEndT - drawStartT), 0, 1). Smoothly draws stroke using setLineDash/partial angle and resets setLineDash([]). When arrowHead:true and p > 0.05, draws a matching arrowhead at the live tip.',
+        example: {
+          kind: 'line',
+          x1: 26,
+          y1: 28,
+          x2: 74,
+          y2: 28,
+          stroke: '#F59E0B',
+          strokeWidth: 2.6,
+          drawStartT: 0.15,
+          drawEndT: 0.55,
+          arrowHead: true,
+        },
+      },
+      globalTimeMotion: {
+        appliesTo: 'motion objects on backgroundShapes[], props[], customShapes[], and groups',
+        schema: 'motion: { type: "rotate"|"pulse"|"float"|"flicker"|"sway", speed: number, amp?: number, useGlobalTime?: boolean }',
+        behavior: 'When useGlobalTime:true, phase is computed from total video elapsed time (globalTimeSec) instead of resetting to 0 on every shot cut.',
+        example: {
+          kind: 'ring',
+          cx: 50,
+          cy: 34,
+          r: 20,
+          stroke: '#FDE68A',
+          strokeWidth: 2,
+          opacity: 0.34,
+          motion: { type: 'rotate', speed: 0.12, useGlobalTime: true },
+        },
+      },
+      lipSyncAndVisemes: {
+        appliesTo: 'shot-level or character-level lip-sync metadata (active speaker)',
+        schema: 'lipSync?: "rms_auto" (default automatic 60fps RMS amplitude envelope from AudioBuffer) | visemes?: Array<{ t: number (0..1); shape: "X"|"A"|"E"|"O"|"U"|"M"|"F" }>',
+        visemeShapes: ['X', 'A', 'E', 'O', 'U', 'M', 'F'],
+        behavior: 'Drives active speaker mouth openness deterministically in both Live Preview and 60fps Offline MP4 Export. When visemes[] is omitted, defaults automatically to rms_auto. Automatic micro-life adds subtle 3.5s/1.2% torso breathing, speech-peak head nod/tilt, and listener auto-facing.',
+        example: {
+          lipSync: 'rms_auto',
+          visemes: [
+            { t: 0.0, shape: 'X' },
+            { t: 0.15, shape: 'A' },
+            { t: 0.35, shape: 'O' },
+            { t: 0.55, shape: 'E' },
+            { t: 0.85, shape: 'M' },
+            { t: 1.0, shape: 'X' },
+          ],
+        },
+      },
+      atWordAndAnimatedClipMask: {
+        appliesTo: 'backgroundShapes[], props[], text, badge, group, and clipMask:true shapes with clipChildren[]',
+        atWordSchema: 'atWord?: string (word from shot.narration; hidden at opacity 0 until resolved wordT, then smoothly eases in over 0.25s)',
+        atWordFallback: 'If atWord is not found in narration, gracefully defaults to t = 0 (visible from frame 0 so nothing ever disappears silently).',
+        clipMaskSchema: 'clipMask: true + keyframes[] + clipChildren: Shape[] — mask keyframes[] evaluate BEFORE ctx.clip() for smooth reveals (curtains, rising fills, progress bars).',
+        examples: {
+          atWord: {
+            kind: 'badge',
+            text: 'लक्ष्य',
+            x: 70,
+            y: 24,
+            fill: '#1E293B',
+            stroke: '#F59E0B',
+            textColor: '#FEF08A',
+            fontSize: 13,
+            atWord: 'लक्ष्य',
+          },
+          animatedClipMask: {
+            kind: 'rect',
+            anchor: 'top_left',
+            x: 16,
+            y: 36,
+            w: 68,
+            h: 6,
+            fill: '#0F172A',
+            clipMask: true,
+            keyframes: [
+              { t: 0, scale: 0.05, easing: 'ease_out' },
+              { t: 0.75, scale: 1.0, easing: 'ease_in_out' },
+            ],
+            clipChildren: [
+              { kind: 'rounded_rect', anchor: 'top_left', x: 16, y: 36, w: 68, h: 6, borderRadius: 3, fill: '#34D399' },
+            ],
+          },
+        },
+      },
     },
     ranges: {
       charScale: [BLUEPRINT_CONTRACT_BOUNDS.charScale.min, BLUEPRINT_CONTRACT_BOUNDS.charScale.max],
@@ -544,6 +731,9 @@ function normalizeBlueprintShapeListPoints(rawList: unknown, depth = 0): unknown
     }
     if (Array.isArray(sh.clipChildren) && depth < 4) {
       sh.clipChildren = normalizeBlueprintShapeListPoints(sh.clipChildren, depth + 1);
+    }
+    if (Array.isArray(sh.children) && depth < 4) {
+      sh.children = normalizeBlueprintShapeListPoints(sh.children, depth + 1);
     }
     return sh;
   });
@@ -1364,22 +1554,30 @@ export function normalizeBlueprint<T = unknown>(
     root.assetLibrary = libTarget;
   }
 
-  // Map v4.4 `audioMood` onto `audio.bgmMode` when explicit `bgmMode` is absent
+  // Map v4.4 `audioMood` onto `audio.bgmMode` when explicit `bgmMode` is absent AND BGM is not explicitly disabled
   const firstShotAudioMood = Array.isArray(root.shots)
     ? (root.shots as Array<Record<string, unknown>>).find((s) => typeof s?.audioMood === 'string')?.audioMood
     : undefined;
   const mappedRootAudioMood = mapDirectorAudioMood(root.audioMood ?? firstShotAudioMood);
-  if (mappedRootAudioMood) {
-    const curAudio =
-      root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)
-        ? { ...(root.audio as Record<string, unknown>) }
-        : {};
-    if (typeof curAudio.bgmMode !== 'string' || !curAudio.bgmMode.trim()) {
-      curAudio.bgmMode = mappedRootAudioMood;
-      if (typeof curAudio.bgmEnabled !== 'boolean') {
-        curAudio.bgmEnabled = true;
+  const existingAudioObj =
+    root.audio && typeof root.audio === 'object' && !Array.isArray(root.audio)
+      ? { ...(root.audio as Record<string, unknown>) }
+      : {};
+  const audioExplicitlyDisabled =
+    existingAudioObj.bgmEnabled === false ||
+    (typeof existingAudioObj.bgmMode === 'string' && existingAudioObj.bgmMode.trim().toLowerCase() === 'none');
+  if (audioExplicitlyDisabled) {
+    if (existingAudioObj.bgmEnabled === false) {
+      existingAudioObj.bgmMode = 'none';
+      root.audio = existingAudioObj;
+    }
+  } else if (mappedRootAudioMood) {
+    if (typeof existingAudioObj.bgmMode !== 'string' || !existingAudioObj.bgmMode.trim()) {
+      existingAudioObj.bgmMode = mappedRootAudioMood;
+      if (typeof existingAudioObj.bgmEnabled !== 'boolean') {
+        existingAudioObj.bgmEnabled = true;
       }
-      root.audio = curAudio;
+      root.audio = existingAudioObj;
     }
   }
 
@@ -1542,7 +1740,7 @@ const KNOWN_SHOT_KEYS = new Set([
   'background', 'backgroundAssetRef', 'backgroundRef', '$ref', 'customScenePrompt',
   'canvasBaseColor', 'canvasGradient', 'backgroundShapes', 'layers', 'characters', 'props',
   'skyTop', 'skyBottom', 'horizonColor', 'groundColor', 'sunPosition', 'terrainStyle',
-  'speaker', 'speakerCharacterId', 'isNarrator', 'characterAction', 'dialogueTurns', 'autoFocusSpeaker',
+  'speaker', 'speakerCharacterId', 'isNarrator', 'characterAction', 'dialogueTurns', 'autoFocusSpeaker', 'lipSync', 'visemes', 'wordTimestamps',
   'emotion', 'audioMood', 'horses', 'crowd',
   'camera', 'cameraMove', 'camera_move', 'cameraAngle', 'cameraZoom', 'cameraKeyframes', 'focusTarget',
   'pitchDeg', 'rollDeg', 'orbitDeg', 'fromOrbitDeg', 'toOrbitDeg', 'targetX', 'orbitTargetX', 'targetY', 'orbitTargetY',
@@ -1569,8 +1767,9 @@ const KNOWN_SHAPE_KEYS = new Set([
   'lineCap', 'lineJoin', 'dash', 'lineDash', 'opacity',
   'rotation', 'rotationDeg', 'scale', 'scaleX', 'scaleY', 'shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY',
   'partRole', 'colorRole', 'color_role', 'pivotX', 'pivotY', 'motion', 'motionSpeed', 'motionAmp', 'parallaxSpeed',
-  'surfaceDeform', 'deformAmp', 'deformSpeed', 'jitterAmp', 'clipMask', 'clipChildren', 'clipToPrevious', 'fromId', 'toId', 'connectorStyle', 'zIndex',
+  'surfaceDeform', 'deformAmp', 'deformSpeed', 'jitterAmp', 'clipMask', 'clipChildren', 'children', 'keyframes', 'clipToPrevious', 'fromId', 'toId', 'connectorStyle', 'zIndex',
   'coordMode', 'vectorAnim', 'label', 'blendMode', 'extrudeDepth',
+  'drawStartT', 'drawEndT', 'arrowHead', 'atWord',
 ]);
 
 function normalizeRefSlug(raw: unknown): string {
@@ -2104,6 +2303,28 @@ function sanitizeAndValidateShape(
         .filter(Boolean) as Array<Record<string, unknown>>;
       validateClipToPreviousSequence(nextChildren, `${pathPrefix}.clipChildren`, warnings);
       shape.clipChildren = nextChildren;
+    }
+  }
+
+  // Validate nested group children up to maxClipDepth (4) & maxClipChildren
+  if (Array.isArray(shape.children)) {
+    if (depth >= BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) {
+      warnings.push({
+        severity: 'warning',
+        path: `${pathPrefix}.children`,
+        code: 'GROUP_DEPTH_CAPPED',
+        message: `Nested group children exceeded max depth (${BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth}) and was flattened/omitted.`,
+      });
+      delete shape.children;
+    } else {
+      const rawChildren = shape.children as unknown[];
+      const nextChildren = rawChildren
+        .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren)
+        .map((c, ci) =>
+          sanitizeAndValidateShape(c, `${pathPrefix}.children[${ci}]`, errors, warnings, autoFixes, mediaMap, depth + 1),
+        )
+        .filter(Boolean) as Array<Record<string, unknown>>;
+      shape.children = nextChildren;
     }
   }
 
@@ -5308,6 +5529,8 @@ export function buildCompactContractPromptBlock(): string {
     `- SCENE FIELDS: facialExpression=${c.sceneFields.facialExpression} | travel=${c.sceneFields.travelMotion} | cards/diagrams=${c.sceneFields.cardAndDiagramFields} | fx=${c.sceneFields.fxAndTransitions}`,
     `- EXTREME FEATURES: dialogueTurns[]=${c.extremeFeatures.dialogueTurns} | cameraKeyframes[]=${c.extremeFeatures.cameraKeyframes} | cameraFx=${c.extremeFeatures.cameraAndLightingFx} | multiViewRig=${c.extremeFeatures.multiViewAndRigging} | splitScreen=${c.extremeFeatures.splitScreen} | propSocket=${c.extremeFeatures.socketAttachment} | propTrajectory=${c.extremeFeatures.propTrajectory} | particleEmitters=${c.extremeFeatures.particleEmitters} | waterline=${c.extremeFeatures.waterlineGrounding}`,
     `- PART ROLES: ${c.shapes.partRoles.join('|')} | SURFACE DEFORM: ${c.shapes.surfaceDeform.join('|')} | SOCKETS: ${c.enums.sockets.join('|')}`,
+    `- ENGINE PRIMITIVES (v5.1): keyframes[] (universal t 0..1) | kind:"group"+children[] (depth<=4) | drawStartT/drawEndT/arrowHead (line/arc/path/connector) | motion.useGlobalTime:true | lipSync:"rms_auto" & visemes[] | atWord + animated clipMask keyframes[]`,
+    `- STRICT 8 GUARDRAILS: ${c.strictAiGuardrails.join(' | ')}`,
     `- CLEAN BEATS & AUDIO: Keep title:"" and badge:"" empty on clean visual/story beats unless a beat specifically needs a script-derived headline or badge (NEVER emit generic/filler labels like "बड़ा सवाल"/"भ्रम बनाम सत्य"/"प्रगति के 4 चरण"/"KEY INSIGHT"/"SCENE FOCUS"/"Shot 1"). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + voiceProfile instead of duplicating top-level shot.speaker. Place custom pill+text pairs in open space for 9:16|16:9|1:1|4:5 (clear of top headers, dialogue bubbles y>=headerBottom+14px, above captions y<=78 & bottom HUD y<88); keep narration concise (~2.4-2.8 wps).`,
     `- RULES: Define reusable characters once in assetLibrary.characters and keep per-shot characters minimal via assetRef | Prefer offline-safe media (#/assetLibrary/media/... or compact data:image/...) over external URLs | characters:[] valid for faceless videos | ALWAYS regenerate presetName, description, language, format.aspectRatio, visualPreset, style, seo & audio.bgmMode fresh for the user's topic (ZERO copied sample wording/hashtags) | ZERO tone/region restrictions (default unspecified human skin to bright fair/warm-peach #F5C7A5/#FFF0E2/#D49A74) | STRICTLY preserve user-specified silhouettes, outfits, proportions & exact color shades.`,
   ].join('\n');

@@ -825,9 +825,9 @@ test('cinemaStyleStore preserves dialogueTurns speakerCharacterId/voiceProfile, 
   assert.equal(shot.props?.[0].customShapes?.[0].partRole, 'back_wheel');
   assert.equal(shot.props?.[0].customShapes?.[1].partRole, 'front_wheel');
 
-  // Style-only preset export emits _aiBuilderContract v4.4 (never legacy _aiStrictContract)
+  // Style-only preset export emits _aiBuilderContract v5.1 (never legacy _aiStrictContract)
   const styleOnly = stripBlueprintToStyleOnlyPreset(parsed.preset);
-  assert.equal(styleOnly._aiBuilderContract?.version, 'omniflow-ai-contract-v4.4');
+  assert.equal(styleOnly._aiBuilderContract?.version, 'omniflow-ai-contract-v5.1');
   assert.equal(styleOnly._aiStrictContract, undefined);
 });
 
@@ -1737,11 +1737,11 @@ test('evaluatePartKeyframeMap keeps granular 16-joint limb sub-roles independent
   assert.ok(Math.abs(rightArm.rotationRad - (30 * Math.PI) / 180) < 0.001);
 });
 
-test('Sample Master Blueprint v4.4 aligns 100% with _aiBuilderContract v4.4, validates cleanly with 0 errors/warnings, and round-trips language, seo, 4:5/1:1, minimal assetRef cast, FX & legacy shot.speaker', () => {
+test('Sample Master Blueprint v5.1 aligns 100% with _aiBuilderContract v5.1, validates cleanly with 0 errors/warnings, and round-trips language, seo, 4:5/1:1, minimal assetRef cast, FX & legacy shot.speaker', () => {
   const sample = createSampleMasterBlueprintFile();
   const contract = sample._aiBuilderContract;
   assert.equal(sample.schemaVersion, 'omniflow-master-blueprint-v5');
-  assert.equal(contract?.version, 'omniflow-ai-contract-v4.4');
+  assert.equal(contract?.version, 'omniflow-ai-contract-v5.1');
   assert.equal(sample.language, 'hi');
   assert.ok(sample.seo && sample.seo.title.includes('[Sample') && sample.seo.hashtags.length > 0);
   assert.ok(sample.assetLibrary?.backgrounds?.aurora_story_stage);

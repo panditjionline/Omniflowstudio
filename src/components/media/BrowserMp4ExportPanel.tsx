@@ -57,9 +57,15 @@ import {
   preloadBlueprintSprites,
   subscribeBlueprintSpriteLoads,
 } from '../../services/blueprint2dSceneEngine';
+import { resolveEffectiveRenderModeParity } from '../../services/exportPipelineHelpers';
 import { CUSTOM_CHARACTER_OVERRIDE_EVENT } from '../../services/customCharacterLibrary';
 import { disposeDigitalHuman3dRenderer } from '../../services/digitalHuman3dEngine';
 import { UnifiedExportSettingsBar } from './UnifiedExportSettingsBar';
+import { StudioQolToolsDrawer } from './StudioQolToolsDrawer';
+import {
+  resolveThumbnailDimensions,
+  type ImportJsonAutoFixResult,
+} from '../../services/studioQolUtilities';
 import {
   CustomUploadedGraphic,
   CustomVisualSkillProfile,
@@ -188,6 +194,13 @@ interface BrowserMp4ExportPanelProps {
   onToggleManualOverride?: () => void;
   manualOverrideSlot?: ReactNode;
   manualOverrideRef?: RefObject<HTMLDivElement | null>;
+  qolJsonReport?: ImportJsonAutoFixResult | null;
+  onRunQolAutoFix?: () => void;
+  onMarkShotEnd?: (audioTimeSec: number, shotIndex: number) => void;
+  lastSyncNotice?: string | null;
+  autoSavedAtMs?: number | null;
+  hasAutoSaveBackup?: boolean;
+  onRestoreAutoSave?: () => void;
 }
 
 const CONTEXT_LABELS: Record<SceneContextKind, { label: string; colorClass: string }> = {
@@ -316,9 +329,17 @@ export function BrowserMp4ExportPanel({
   manualOverrideRef,
   onActivePreviewShotChange,
   onEditCurrentScene,
+  qolJsonReport = null,
+  onRunQolAutoFix,
+  onMarkShotEnd,
+  lastSyncNotice = null,
+  autoSavedAtMs = null,
+  hasAutoSaveBackup = false,
+  onRestoreAutoSave,
 }: BrowserMp4ExportPanelProps) {
   const [backdropError, setBackdropError] = useState<string | null>(null);
   const [exportingCover, setExportingCover] = useState(false);
+  const [exportingThumbnail, setExportingThumbnail] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
   const [previewScrubPct, setPreviewScrubPct] = useState<number>(18);
   const [optional3dInspectorOpen, setOptional3dInspectorOpen] = useState(false);
@@ -986,10 +1007,16 @@ export function BrowserMp4ExportPanel({
       ? previewVisemeSample.energy
       : 0;
 
+    const parityRenderMode = resolveEffectiveRenderModeParity({
+      explicitRenderMode: volumetricRenderMode,
+      docRenderMode: storyboard.renderMode,
+      blueprintConfigRenderMode: storyboard.blueprintConfig?.renderMode,
+    });
     ctx.save();
     try {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.scale(canvas.width / exportW, canvas.height / exportH);
       drawBrowserMotionFrame({
         ctx,
@@ -1014,7 +1041,7 @@ export function BrowserMp4ExportPanel({
         visualStyleMode,
         enable3dCharacter,
         rich2dSceneEngineEnabled,
-        renderMode: volumetricRenderMode,
+        renderMode: parityRenderMode,
         activeVisualSkill,
         customGraphics,
         customOverlayImages: assets.customOverlayImages,
@@ -1036,6 +1063,8 @@ export function BrowserMp4ExportPanel({
     enable3dCharacter,
     rich2dSceneEngineEnabled,
     volumetricRenderMode,
+    storyboard.renderMode,
+    storyboard.blueprintConfig?.renderMode,
     activeVisualSkill,
     customGraphics,
     brand,
@@ -1140,7 +1169,11 @@ export function BrowserMp4ExportPanel({
         topicHint,
         globalBgUrl: backgroundImageUrl,
         styleVariant,
-        renderMode: volumetricRenderMode,
+        renderMode: resolveEffectiveRenderModeParity({
+          explicitRenderMode: volumetricRenderMode,
+          docRenderMode: storyboard.renderMode,
+          blueprintConfigRenderMode: storyboard.blueprintConfig?.renderMode,
+        }),
       });
       if (!res.blob || res.blob.size === 0) {
         throw new Error('Generated cover PNG is empty.');
@@ -1200,6 +1233,81 @@ export function BrowserMp4ExportPanel({
 
   const isRendering = exportProgress.state === 'rendering';
   const showManualPanels = Boolean(manualOverrideOpen);
+  const thumbDims = resolveThumbnailDimensions(aspectRatio);
+
+  const handleDownloadThumbnailPng = async () => {
+    if (exportingThumbnail || compiledPreview.scenes.length === 0) return;
+    setExportingThumbnail(true);
+    try {
+      const target = document.createElement('canvas');
+      target.width = thumbDims.width;
+      target.height = thumbDims.height;
+      const ctx = target.getContext('2d', { alpha: false });
+      if (!ctx) return;
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, target.width, target.height);
+      const assets = previewAssetsRef.current;
+      const firstScene = compiledPreview.scenes[0];
+      const shot1Dur = Math.max(0.5, firstScene?.durationSec || 4);
+      const tSec = shot1Dur * 0.05;
+      const previewTotalSec =
+        compiledPreview.totalDurationSec + (enableOutro ? OUTRO_DURATION_SEC : 0);
+      drawBrowserMotionFrame({
+        ctx,
+        width: thumbDims.width,
+        height: thumbDims.height,
+        timeSec: tSec,
+        totalDurationSec: Math.max(shot1Dur, previewTotalSec),
+        scenes: compiledPreview.scenes,
+        theme: motionTheme,
+        brand: resolveEffectiveBlueprintBrand(brand, storyboard.brand),
+        logoImage: assets.logoImg,
+        globalBgImage: assets.globalBgImg,
+        sceneImages: assets.sceneImages,
+        sceneVideos: assets.sceneVideos,
+        audioPulse: 0,
+        hasVoiceAudio: false,
+        lipSyncTrack: null,
+        enableOutro,
+        tickerText,
+        enableLowerThird,
+        styleVariant,
+        visualStyleMode,
+        enable3dCharacter,
+        rich2dSceneEngineEnabled,
+        renderMode: resolveEffectiveRenderModeParity({
+          explicitRenderMode: volumetricRenderMode,
+          docRenderMode: storyboard.renderMode,
+          blueprintConfigRenderMode: storyboard.blueprintConfig?.renderMode,
+        }),
+        activeVisualSkill,
+        customGraphics,
+        customOverlayImages: assets.customOverlayImages,
+      });
+      const triggerDownload = (href: string) => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `${buildFileSlug()}-thumbnail-${thumbDims.width}x${thumbDims.height}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      };
+      if (typeof target.toBlob === 'function') {
+        const blob = await new Promise<Blob | null>((resolve) =>
+          target.toBlob((b) => resolve(b), 'image/png'),
+        );
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          triggerDownload(url);
+          window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+          return;
+        }
+      }
+      triggerDownload(target.toDataURL('image/png'));
+    } finally {
+      setExportingThumbnail(false);
+    }
+  };
 
   const motionThemePanelNode = (
       <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/65 p-4">
@@ -1644,16 +1752,16 @@ export function BrowserMp4ExportPanel({
             disabled={!canExport || isRendering}
             onClick={() => onStartExport('480p', 30)}
             title="Render a fast 480p constant-30fps mobile preview draft to verify lip-sync & animation timing in seconds"
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-500/20 px-4 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+            className="inline-flex min-h-[44px] flex-1 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400/55 bg-amber-500/20 px-4 text-xs font-bold text-amber-100 transition-colors hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
           >
             {isRendering ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 <span>Encoding ({exportProgress.percent}%)...</span>
               </>
             ) : (
               <>
-                <Zap className="h-4 w-4 text-amber-300" />
+                <Zap className="h-4 w-4 shrink-0 text-amber-300" />
                 <span>480p 30fps Fast Draft</span>
               </>
             )}
@@ -1662,18 +1770,32 @@ export function BrowserMp4ExportPanel({
           <button
             type="button"
             disabled={!canExport || isRendering}
+            onClick={() => onChangeFps(fps === 30 ? 60 : 30)}
+            title="Toggle 30fps Safe Mode for long 80-90s videos on low-memory devices"
+            className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              fps === 30
+                ? 'border-sky-400/65 bg-sky-500/20 text-sky-100'
+                : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            <span>{fps === 30 ? '🛡️ 30fps Safe: ON' : '30fps Safe'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canExport || isRendering}
             onClick={() => onStartExport(resolution, fps)}
             title={`Render final broadcast ${resolution} H.264 + AAC Master MP4`}
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-xs font-bold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+            className="inline-flex min-h-[44px] flex-1 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-500 px-5 text-xs font-bold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
           >
             {isRendering ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 <span>Encoding MP4 ({exportProgress.percent}%)...</span>
               </>
             ) : (
               <>
-                <Play className="h-4 w-4" />
+                <Play className="h-4 w-4 shrink-0" />
                 <span>🎬 {resolution} {fps}fps Master</span>
               </>
             )}
@@ -1931,6 +2053,25 @@ export function BrowserMp4ExportPanel({
                   )}
                 </div>
               )}
+              <StudioQolToolsDrawer
+                jsonReport={qolJsonReport}
+                onRunAutoFix={onRunQolAutoFix}
+                voiceAudioBlob={voiceAudioBlob ?? null}
+                activeShotIndex={currentPreviewShotIndex}
+                activeShotStartSec={compiledPreview.scenes[currentPreviewShotIndex]?.startSec ?? 0}
+                previewTimeSec={(previewScrubPct / 100) * previewDisplayTotalSec}
+                onMarkShotEnd={onMarkShotEnd}
+                lastSyncNotice={lastSyncNotice}
+                onDownloadThumbnailPng={handleDownloadThumbnailPng}
+                thumbnailLabel={`${thumbDims.width}×${thumbDims.height}`}
+                exportingThumbnail={exportingThumbnail}
+                fps={fps}
+                onChangeFps={onChangeFps}
+                autoSavedAtMs={autoSavedAtMs}
+                hasAutoSaveBackup={hasAutoSaveBackup}
+                onRestoreAutoSave={onRestoreAutoSave}
+                disabled={isRendering}
+              />
             </div>
           )}
         </div>

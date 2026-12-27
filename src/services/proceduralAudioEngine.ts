@@ -1290,6 +1290,8 @@ export interface MasterStudioAudioMixParams {
   voiceBuffer: AudioBuffer | null;
   voiceGender?: 'male' | 'female' | 'dialogue';
   bgmMode: BgmMode;
+  /** When false, strictly disables all BGM synthesis and uploaded BGM mixing regardless of bgmMode */
+  bgmEnabled?: boolean;
   bgmBlob?: Blob | null;
   decodedBgmBuffer?: AudioBuffer | null;
   /** Optional start offset in seconds for uploaded BGM tracks (default 0, clamped safely to 0..max(0, trackDur - 2)) */
@@ -1586,6 +1588,7 @@ export async function buildMasterStudioAudioMix(
     voiceBuffer,
     voiceGender = 'dialogue',
     bgmMode,
+    bgmEnabled = true,
     decodedBgmBuffer = null,
     bgmStartSec = 0,
     enableAutoSfx = true,
@@ -1599,16 +1602,24 @@ export async function buildMasterStudioAudioMix(
     speechCadence = 1.0,
   } = params;
 
-  const effectiveMood = resolveEffectiveBgmMood(bgmMode, visualPreset, narrationText);
+  const isBgmExplicitlyOff = bgmEnabled === false || bgmMode === 'none';
+  const effectiveBgmMode: BgmMode = isBgmExplicitlyOff ? 'none' : bgmMode;
+  const effectiveMood = isBgmExplicitlyOff
+    ? null
+    : resolveEffectiveBgmMood(effectiveBgmMode, visualPreset, narrationText);
   const resolvedShotMoodSpans =
-    bgmMode !== 'none' && !(bgmMode === 'upload_bgm' && decodedBgmBuffer) && shotBgmSegments.length > 0
+    !isBgmExplicitlyOff &&
+    !(effectiveBgmMode === 'upload_bgm' && decodedBgmBuffer) &&
+    shotBgmSegments.length > 0
       ? coalesceShotBgmMoodSegments(shotBgmSegments, totalDurationSec, effectiveMood)
       : [];
-  const hasPerShotProceduralBgm = resolvedShotMoodSpans.some((s) => s.mood !== null);
+  const hasPerShotProceduralBgm =
+    !isBgmExplicitlyOff && resolvedShotMoodSpans.some((s) => s.mood !== null);
   const hasBgm =
-    Boolean(effectiveMood) ||
-    hasPerShotProceduralBgm ||
-    (bgmMode === 'upload_bgm' && Boolean(decodedBgmBuffer));
+    !isBgmExplicitlyOff &&
+    (Boolean(effectiveMood) ||
+      hasPerShotProceduralBgm ||
+      (effectiveBgmMode === 'upload_bgm' && Boolean(decodedBgmBuffer)));
   const hasSfx = enableAutoSfx && sfxCues.length > 0;
 
   if (!voiceBuffer && !hasBgm && !hasSfx) return null;

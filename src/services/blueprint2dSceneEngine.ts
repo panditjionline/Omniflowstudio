@@ -200,6 +200,7 @@ import {
   BlueprintHandPose,
   BlueprintMouthMode,
   BlueprintMultiViewShapes,
+  BlueprintEntityKeyframe,
   BlueprintPartKeyframe,
   BlueprintPropSocketAttach,
   BlueprintPropSocketName,
@@ -209,6 +210,7 @@ import {
   BlueprintShapeMotion,
   BlueprintShotSpec,
   BlueprintSpeechBubbleSpec,
+  BlueprintWordTimingEntry,
   NormalizedStoryboardDoc,
   isEmptyOrPunctuationOnlyDialogue,
   normalizeDevanagariDigits,
@@ -498,6 +500,9 @@ export async function preloadBlueprintSprites(
       }
       if (Array.isArray(sh.clipChildren) && depth < 4) {
         collectShapeImages(sh.clipChildren, depth + 1);
+      }
+      if (Array.isArray(sh.children) && depth < 4) {
+        collectShapeImages(sh.children, depth + 1);
       }
     }
   };
@@ -1120,7 +1125,8 @@ export function resolveRadialAwareShapeXY(s: BlueprintCustomShape): { rawX: numb
     kind === 'ring' ||
     kind === 'arc' ||
     kind === 'wedge' ||
-    kind === 'star';
+    kind === 'star' ||
+    kind === 'group';
   const hasCx = typeof s.cx === 'number' && Number.isFinite(s.cx);
   const hasCy = typeof s.cy === 'number' && Number.isFinite(s.cy);
   const hasX = typeof s.x === 'number' && Number.isFinite(s.x);
@@ -4329,15 +4335,37 @@ export function collectCompactSkyShapeObstacleBoxes(
     if ((shKind === 'rect' || shKind === 'rounded_rect') && typeof sh.w === 'number' && typeof sh.h === 'number') {
       const rw = Math.abs(sh.w);
       const rh = Math.abs(sh.h);
+      const halfSpanX = rw * 0.5;
+      const halfSpanY = rh * 0.5;
+      const shAnchor = (sh as BlueprintCustomShape & { anchor?: string }).anchor;
+      const isCenteredZeroToHundredSpan =
+        (shAnchor === 'center' &&
+          x - halfSpanX >= -15 &&
+          x + halfSpanX <= 115 &&
+          (x + halfSpanX > 54 || y + halfSpanY > 54)) ||
+        (x >= 35 &&
+          x - halfSpanX >= -5 &&
+          x + halfSpanX <= 108 &&
+          x + halfSpanX > 54 &&
+          y >= -30 &&
+          y <= 110) ||
+        (y >= 35 &&
+          y - halfSpanY >= -5 &&
+          y + halfSpanY <= 108 &&
+          y + halfSpanY > 54 &&
+          x >= -30 &&
+          x <= 110);
       if (
-        x >= -15 &&
-        y >= -15 &&
-        x + rw <= 125 &&
-        y + rh <= 125 &&
-        ((x <= 2 && y > 2 && y + rh > 52) ||
-          (y <= 2 && x > 2 && x + rw > 52) ||
-          (x <= 2 && y <= 2 && rw >= 35 && rh >= 10) ||
-          (x >= 0 && y >= 0 && (x + rw > 54 || y + rh > 54)))
+        isCenteredZeroToHundredSpan ||
+        (shAnchor !== 'center' &&
+          x >= -15 &&
+          y >= -15 &&
+          x + rw <= 125 &&
+          y + rh <= 125 &&
+          ((x <= 2 && y > 2 && y + rh > 52) ||
+            (y <= 2 && x > 2 && x + rw > 52) ||
+            (x <= 2 && y <= 2 && rw >= 35 && rh >= 10) ||
+            (x >= 0 && y >= 0 && (x + rw > 54 || y + rh > 54))))
       ) {
         hasTopLeftEdgeBand = true;
       }
@@ -5735,6 +5763,9 @@ export function isStaticBackgroundShapeList(
       const shapeBlend = normalizeBlueprintBlendMode(sh.blendMode);
       if (shapeBlend && shapeBlend !== 'source-over') return false;
       if (sh.surfaceDeform && sh.surfaceDeform !== 'none') return false;
+      if (Array.isArray(sh.keyframes) && sh.keyframes.length > 0) return false;
+      if (typeof sh.atWord === 'string' && sh.atWord.trim()) return false;
+      if (typeof sh.drawStartT === 'number' || typeof sh.drawEndT === 'number') return false;
       if (sh.motion) {
         const mType = typeof sh.motion === 'string' ? sh.motion : sh.motion.type;
         if (mType && mType !== 'none') return false;
@@ -5744,6 +5775,9 @@ export function isStaticBackgroundShapeList(
       }
       if (Array.isArray(sh.clipChildren) && sh.clipChildren.length > 0) {
         if (!scan(sh.clipChildren, depth + 1)) return false;
+      }
+      if (Array.isArray(sh.children) && sh.children.length > 0) {
+        if (!scan(sh.children, depth + 1)) return false;
       }
     }
     return true;
@@ -6146,12 +6180,18 @@ function areBackgroundShapesStaticForBake(shapes: BlueprintCustomShape[], depth 
     const shapeBlend = normalizeBlueprintBlendMode(sh.blendMode);
     if (shapeBlend && shapeBlend !== 'source-over') return false;
     if (sh.surfaceDeform && sh.surfaceDeform !== 'none') return false;
+    if (Array.isArray(sh.keyframes) && sh.keyframes.length > 0) return false;
+    if (typeof sh.atWord === 'string' && sh.atWord.trim()) return false;
+    if (typeof sh.drawStartT === 'number' || typeof sh.drawEndT === 'number') return false;
     if (sh.motion) {
       const mType = typeof sh.motion === 'string' ? sh.motion : sh.motion.type;
       if (mType && mType !== 'none') return false;
     }
     if (Array.isArray(sh.clipChildren) && sh.clipChildren.length > 0) {
       if (!areBackgroundShapesStaticForBake(sh.clipChildren, depth + 1)) return false;
+    }
+    if (Array.isArray(sh.children) && sh.children.length > 0) {
+      if (!areBackgroundShapesStaticForBake(sh.children, depth + 1)) return false;
     }
   }
   return true;
@@ -6838,7 +6878,12 @@ function drawBlueprintBackground(
     // Far layer: multi-layered glowing nebula clouds & starfield
     drawWrappedBgParallax(pxFar, () => {
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation =
+      shot.lighting?.contrastPreserve ||
+      shot.lighting?.preserveFlameCores ||
+      typeof shot.lighting?.maxGlowAlpha === 'number'
+        ? 'screen'
+        : 'lighter';
     const nebulae: Array<[number, number, number, string]> = [
       [width * 0.25, height * 0.26, Math.min(width, height) * 0.42, withAlpha(accent, 0.188)],
       [width * 0.76, height * 0.34, Math.min(width, height) * 0.38, '#7C3AED2e'],
@@ -7364,7 +7409,12 @@ function drawBlueprintBackground(
     });
 
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation =
+      shot.lighting?.contrastPreserve ||
+      shot.lighting?.preserveFlameCores ||
+      typeof shot.lighting?.maxGlowAlpha === 'number'
+        ? 'screen'
+        : 'lighter';
     const orbCount = bg === 'abstract_glow' ? 4 : 2;
     for (let k = 0; k < orbCount; k++) {
       const ox = width * (k % 2 === 0 ? 0.16 : 0.84) + Math.sin(globalSec * 0.7 + k * 2) * 26;
@@ -7414,9 +7464,14 @@ function drawBlueprintBackground(
   ctx.fillRect(-width, hazeTop, width * 3, hazeBot - hazeTop);
 
   // Cached genre-specific directional key-light wash (replaces repetitive upper-left diagonal wash)
-  if (!activeMoodPreset.skipBeam) {
+  if (!activeMoodPreset.skipBeam && !shot.lighting?.disableScreenHaze) {
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation =
+      shot.lighting?.contrastPreserve ||
+      shot.lighting?.preserveFlameCores ||
+      typeof shot.lighting?.maxGlowAlpha === 'number'
+        ? 'screen'
+        : 'lighter';
     const originX = width * activeMoodPreset.angleOffsetX;
     const originY = horizonY * Math.max(0.18, activeMoodPreset.angleOffsetY + 0.24);
     const beamDx = width * (0.5 - activeMoodPreset.angleOffsetX) * 1.4 || width * 0.22;
@@ -7545,6 +7600,51 @@ function normalizeSpeakerMatchId(raw?: string): string {
     .trim()
     .replace(/[^a-z0-9\u0900-\u097f]+/gi, '_')
     .replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Maps optional authored `visemes[]` (`X|A|E|O|U|M|F`) onto driver mouth openness and viseme shape.
+ * Supports normalized shot progress (`0..1`) automatically and seconds (`> 1`) when any keyframe has `t > 1`.
+ */
+export function evaluateAuthoredViseme(
+  visemes: Array<{ t: number; shape: 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F' }> | undefined,
+  sceneProgress: number,
+  localSec: number,
+): { viseme: 'rest' | 'aa' | 'ee' | 'oo' | 'fv' | 'mbp'; mouthOpenness: number; shape: 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F' } | null {
+  if (!Array.isArray(visemes) || visemes.length === 0) return null;
+  const usesSeconds = visemes.some((v) => typeof v.t === 'number' && Number.isFinite(v.t) && v.t > 1.0);
+  const queryT = usesSeconds
+    ? (Number.isFinite(localSec) ? Math.max(0, localSec) : 0)
+    : (Number.isFinite(sceneProgress) ? Math.max(0, Math.min(1, sceneProgress)) : 0);
+
+  let active = visemes[0];
+  for (let i = 0; i < visemes.length; i++) {
+    const v = visemes[i];
+    if (!v || !Number.isFinite(v.t)) continue;
+    if (v.t <= queryT) {
+      active = v;
+    } else {
+      break;
+    }
+  }
+  const shape = String(active?.shape || 'X').trim().toUpperCase() as 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F';
+  switch (shape) {
+    case 'A':
+      return { viseme: 'aa', mouthOpenness: 0.88, shape: 'A' };
+    case 'O':
+      return { viseme: 'oo', mouthOpenness: 0.58, shape: 'O' };
+    case 'E':
+      return { viseme: 'ee', mouthOpenness: 0.42, shape: 'E' };
+    case 'U':
+      return { viseme: 'oo', mouthOpenness: 0.34, shape: 'U' };
+    case 'F':
+      return { viseme: 'fv', mouthOpenness: 0.24, shape: 'F' };
+    case 'M':
+      return { viseme: 'mbp', mouthOpenness: 0.04, shape: 'M' };
+    case 'X':
+    default:
+      return { viseme: 'rest', mouthOpenness: 0, shape: 'X' };
+  }
 }
 
 /**
@@ -9266,9 +9366,9 @@ export function resolveCharacterRigSocketWorld(params: {
         : Math.max(0, Math.min(1, driverState.mouthOpenness))
       : Math.max(driverState.mouthOpenness, pulse * 0.45);
 
-  const breathPhase = Math.sin(globalSec * 2.3 + charIndex * 0.9);
+  const breathPhase = Math.sin(globalSec * ((Math.PI * 2) / 3.5) + charIndex * 0.9);
   const breathLiftY = breathPhase * 1.4;
-  const breathScaleX = 1 + breathPhase * 0.018;
+  const breathScaleX = 1 + breathPhase * 0.012;
   const breathScaleY = 1 - breathPhase * 0.012;
   const explicitWaistRad =
     typeof spec.waistDeg === 'number' && Number.isFinite(spec.waistDeg)
@@ -9300,7 +9400,8 @@ export function resolveCharacterRigSocketWorld(params: {
     Math.sin(globalSec * 1.4 - 0.28 + charIndex * 0.7) * 0.016 * sockSwayDamp +
     (isSpeaking ? Math.sin(globalSec * 3.4 - 0.15) * 0.014 * (0.45 + pulse) : 0);
   const torsoSwayRad = waistSwayRad + chestFollowRad;
-  const speechNodY = isSpeaking ? Math.sin(globalSec * 6.2) * (1.2 + mouth * 1.8) : 0;
+  const speechPeakAmp = isSpeaking ? Math.max(0, mouth - 0.08) : 0;
+  const speechNodY = isSpeaking ? Math.sin(globalSec * 6.2) * (0.35 + speechPeakAmp * 2.8) + speechPeakAmp * 1.4 : 0;
   const headTilt =
     explicitNeckRad +
     explicitHeadTiltRad +
@@ -9952,7 +10053,7 @@ export function resolveCharacterRigSocketWorld(params: {
       // Mirror `drawArticulatedCustomArmBucket` granular & 1-piece forward kinematics 1:1 so sockets track the drawn palm
       const [upperEndXSock, upperEndYSock] =
         hasGranularArmSubpartsSock && upperShapesSock.length > 0
-          ? resolveShapeBucketDistalEndpoint(upperShapesSock, px, py, 1.5)
+          ? resolveLimbJointCenterEndpoint(upperShapesSock, 'bottom', px, py, 1.5)
           : [px + (tipX - px) * 0.48, py + (tipY - py) * 0.48];
       const foreAnchorXSock = upperShapesSock.length > 0 ? upperEndXSock : px;
       const foreAnchorYSock = upperShapesSock.length > 0 ? upperEndYSock : py;
@@ -9963,11 +10064,11 @@ export function resolveCharacterRigSocketWorld(params: {
                 forearmShapesSock.find((s) => typeof s.pivotX === 'number')?.pivotX ?? foreAnchorXSock,
                 forearmShapesSock.find((s) => typeof s.pivotY === 'number')?.pivotY ?? foreAnchorYSock,
               ]
-            : resolveShapeBucketProximalPivot(forearmShapesSock, foreAnchorXSock, foreAnchorYSock, 1.5)
+            : resolveLimbJointCenterEndpoint(forearmShapesSock, 'top', foreAnchorXSock, foreAnchorYSock, 1.5)
           : [foreAnchorXSock, foreAnchorYSock];
       const [foreEndXSock, foreEndYSock] =
         hasGranularArmSubpartsSock && forearmShapesSock.length > 0
-          ? resolveShapeBucketDistalEndpoint(forearmShapesSock, foreProxXSock, foreProxYSock, 1.2)
+          ? resolveLimbJointCenterEndpoint(forearmShapesSock, 'bottom', foreProxXSock, foreProxYSock, 1.2)
           : [tipX, tipY];
       const [handProxXSock, handProxYSock] =
         hasGranularArmSubpartsSock && handShapesSock.length > 0
@@ -9976,7 +10077,7 @@ export function resolveCharacterRigSocketWorld(params: {
                 handShapesSock.find((s) => typeof s.pivotX === 'number')?.pivotX ?? foreEndXSock,
                 handShapesSock.find((s) => typeof s.pivotY === 'number')?.pivotY ?? foreEndYSock,
               ]
-            : resolveShapeBucketProximalPivot(handShapesSock, foreEndXSock, foreEndYSock, 1.2)
+            : resolveLimbJointCenterEndpoint(handShapesSock, 'top', foreEndXSock, foreEndYSock, 1.2)
           : [foreEndXSock, foreEndYSock];
       const [handEndXSock, handEndYSock] =
         hasGranularArmSubpartsSock && handShapesSock.length > 0
@@ -10373,10 +10474,10 @@ function drawBlueprintCharacter2D(
     transitionSec: baseExprMix.transitionSec,
   });
 
-  // 16-Joint Hierarchical Spine -> Chest -> Neck -> Head kinematics with phase-delayed secondary follow-through
-  const breathPhase = Math.sin(globalSec * 2.3 + charIndex * 0.9);
+  // 16-Joint Hierarchical Spine -> Chest -> Neck -> Head kinematics with ~3.5s smooth breathing & phase-delayed follow-through
+  const breathPhase = Math.sin(globalSec * ((Math.PI * 2) / 3.5) + charIndex * 0.9);
   const breathLiftY = breathPhase * 1.4;
-  const breathScaleX = 1 + breathPhase * 0.018;
+  const breathScaleX = 1 + breathPhase * 0.012;
   const breathScaleY = 1 - breathPhase * 0.012;
   const explicitWaistRad =
     typeof spec.waistDeg === 'number' && Number.isFinite(spec.waistDeg)
@@ -10410,7 +10511,8 @@ function drawBlueprintCharacter2D(
     Math.sin(globalSec * 1.4 - 0.28 + charIndex * 0.7) * 0.016 * charSwayDamp +
     (isSpeaking ? Math.sin(globalSec * 3.4 - 0.15) * 0.014 * (0.45 + pulse) : 0);
   const torsoSwayRad = waistSwayRad + chestFollowRad;
-  const speechNodY = isSpeaking ? Math.sin(globalSec * 6.2) * (1.2 + mouth * 1.8) : 0;
+  const speechPeakAmp = isSpeaking ? Math.max(0, mouth - 0.08) : 0;
+  const speechNodY = isSpeaking ? Math.sin(globalSec * 6.2) * (0.35 + speechPeakAmp * 2.8) + speechPeakAmp * 1.4 : 0;
   const ilPartKfMap = evaluatePartKeyframeMap(spec.partKeyframes, sceneProgress);
   const headTilt =
     explicitNeckRad +
@@ -13434,6 +13536,7 @@ function drawBlueprintCharacter2D(
         globalSec,
         accent,
         isDivineAuraActive,
+        sceneProgress,
       );
     }
   }
@@ -15843,7 +15946,192 @@ type EvaluatedPartKeyframe = {
   sx: number;
   sy: number;
   opacity: number;
+  pivotX?: number;
+  pivotY?: number;
 };
+
+export interface EntityKeyframeState {
+  x: number;
+  y: number;
+  scale: number;
+  rotationDeg: number;
+  opacity: number;
+}
+
+export interface WordTriggerContext {
+  narration?: string;
+  durationSec?: number;
+  wordTimestamps?: BlueprintWordTimingEntry[];
+}
+
+function normalizeTriggerWordToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
+}
+
+/**
+ * Resolves the normalized shot progress `t` (0..1) where `atWord` begins inside `narration`.
+ * Checks optional `wordTimestamps[]` first, then falls back to word-index proportion.
+ * Safety rule: if `atWord` is absent or not found in narration, returns `0` (visible from start).
+ */
+export function resolveAtWordNormalizedT(
+  atWord: string | undefined,
+  ctx?: WordTriggerContext,
+): number {
+  if (typeof atWord !== 'string') return 0;
+  const cleanedTarget = atWord.trim();
+  if (!cleanedTarget) return 0;
+  const targetTokens = cleanedTarget
+    .split(/\s+/)
+    .map(normalizeTriggerWordToken)
+    .filter(Boolean);
+  if (targetTokens.length === 0) return 0;
+
+  const durationSec =
+    typeof ctx?.durationSec === 'number' && Number.isFinite(ctx.durationSec) && ctx.durationSec > 0
+      ? ctx.durationSec
+      : 4;
+
+  // 1. Prefer exact audio word timestamps if provided
+  if (Array.isArray(ctx?.wordTimestamps) && ctx.wordTimestamps.length > 0) {
+    const entries = ctx.wordTimestamps;
+    const normEntries = entries.map((e) => normalizeTriggerWordToken(String(e?.word ?? e?.text ?? '')));
+    for (let i = 0; i <= normEntries.length - targetTokens.length; i++) {
+      let matched = true;
+      for (let k = 0; k < targetTokens.length; k++) {
+        if (normEntries[i + k] !== targetTokens[k]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        const entry = entries[i];
+        if (typeof entry?.startNorm === 'number' && Number.isFinite(entry.startNorm)) {
+          return Math.max(0, Math.min(1, entry.startNorm));
+        }
+        if (typeof entry?.t === 'number' && Number.isFinite(entry.t)) {
+          return Math.max(0, Math.min(1, entry.t > 1 && entry.t <= 100 ? entry.t / 100 : entry.t));
+        }
+        if (typeof entry?.startSec === 'number' && Number.isFinite(entry.startSec)) {
+          return Math.max(0, Math.min(1, entry.startSec / Math.max(0.25, durationSec)));
+        }
+        break;
+      }
+    }
+  }
+
+  // 2. Fallback: word-index proportion inside narration
+  const narration = typeof ctx?.narration === 'string' ? ctx.narration : '';
+  if (!narration.trim()) return 0;
+  const narTokens = narration
+    .replace(/<[^>]*>/g, ' ')
+    .split(/\s+/)
+    .map(normalizeTriggerWordToken)
+    .filter(Boolean);
+  if (narTokens.length === 0) return 0;
+
+  for (let i = 0; i <= narTokens.length - targetTokens.length; i++) {
+    let matched = true;
+    for (let k = 0; k < targetTokens.length; k++) {
+      if (narTokens[i + k] !== targetTokens[k]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return narTokens.length <= 1 ? 0 : Math.max(0, Math.min(1, i / narTokens.length));
+    }
+  }
+
+  // Not found -> default to 0 (visible from start, never disappear silently)
+  return 0;
+}
+
+/**
+ * Returns the smooth opacity multiplier (0..1) for an element with optional `atWord`.
+ * Stays hidden (`0`) until `sceneProgress >= wordT`, then eases in over `0.25s`.
+ * Returns `1` immediately when `atWord` is omitted, empty, or not found in narration.
+ */
+export function evaluateAtWordOpacity(
+  atWord: string | undefined,
+  sceneProgress: number,
+  ctx?: WordTriggerContext,
+  fadeDurationSec = 0.25,
+): number {
+  if (typeof atWord !== 'string' || !atWord.trim()) return 1;
+  const wordT = resolveAtWordNormalizedT(atWord, ctx);
+  if (wordT <= 0) return 1;
+  const p = Number.isFinite(sceneProgress) ? sceneProgress : 0;
+  if (p < wordT) return 0;
+  const safeDur =
+    typeof ctx?.durationSec === 'number' && Number.isFinite(ctx.durationSec) && ctx.durationSec > 0
+      ? Math.max(0.25, ctx.durationSec)
+      : 4;
+  const fadeNorm = Math.min(1, Math.max(0.001, fadeDurationSec / safeDur));
+  const rawU = Math.max(0, Math.min(1, (p - wordT) / fadeNorm));
+  return 1 - (1 - rawU) * (1 - rawU);
+}
+
+/**
+ * Deterministic universal keyframe evaluator for any renderable entity
+ * (`backgroundShapes`, `customShapes`, `text`, `badge`, `image`, `props`, `characters`).
+ * Returns `baseState` unchanged when `keyframes` is omitted or empty.
+ */
+export function evaluateKeyframes(
+  keyframes: BlueprintEntityKeyframe[] | undefined,
+  t: number,
+  baseState: EntityKeyframeState,
+): EntityKeyframeState {
+  if (!Array.isArray(keyframes) || keyframes.length === 0) {
+    return baseState;
+  }
+  const valid = keyframes
+    .filter((k) => k && typeof k.t === 'number' && Number.isFinite(k.t))
+    .map((k) => ({
+      ...k,
+      t: Math.max(0, Math.min(1, k.t > 1 && k.t <= 100 ? k.t / 100 : k.t)),
+    }))
+    .sort((a, b) => a.t - b.t);
+  if (valid.length === 0) return baseState;
+
+  const pNorm = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  const lerpNum = (a: number, b: number, u: number) => a + (b - a) * u;
+  const pick = (kf: BlueprintEntityKeyframe, key: keyof EntityKeyframeState): number => {
+    const val = kf[key];
+    return typeof val === 'number' && Number.isFinite(val) ? val : baseState[key];
+  };
+
+  let a = valid[0];
+  let b = valid[valid.length - 1];
+  let u = 0;
+  if (pNorm <= a.t) {
+    b = a;
+    u = 0;
+  } else if (pNorm >= b.t) {
+    a = b;
+    u = 1;
+  } else {
+    for (let i = 0; i < valid.length - 1; i++) {
+      if (pNorm >= valid[i].t && pNorm <= valid[i + 1].t) {
+        a = valid[i];
+        b = valid[i + 1];
+        const span = Math.max(0.0001, b.t - a.t);
+        const rawU = (pNorm - a.t) / span;
+        u = evaluateBlueprintEasing(rawU, b.easing || a.easing || 'ease_in_out');
+        break;
+      }
+    }
+  }
+  return {
+    x: lerpNum(pick(a, 'x'), pick(b, 'x'), u),
+    y: lerpNum(pick(a, 'y'), pick(b, 'y'), u),
+    scale: Math.max(0, lerpNum(pick(a, 'scale'), pick(b, 'scale'), u)),
+    rotationDeg: lerpNum(pick(a, 'rotationDeg'), pick(b, 'rotationDeg'), u),
+    opacity: Math.max(0, Math.min(1, lerpNum(pick(a, 'opacity'), pick(b, 'opacity'), u))),
+  };
+}
 
 /**
  * Evaluates optional per-`partRole` `partKeyframes[]` at `sceneProgress` (`0..1`).
@@ -15993,6 +16281,18 @@ export function evaluatePartKeyframeMap(
     const sx = Math.max(0.25, Math.min(2.5, lerpNum(getKfScaleX(a), getKfScaleX(b), u)));
     const sy = Math.max(0.25, Math.min(2.5, lerpNum(getKfScaleY(a), getKfScaleY(b), u)));
     const opacity = Math.max(0, Math.min(1, lerpNum(a.opacity ?? 1, b.opacity ?? 1, u)));
+    const pivotX =
+      typeof b.pivotX === 'number' && Number.isFinite(b.pivotX)
+        ? b.pivotX
+        : typeof a.pivotX === 'number' && Number.isFinite(a.pivotX)
+          ? a.pivotX
+          : undefined;
+    const pivotY =
+      typeof b.pivotY === 'number' && Number.isFinite(b.pivotY)
+        ? b.pivotY
+        : typeof a.pivotY === 'number' && Number.isFinite(a.pivotY)
+          ? a.pivotY
+          : undefined;
     if (
       Math.abs(rotDeg) > 0.01 ||
       Math.abs(dx) > 0.01 ||
@@ -16008,6 +16308,8 @@ export function evaluatePartKeyframeMap(
         sx,
         sy,
         opacity,
+        ...(pivotX !== undefined ? { pivotX } : {}),
+        ...(pivotY !== undefined ? { pivotY } : {}),
       });
     }
   }
@@ -16856,6 +17158,53 @@ export function resolveShapeBucketDistalEndpoint(
 }
 
 /**
+ * Resolves the centerline top/bottom joint socket of a vertical limb segment (`thigh`, `shin`, `foot`)
+ * so rectangular/rounded-rect limbs attach at their true knee/ankle midpoint rather than an outer corner.
+ * Falls back cleanly to geometry endpoints for strongly horizontal/diagonal segments.
+ */
+export function resolveLimbJointCenterEndpoint(
+  list: BlueprintCustomShape[],
+  edge: 'top' | 'bottom',
+  rootX: number,
+  rootY: number,
+  insetPx = 1.8,
+): [number, number] {
+  const pts = collectShapeBucketGeometryPoints(list, true);
+  if (pts.length === 0) return [rootX, rootY];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of pts) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || h < Math.max(4, w * 0.65)) {
+    return edge === 'bottom'
+      ? resolveShapeBucketDistalEndpoint(list, rootX, rootY, insetPx, true)
+      : resolveShapeBucketProximalPivot(list, rootX, rootY, insetPx);
+  }
+  const bandTol = Math.max(3, h * 0.16);
+  let sumX = 0;
+  let count = 0;
+  for (const pt of pts) {
+    const inBand = edge === 'bottom' ? pt.y >= maxY - bandTol : pt.y <= minY + bandTol;
+    if (inBand) {
+      sumX += pt.x;
+      count += 1;
+    }
+  }
+  const centerX = count > 0 ? sumX / count : (minX + maxX) * 0.5;
+  const effInset = Math.min(insetPx, Math.max(0, h * 0.2));
+  const socketY = edge === 'bottom' ? maxY - effInset : minY + effInset;
+  return [centerX, socketY];
+}
+
+/**
  * Resolves the true proximal attachment point of a child limb/tail bucket (closest geometry point to `targetX, targetY`),
  * nudged slightly toward the bucket center by `insetPx` so rounded joint caps hide seams cleanly.
  */
@@ -17479,13 +17828,143 @@ export function parseSvgPathLocalBounds(
 }
 
 /**
+ * Smooths sharp 3-point angular L-line SVG nose paths (`M x0 y0 L x1 y1 L x2 y2`) into gentle curved
+ * quadratic Bezier strokes so character noses never appear as harsh 90-degree wire corners.
+ */
+export function smoothNoseLPath(d: string): string {
+  if (!d || typeof d !== 'string') return d;
+  const trimmed = d.trim();
+  if (/[CcSsQqTtAaZz]/.test(trimmed)) return d;
+  const tokens = trimmed.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?/g);
+  if (!tokens || tokens.length < 7) return d;
+  let cmd = '';
+  let idx = 0;
+  let curX = 0;
+  let curY = 0;
+  const pts: Array<{ x: number; y: number }> = [];
+  while (idx < tokens.length) {
+    const tk = tokens[idx];
+    if (/^[a-zA-Z]$/.test(tk)) {
+      cmd = tk;
+      idx++;
+      continue;
+    }
+    const isRel = cmd === cmd.toLowerCase();
+    const up = cmd.toUpperCase();
+    if (up === 'H') {
+      const n = Number.parseFloat(tk);
+      if (!Number.isFinite(n)) return d;
+      curX = isRel ? curX + n : n;
+      pts.push({ x: curX, y: curY });
+      idx++;
+    } else if (up === 'V') {
+      const n = Number.parseFloat(tk);
+      if (!Number.isFinite(n)) return d;
+      curY = isRel ? curY + n : n;
+      pts.push({ x: curX, y: curY });
+      idx++;
+    } else if (up === 'M' || up === 'L') {
+      const x = Number.parseFloat(tk);
+      const y = Number.parseFloat(tokens[idx + 1] ?? '');
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return d;
+      curX = isRel ? curX + x : x;
+      curY = isRel ? curY + y : y;
+      pts.push({ x: curX, y: curY });
+      if (up === 'M') cmd = isRel ? 'l' : 'L';
+      idx += 2;
+    } else {
+      return d;
+    }
+  }
+  if (pts.length !== 3) return d;
+  const [p0, p1, p2] = pts;
+  const seg1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  const seg2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  if (seg1 < 0.25 || seg2 < 0.25) return d;
+  const t = 0.42;
+  const mid1x = p1.x + (p0.x - p1.x) * t;
+  const mid1y = p1.y + (p0.y - p1.y) * t;
+  const mid2x = p1.x + (p2.x - p1.x) * t;
+  const mid2y = p1.y + (p2.y - p1.y) * t;
+  const fmt = (n: number) => Number(n.toFixed(2));
+  return `M ${fmt(p0.x)} ${fmt(p0.y)} L ${fmt(mid1x)} ${fmt(mid1y)} Q ${fmt(p1.x)} ${fmt(p1.y)} ${fmt(mid2x)} ${fmt(mid2y)} L ${fmt(p2.x)} ${fmt(p2.y)}`;
+}
+
+/**
+ * Prevents radial `fillGradient` heads from darkening/muddying cheeks and jaw compared to adjacent
+ * solid/volumetric skin limbs (`neck`, `forearm`, `hand`) when volumetric lighting is active.
+ */
+export function softenRadialHeadShapeForVolumetric(
+  s: BlueprintCustomShape,
+  volumetricActive: boolean,
+): BlueprintCustomShape {
+  if (!volumetricActive) return s;
+  const role = String(s.partRole || '').trim().toLowerCase();
+  if (role !== 'head' && role !== 'face' && role !== 'jaw') return s;
+  const rawFill = s.fill as unknown;
+  const fg =
+    normalizeUniversalBlueprintGradient(s.fillGradient) ??
+    normalizeUniversalBlueprintGradient((s as unknown as { gradient?: unknown }).gradient) ??
+    normalizeUniversalBlueprintGradient(rawFill);
+  if (!fg || fg.type !== 'radial' || !Array.isArray(fg.stops) || fg.stops.length < 2) return s;
+
+  const parseHexRgb = (hex: string): [number, number, number] | null => {
+    const clean = cssColorToHex6(hex)?.replace('#', '');
+    if (!clean || clean.length !== 6) return null;
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    return Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) ? [r, g, b] : null;
+  };
+  const stopLum = (rgb: [number, number, number]) =>
+    (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+
+  let brightRgb: [number, number, number] | null = null;
+  let maxLuma = -1;
+  const parsedStops = fg.stops.map((st) => {
+    const rgb = st.color ? parseHexRgb(st.color) : null;
+    const luma = rgb ? stopLum(rgb) : -1;
+    if (rgb && luma > maxLuma) {
+      maxLuma = luma;
+      brightRgb = rgb;
+    }
+    return { st, rgb, luma };
+  });
+  if (!brightRgb || maxLuma < 0.30) return s;
+
+  const needsSoften = parsedStops.some((entry) => entry.luma >= 0 && entry.luma < maxLuma * 0.80);
+  if (!needsSoften) return s;
+
+  const toHex6 = (r: number, g: number, b: number) =>
+    `#${[r, g, b]
+      .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0').toUpperCase())
+      .join('')}`;
+
+  const softenedStops = parsedStops.map(({ st, rgb, luma }) => {
+    if (!rgb || luma >= maxLuma * 0.88) return st;
+    const blend = 0.62;
+    const nr = rgb[0] + (brightRgb![0] - rgb[0]) * blend;
+    const ng = rgb[1] + (brightRgb![1] - rgb[1]) * blend;
+    const nb = rgb[2] + (brightRgb![2] - rgb[2]) * blend;
+    return { ...st, color: toHex6(nr, ng, nb) };
+  });
+
+  const nextFg = { ...fg, stops: softenedStops };
+  if (s.fillGradient) return { ...s, fillGradient: nextFg };
+  if ((s as unknown as { gradient?: unknown }).gradient) {
+    return { ...s, gradient: nextFg } as BlueprintCustomShape;
+  }
+  return { ...s, fill: nextFg as unknown as string };
+}
+
+/**
  * Pure Canvas2D SVG path tracer fallback used whenever `Path2D` is unavailable
  * or `new Path2D(d)` fails, ensuring custom `kind: "path"` shapes never render invisible.
  */
-function traceSvgPathToCanvas2D(ctx: CanvasRenderingContext2D, d: string): boolean {
+function traceSvgPathToCanvas2D(ctx: CanvasRenderingContext2D, d: string, appendSubpath = false): boolean {
   const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?/g);
   if (!tokens || tokens.length === 0) return false;
-  ctx.beginPath();
+  if (!appendSubpath) ctx.beginPath();
   let cmd = '';
   let idx = 0;
   let curX = 0;
@@ -17888,7 +18367,94 @@ export function buildCustomShapeFillStyle(
   return !s.stroke ? safeDefaultFill : undefined;
 }
 
-function evaluateCustomShapeMotion(
+/**
+ * Evaluates normalized trim-path progress `p = clamp((t - drawStartT) / (drawEndT - drawStartT), 0, 1)`.
+ * Returns `1` when neither `drawStartT` nor `drawEndT` is specified.
+ */
+export function evaluateTrimPathProgress(
+  t: number,
+  drawStartT?: number,
+  drawEndT?: number,
+): number {
+  const hasStart = typeof drawStartT === 'number' && Number.isFinite(drawStartT);
+  const hasEnd = typeof drawEndT === 'number' && Number.isFinite(drawEndT);
+  if (!hasStart && !hasEnd) return 1;
+  const start = hasStart ? Math.max(0, Math.min(1, drawStartT)) : 0;
+  const end = hasEnd ? Math.max(0, Math.min(1, drawEndT)) : 1;
+  const clampedT = Number.isFinite(t) ? Math.max(0, Math.min(1, t)) : 0;
+  const span = end - start;
+  if (span <= 1e-6) return clampedT >= start ? 1 : 0;
+  return Math.max(0, Math.min(1, (clampedT - start) / span));
+}
+
+export function sampleSvgPathPolylineMetrics(d: string): {
+  totalLength: number;
+  points: Array<{ x: number; y: number; dist: number }>;
+} {
+  const verts = sampleSvgPathCurveVertices(d, 10);
+  if (verts.length === 0) return { totalLength: 0, points: [] };
+  const pts: Array<{ x: number; y: number; dist: number }> = [{ x: verts[0].x, y: verts[0].y, dist: 0 }];
+  let total = 0;
+  for (let i = 1; i < verts.length; i++) {
+    const seg = Math.hypot(verts[i].x - verts[i - 1].x, verts[i].y - verts[i - 1].y);
+    if (seg > 1e-6) {
+      total += seg;
+      pts.push({ x: verts[i].x, y: verts[i].y, dist: total });
+    }
+  }
+  return { totalLength: total, points: pts };
+}
+
+export function evaluatePolylinePointAtProgress(
+  points: Array<{ x: number; y: number; dist: number }>,
+  totalLength: number,
+  progress: number,
+): { x: number; y: number; angleRad: number } | null {
+  if (points.length < 2 || totalLength <= 1e-6) return null;
+  const p = Math.max(0, Math.min(1, progress));
+  const target = totalLength * p;
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1];
+    const curr = points[i];
+    if (curr.dist >= target || i === points.length - 1) {
+      const segLen = Math.max(1e-6, curr.dist - prev.dist);
+      const frac = Math.max(0, Math.min(1, (target - prev.dist) / segLen));
+      return {
+        x: prev.x + (curr.x - prev.x) * frac,
+        y: prev.y + (curr.y - prev.y) * frac,
+        angleRad: Math.atan2(curr.y - prev.y, curr.x - prev.x),
+      };
+    }
+  }
+  return null;
+}
+
+export function drawTrimPathArrowHead(
+  ctx: CanvasRenderingContext2D,
+  tipX: number,
+  tipY: number,
+  angleRad: number,
+  headSize: number,
+  strokeColor: string,
+  strokeWidth: number,
+): void {
+  if (!Number.isFinite(tipX) || !Number.isFinite(tipY) || !Number.isFinite(angleRad)) return;
+  const hs = Math.max(5, headSize);
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = Math.max(0.8, strokeWidth);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(tipX - Math.cos(angleRad - 0.5) * hs, tipY - Math.sin(angleRad - 0.5) * hs);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(tipX - Math.cos(angleRad + 0.5) * hs, tipY - Math.sin(angleRad + 0.5) * hs);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function evaluateCustomShapeMotion(
   s: BlueprintCustomShape,
   localSec: number,
   globalSec: number,
@@ -17930,10 +18496,12 @@ function evaluateCustomShapeMotion(
   }
   // Primary character/prop shapes start immediately visible at t=0 (never delayed ~1s after a cut);
   // background staged annotations honor delaySec cleanly.
+  const entranceClockSec = m.useGlobalTime === true ? globalSec : localSec;
+  const continuousClockSec = m.useGlobalTime === false ? localSec : globalSec;
   const rawDelay = Math.max(0, m.delaySec ?? 0);
   const delay = immediateEntityPresence ? Math.min(0.08, rawDelay) : rawDelay;
   const dur = Math.max(0.15, immediateEntityPresence ? Math.min(0.32, m.durationSec ?? 0.28) : (m.durationSec ?? 0.55));
-  const elapsed = localSec - delay;
+  const elapsed = entranceClockSec - delay;
   const speed = m.speed ?? 2.2;
   const amp = m.amp ?? 1;
 
@@ -17979,13 +18547,13 @@ function evaluateCustomShapeMotion(
     };
   }
   if (m.type === 'breathe') {
-    return { ...zero, scale: 1 + Math.sin(globalSec * speed) * 0.045 * amp };
+    return { ...zero, scale: 1 + Math.sin(continuousClockSec * speed) * 0.045 * amp };
   }
   if (m.type === 'bob') {
-    return { ...zero, dy: Math.sin(globalSec * speed) * 4 * amp * dimScale };
+    return { ...zero, dy: Math.sin(continuousClockSec * speed) * 4 * amp * dimScale };
   }
   if (m.type === 'sway') {
-    const ph = globalSec * speed;
+    const ph = continuousClockSec * speed;
     return {
       ...zero,
       rotAddRad: Math.sin(ph) * 0.085 * amp,
@@ -17996,7 +18564,7 @@ function evaluateCustomShapeMotion(
     };
   }
   if (m.type === 'wave') {
-    const ph = globalSec * speed * 1.15;
+    const ph = continuousClockSec * speed * 1.15;
     return {
       ...zero,
       rotAddRad: Math.sin(ph) * 0.038 * amp,
@@ -18010,15 +18578,15 @@ function evaluateCustomShapeMotion(
     // Small amplitude (<= 0.5) means gentle back-and-forth oscillation (radians), NOT endless 360° spin.
     const rotAddRad =
       Math.abs(amp) <= 0.5
-        ? Math.sin(globalSec * speed) * amp
-        : globalSec * speed * 0.55 * amp;
+        ? Math.sin(continuousClockSec * speed) * amp
+        : continuousClockSec * speed * 0.55 * amp;
     return { ...zero, rotAddRad };
   }
   if (m.type === 'pulse' || m.type === 'flicker') {
     const calmed = computeCalmedAmbientMotionDelta(
       m.type,
       shapeKind,
-      globalSec,
+      continuousClockSec,
       speed,
       amp,
     );
@@ -18374,6 +18942,106 @@ function applyPreviousClampedShapeClipInContainerSpace(
   ctx.translate(-tx, -ty);
 }
 
+export function resolveStageDepthHazePassAlpha(opts: {
+  baseAlpha: number;
+  alreadyDrawnInParallax: boolean;
+  contrastPreserve?: boolean;
+  maxHazeAlpha?: number;
+}): number {
+  const { baseAlpha, alreadyDrawnInParallax, contrastPreserve = false, maxHazeAlpha } = opts;
+  if (!Number.isFinite(baseAlpha) || baseAlpha <= 0) return 0;
+  let alpha = baseAlpha;
+  if (alreadyDrawnInParallax && (contrastPreserve || typeof maxHazeAlpha === 'number')) {
+    // Avoid stacking a second redundant full-canvas haze veil on top of parallax band haze
+    return 0;
+  }
+  if (alreadyDrawnInParallax) {
+    alpha *= 0.65;
+  }
+  if (typeof maxHazeAlpha === 'number' && Number.isFinite(maxHazeAlpha)) {
+    alpha = Math.min(alpha, Math.max(0, Math.min(0.45, maxHazeAlpha)));
+  }
+  return alpha;
+}
+
+export function resolveFlameHaloBudget(opts: {
+  fillHex?: string;
+  glowIntensity?: number;
+  maxGlowAlpha?: number;
+  preserveFlameCores?: boolean;
+  hasCustomGradient?: boolean;
+}): { drawHalo: boolean; stop0Alpha: number; stop1Alpha: number } {
+  const {
+    fillHex,
+    glowIntensity = 1.0,
+    maxGlowAlpha,
+    preserveFlameCores = false,
+    hasCustomGradient = false,
+  } = opts;
+  const gMul = Math.max(0.25, Math.min(1.4, Number.isFinite(glowIntensity) ? glowIntensity : 1.0));
+  if (preserveFlameCores) {
+    // Skip duplicate outer yellow halo behind inner yellow/cream core layers or explicit radial flame gradients
+    if (hasCustomGradient) {
+      return { drawHalo: false, stop0Alpha: 0, stop1Alpha: 0 };
+    }
+    if (fillHex && /^#[0-9a-f]{6}$/i.test(fillHex.trim())) {
+      const clean = fillHex.trim().slice(1);
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      // Bright yellow / pale gold inner flame cores stay distinct inside orange/red outer bodies
+      if (r >= 225 && g >= 180) {
+        return { drawHalo: false, stop0Alpha: 0, stop1Alpha: 0 };
+      }
+    }
+  }
+  let stop0Alpha = 0.34 * gMul;
+  let stop1Alpha = 0.16 * gMul;
+  if (preserveFlameCores) {
+    stop0Alpha = Math.min(stop0Alpha * 0.56, 0.2);
+    stop1Alpha = Math.min(stop1Alpha * 0.56, 0.09);
+  }
+  if (typeof maxGlowAlpha === 'number' && Number.isFinite(maxGlowAlpha)) {
+    const cap = Math.max(0, Math.min(1, maxGlowAlpha));
+    stop0Alpha = Math.min(stop0Alpha, cap);
+    stop1Alpha = Math.min(stop1Alpha, cap * 0.5);
+  }
+  return {
+    drawHalo: stop0Alpha > 0.01,
+    stop0Alpha,
+    stop1Alpha,
+  };
+}
+
+export function shouldClampCharacterToUpperFlightCorridor(opts: {
+  action?: string;
+  floating?: boolean;
+  gravity?: boolean;
+  pose?: string;
+  jsonCharY?: number;
+  charFromY?: number;
+  charToY?: number;
+  canvasHeight: number;
+}): boolean {
+  const { action, floating, gravity, pose, jsonCharY, charFromY, charToY, canvasHeight } = opts;
+  if (action === 'flying') return true;
+  if (pose === 'seated' || pose === 'meditating') return false;
+  const lowerStageThresholdY = canvasHeight * 0.48;
+  // Respect explicit lower-stage grounding/hovering coordinates (e.g., y: 0.7 around campfire)
+  if (typeof jsonCharY === 'number' && Number.isFinite(jsonCharY) && jsonCharY >= lowerStageThresholdY) {
+    return false;
+  }
+  if (
+    floating === true ||
+    gravity === false ||
+    (typeof charFromY === 'number' && Number.isFinite(charFromY) && charFromY < lowerStageThresholdY) ||
+    (typeof charToY === 'number' && Number.isFinite(charToY) && charToY < lowerStageThresholdY)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Shared clamped vector renderer for up to 40 (characters/props) or 64 (`backgroundShapes`) primitives.
  * Supports all 15 kinds (`circle`, `ellipse`, `rect`, `rounded_rect`, `line`, `polygon`, `star`, `arc`,
@@ -18414,6 +19082,12 @@ function drawClampedCustomShapes(
     cornerRadiusScale?: number;
     /** Optional resolution-independent scale factor for strokeWidth, lineDash, and shadow offsets/blur */
     strokeScale?: number;
+    /** Normalized shot progress (0..1) used to deterministically evaluate optional entity `keyframes[]` */
+    sceneProgress?: number;
+    /** Optional narration/word-timestamp context used by `atWord` element reveal triggers */
+    wordTriggerCtx?: WordTriggerContext;
+    /** Internal: true when recursing inside `kind: "group"` children so `line`/`arrow` share uniform `dimScale` with `ring`/`circle` */
+    inGroupLocal?: boolean;
   } = {},
 ): void {
   const {
@@ -18443,6 +19117,9 @@ function drawClampedCustomShapes(
     softenHairArcBottom = false,
     cornerRadiusScale,
     strokeScale,
+    sceneProgress = 0,
+    wordTriggerCtx,
+    inGroupLocal = false,
   } = opts;
   if (clipDepth > BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) return;
   const dimScale = Math.min(Math.abs(scaleX), Math.abs(scaleY));
@@ -18614,7 +19291,31 @@ function drawClampedCustomShapes(
       continue;
     }
 
-    const { rawX: sx, rawY: sy } = resolveRadialAwareShapeXY(s);
+    const { rawX: baseSx, rawY: baseSy } = resolveRadialAwareShapeXY(s);
+    const hasEntityKeyframes = Array.isArray(s.keyframes) && s.keyframes.length > 0;
+    const rawShapeOpacity =
+      typeof s.opacity === 'number' && Number.isFinite(s.opacity)
+        ? Math.max(0, Math.min(1, s.opacity))
+        : 1;
+    const baseRotDeg = s.rotation ?? s.rotationDeg ?? 0;
+    const baseScaleMul =
+      shapeKind === 'group' && typeof s.scale === 'number' && Number.isFinite(s.scale)
+        ? Math.max(0, s.scale)
+        : 1;
+    const kfState = hasEntityKeyframes
+      ? evaluateKeyframes(s.keyframes, sceneProgress, {
+          x: baseSx,
+          y: baseSy,
+          scale: baseScaleMul,
+          rotationDeg: baseRotDeg,
+          opacity: rawShapeOpacity,
+        })
+      : null;
+    const sx = kfState ? kfState.x : baseSx;
+    const sy = kfState ? kfState.y : baseSy;
+    const kfScaleMul = kfState ? kfState.scale : baseScaleMul;
+    const kfRotDeg = kfState ? kfState.rotationDeg : baseRotDeg;
+    const kfOpacity = kfState ? kfState.opacity : rawShapeOpacity;
 
     ctx.save();
     ctx.shadowColor = 'transparent';
@@ -18628,11 +19329,10 @@ function drawClampedCustomShapes(
       Math.abs((s.w ?? 0) * scaleX) >= clipRect[2] * 0.88 &&
       Math.abs((s.h ?? 0) * scaleY) >= clipRect[3] * 0.88;
     const transitionShapeAlpha = isFullBleedBackdropRect ? 1 : fgFade;
-    const rawShapeOpacity =
-      typeof s.opacity === 'number' && Number.isFinite(s.opacity)
-        ? Math.max(0, Math.min(1, s.opacity))
-        : 1;
-    const effectiveShapeAlpha = rawShapeOpacity * mot.alphaMul * transitionShapeAlpha;
+    const atWordAlphaMul = s.atWord
+      ? evaluateAtWordOpacity(s.atWord, sceneProgress, wordTriggerCtx)
+      : 1;
+    const effectiveShapeAlpha = kfOpacity * mot.alphaMul * transitionShapeAlpha * atWordAlphaMul;
     if (effectiveShapeAlpha <= 0.01) {
       prevShapeClip = null;
       ctx.restore();
@@ -18662,6 +19362,7 @@ function drawClampedCustomShapes(
       enforceEntityPolish &&
       hasCustomFillGradient &&
       s.opacity === undefined &&
+      !hasEntityKeyframes &&
       (s.partRole === 'head' || s.partRole === 'torso' || s.partRole === 'chest' || s.partRole === 'pelvis');
     ctx.globalAlpha = isCoreBodyGradientRole
       ? Math.max(0.01, Math.min(1, effectiveShapeAlpha))
@@ -18674,8 +19375,11 @@ function drawClampedCustomShapes(
       pSpeed !== 0 && Math.abs(parallaxZoomDelta) > 0.0001
         ? Math.max(0.6, Math.min(3.6, 1 + parallaxZoomDelta * pSpeed * 1.05))
         : 1;
-    const baseTx = offsetX + sx * scaleX;
-    const baseTy = offsetY + sy * scaleY;
+    const useUniformLineScale = inGroupLocal && (shapeKind === 'line' || shapeKind === 'arrow');
+    const effScaleX = useUniformLineScale ? (scaleX < 0 ? -dimScale : dimScale) : scaleX;
+    const effScaleY = useUniformLineScale ? (scaleY < 0 ? -dimScale : dimScale) : scaleY;
+    const baseTx = offsetX + sx * effScaleX;
+    const baseTy = offsetY + sy * effScaleY;
     // Match zoom pull anchor to each shape's true visual bbox center so `path`/`bezier`/`polygon` shapes
     // without explicit x/y (coordinates embedded in `s.d` or `s.points`) never drift from `ellipse`/`rounded_rect`.
     let zoomAnchorX = baseTx;
@@ -18719,14 +19423,23 @@ function drawClampedCustomShapes(
     let ty = baseTy + mot.dy + pDy;
     if (safeTextYRange && (shapeKind === 'text' || shapeKind === 'badge')) {
       const baseY = offsetY + sy * scaleY;
+      const isBaseYAlreadyInsideSafeBand =
+        baseY >= safeTextYRange[0] && baseY <= safeTextYRange[1];
       const fittedY =
         textGroupScale < 0.999
           ? safeTextYRange[0] + (baseY - textRawMinY) * textGroupScale
-          : baseY + textGroupShiftY;
+          : isBaseYAlreadyInsideSafeBand
+            ? baseY
+            : baseY + textGroupShiftY;
       ty = Math.max(safeTextYRange[0], Math.min(safeTextYRange[1], fittedY + mot.dy + pDy));
     }
-    const totalRot = (((s.rotation ?? s.rotationDeg ?? 0) * Math.PI) / 180) + mot.rotAddRad;
-    const finalScale = mot.scale * planeScale;
+    const totalRot = ((kfRotDeg * Math.PI) / 180) + mot.rotAddRad;
+    const finalScale = mot.scale * kfScaleMul * planeScale;
+    if (Math.abs(finalScale) <= 0.0005) {
+      prevShapeClip = null;
+      restoreShapeState();
+      continue;
+    }
     const hasExplicitOriginCoord =
       (typeof s.x === 'number' && Number.isFinite(s.x)) ||
       (typeof s.y === 'number' && Number.isFinite(s.y)) ||
@@ -18822,6 +19535,48 @@ function drawClampedCustomShapes(
         if (Math.abs(totalRot) > 0.0001) ctx.rotate(totalRot);
         if (Math.abs(finalScale - 1) > 0.001) ctx.scale(finalScale, finalScale);
       }
+    }
+
+    // Parent-Child Group container (`kind: "group"`): recursively renders `children[]` in local coordinates (max depth 4)
+    if (shapeKind === 'group') {
+      if (clipDepth < BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth && Array.isArray(s.children) && s.children.length > 0) {
+        const groupBoundW = Math.max(Math.abs(clipRect[2]) * 4, 2400);
+        const groupBoundH = Math.max(Math.abs(clipRect[3]) * 4, 2400);
+        const groupIsoScaleX = scaleX < 0 ? -dimScale : dimScale;
+        const groupIsoScaleY = scaleY < 0 ? -dimScale : dimScale;
+        drawClampedCustomShapes(ctx, s.children, {
+          clipRect: [-groupBoundW, -groupBoundH, groupBoundW * 2, groupBoundH * 2],
+          scaleX: groupIsoScaleX,
+          scaleY: groupIsoScaleY,
+          offsetX: 0,
+          offsetY: 0,
+          defaultFill,
+          maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren,
+          localSec,
+          globalSec,
+          enforceEntityPolish,
+          allowEntityHalo: false,
+          safeTextYRange: undefined,
+          parallaxBaseX: 0,
+          parallaxBaseY: 0,
+          parallaxZoomDelta: 0,
+          defaultParallaxSpeed: 0,
+          foregroundOpacity: fgFade,
+          clipDepth: clipDepth + 1,
+          volumetricOpts,
+          cameraOrbitDeg,
+          cameraPitchDeg,
+          softenHairArcBottom,
+          cornerRadiusScale: rrScale,
+          strokeScale,
+          sceneProgress,
+          wordTriggerCtx,
+          inGroupLocal: true,
+        });
+      }
+      prevShapeClip = null;
+      restoreShapeState();
+      continue;
     }
 
     // Primitive 5: Volume-preserving squash-and-stretch & damped spring physics on any shape
@@ -18921,11 +19676,15 @@ function drawClampedCustomShapes(
     const isClipOnlyContainer = Boolean(
       s.clipMask && Array.isArray(s.clipChildren) && s.clipChildren.length > 0 && !hasExplicitVisibleFill,
     );
+    const shapeForFill = softenRadialHeadShapeForVolumetric(
+      s,
+      Boolean(enforceEntityPolish && volumetricOpts?.enabled),
+    );
     const fillStyle = isClipOnlyContainer
       ? undefined
       : buildCustomShapeFillStyle(
           ctx,
-          s,
+          shapeForFill,
           gradW,
           gradH,
           rPx,
@@ -18966,7 +19725,11 @@ function drawClampedCustomShapes(
       ctx.save();
       ctx.shadowBlur = 0;
       ctx.globalCompositeOperation = 'screen';
-      ctx.globalAlpha = Math.min(0.42, (s.opacity ?? 1) * 0.34);
+      const maxFallbackHaloAlpha =
+        typeof volumetricOpts?.maxGlowAlpha === 'number' && Number.isFinite(volumetricOpts.maxGlowAlpha)
+          ? Math.max(0.04, Math.min(0.42, volumetricOpts.maxGlowAlpha))
+          : 0.42;
+      ctx.globalAlpha = Math.min(maxFallbackHaloAlpha, (s.opacity ?? 1) * 0.34);
       const haloGrad = ctx.createRadialGradient(haloCx, haloCy, haloBaseR * 0.18, haloCx, haloCy, haloR);
       haloGrad.addColorStop(0, safeShadowColor);
       haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -18980,7 +19743,26 @@ function drawClampedCustomShapes(
       volumetricOpts?.enabled && typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
     const volLocalFlipX = curVolTf && curVolTf.a * curVolTf.d - curVolTf.b * curVolTf.c < 0 ? -1 : 1;
     const effVolOpts: VolumetricShadingOptions | undefined = volumetricOpts?.enabled
-      ? { ...volumetricOpts, entityFlipX: (volumetricOpts.entityFlipX ?? 1) * volLocalFlipX }
+      ? (() => {
+          if (curVolTf && enforceEntityPolish && (Math.abs(curVolTf.b) > 0.02 || Math.abs(curVolTf.c) > 0.02)) {
+            const det = curVolTf.a * curVolTf.d - curVolTf.b * curVolTf.c;
+            if (Math.abs(det) > 1e-4) {
+              const wx = volumetricOpts.lightDir.lx * (volumetricOpts.entityFlipX ?? 1);
+              const wy = volumetricOpts.lightDir.ly;
+              const invLx = (curVolTf.d * wx - curVolTf.c * wy) / det;
+              const invLy = (-curVolTf.b * wx + curVolTf.a * wy) / det;
+              const invLen = Math.hypot(invLx, invLy);
+              if (invLen > 1e-4) {
+                return {
+                  ...volumetricOpts,
+                  entityFlipX: 1,
+                  lightDir: { ...volumetricOpts.lightDir, lx: invLx / invLen, ly: invLy / invLen },
+                };
+              }
+            }
+          }
+          return { ...volumetricOpts, entityFlipX: (volumetricOpts.entityFlipX ?? 1) * volLocalFlipX };
+        })()
       : undefined;
     const solidShapeHex =
       effVolOpts?.enabled &&
@@ -19030,19 +19812,33 @@ function drawClampedCustomShapes(
       typeof strokeScale === 'number' && Number.isFinite(strokeScale) && strokeScale > 0
         ? strokeScale
         : Math.max(0.6, Math.min(2.2, dimScale));
-    const lw = strokeExplicitlyDisabled
+    const isNoseStrokeRole =
+      enforceEntityPolish &&
+      (String(s.partRole || '').trim().toLowerCase() === 'nose' ||
+        /\bnose\b|nostril/i.test(String(s.id || (s as { name?: string }).name || '')));
+    const baseLw = strokeExplicitlyDisabled
       ? 0
       : Math.max(0.5, (rawStrokeW ?? 1.8) * effStrokeScale);
+    const lw = isNoseStrokeRole && baseLw > 0 ? Math.max(0.55, baseLw * 0.68) : baseLw;
     if (fillStyle) ctx.fillStyle = fillStyle;
     if (strokeCol && lw > 0) {
-      ctx.strokeStyle = strokeCol;
+      ctx.strokeStyle = isNoseStrokeRole
+        ? withAlpha(extractRepresentativeHexColor(strokeCol) || strokeCol, 0.36)
+        : strokeCol;
       ctx.lineWidth = lw;
-      ctx.lineCap = s.lineCap || 'round';
+      ctx.lineCap = isNoseStrokeRole ? 'round' : s.lineCap || 'round';
       ctx.lineJoin = 'round';
     }
-    if (Array.isArray(s.lineDash) && s.lineDash.length > 0) {
+    const isTrimPathShapeKind =
+      shapeKind === 'line' || shapeKind === 'arc' || shapeKind === 'path' || shapeKind === 'connector';
+    const hasTrimPath =
+      isTrimPathShapeKind &&
+      ((typeof s.drawStartT === 'number' && Number.isFinite(s.drawStartT)) ||
+        (typeof s.drawEndT === 'number' && Number.isFinite(s.drawEndT)));
+    const trimP = hasTrimPath ? evaluateTrimPathProgress(sceneProgress, s.drawStartT, s.drawEndT) : 1;
+    if (Array.isArray(s.lineDash) && s.lineDash.length > 0 && !(hasTrimPath && trimP < 0.999)) {
       ctx.setLineDash(s.lineDash.map((d) => Math.max(0.5, d * effDashScale)));
-    } else if (mot.strokeReveal < 0.999) {
+    } else if (!hasTrimPath && mot.strokeReveal < 0.999) {
       const dashLen = Math.max(40, (Math.abs(wPx) + Math.abs(hPx) + rPx * 6) * 1.4);
       ctx.setLineDash([dashLen * mot.strokeReveal, dashLen]);
     }
@@ -19056,29 +19852,45 @@ function drawClampedCustomShapes(
 
     // Volumetric multi-stop warm glow halo behind any `surfaceDeform: "flame"` primitive
     if (s.surfaceDeform === 'flame' && !isClipOnlyContainer) {
-      const fSpd = Math.max(0.2, Math.min(8, s.deformSpeed ?? 2.8));
-      const fAmp = Math.max(0.1, Math.min(4, s.deformAmp ?? 1));
-      const flickerPulse =
-        Math.sin(globalSec * fSpd * 3.1 + i * 1.1) * 0.10 +
-        Math.cos(globalSec * fSpd * 5.2 + i * 1.7) * 0.06;
-      const glowR = Math.max(16, Math.max(gradW, gradH) * (1.28 + flickerPulse * fAmp));
-      const glowGrad = ctx.createRadialGradient(
-        flameCenterDx,
-        flameCenterDy,
-        Math.max(1, glowR * 0.08),
-        flameCenterDx,
-        flameCenterDy,
-        glowR,
+      const flameFillHex = extractRepresentativeHexColor(
+        typeof fillStyle === 'string'
+          ? fillStyle
+          : typeof s.fill === 'string'
+            ? s.fill
+            : undefined,
       );
-      glowGrad.addColorStop(0, 'rgba(254, 240, 138, 0.34)');
-      glowGrad.addColorStop(0.45, 'rgba(245, 158, 11, 0.16)');
-      glowGrad.addColorStop(1, 'rgba(234, 88, 12, 0)');
-      ctx.save();
-      ctx.fillStyle = glowGrad;
-      ctx.beginPath();
-      ctx.arc(flameCenterDx, flameCenterDy, glowR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const haloBudget = resolveFlameHaloBudget({
+        fillHex: flameFillHex,
+        glowIntensity: volumetricOpts?.glowIntensity,
+        maxGlowAlpha: volumetricOpts?.maxGlowAlpha,
+        preserveFlameCores: volumetricOpts?.preserveFlameCores,
+        hasCustomGradient: hasCustomFillGradient,
+      });
+      if (haloBudget.drawHalo) {
+        const fSpd = Math.max(0.2, Math.min(8, s.deformSpeed ?? 2.8));
+        const fAmp = Math.max(0.1, Math.min(4, s.deformAmp ?? 1));
+        const flickerPulse =
+          Math.sin(globalSec * fSpd * 3.1 + i * 1.1) * 0.10 +
+          Math.cos(globalSec * fSpd * 5.2 + i * 1.7) * 0.06;
+        const glowR = Math.max(16, Math.max(gradW, gradH) * (1.28 + flickerPulse * fAmp));
+        const glowGrad = ctx.createRadialGradient(
+          flameCenterDx,
+          flameCenterDy,
+          Math.max(1, glowR * 0.08),
+          flameCenterDx,
+          flameCenterDy,
+          glowR,
+        );
+        glowGrad.addColorStop(0, `rgba(254, 240, 138, ${Number(haloBudget.stop0Alpha.toFixed(3))})`);
+        glowGrad.addColorStop(0.45, `rgba(245, 158, 11, ${Number(haloBudget.stop1Alpha.toFixed(3))})`);
+        glowGrad.addColorStop(1, 'rgba(234, 88, 12, 0)');
+        ctx.save();
+        ctx.fillStyle = glowGrad;
+        ctx.beginPath();
+        ctx.arc(flameCenterDx, flameCenterDy, glowR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
     if ((shapeKind === 'path' || shapeKind === 'bezier') && s.d) {
@@ -19109,8 +19921,9 @@ function drawClampedCustomShapes(
       const safePathScaleX = Number.isFinite(scaleX) && Math.abs(scaleX) >= 0.001 ? scaleX : 1;
       const safePathScaleY = Number.isFinite(scaleY) && Math.abs(scaleY) >= 0.001 ? scaleY : 1;
       ctx.scale(safePathScaleX, safePathScaleY);
-      const p2d = typeof Path2D !== 'undefined' ? getCachedPath2D(s.d) : null;
-      const tracedFallback = !p2d ? traceSvgPathToCanvas2D(ctx, s.d) : false;
+      const effSvgPathD = isNoseStrokeRole && !fillStyle ? smoothNoseLPath(s.d) : s.d;
+      const p2d = typeof Path2D !== 'undefined' ? getCachedPath2D(effSvgPathD) : null;
+      const tracedFallback = !p2d ? traceSvgPathToCanvas2D(ctx, effSvgPathD) : false;
       if (!p2d && !tracedFallback) {
         prevShapeClip = null;
         ctx.restore();
@@ -19134,7 +19947,7 @@ function drawClampedCustomShapes(
       let pathFillStyle = fillStyle || explicitSolidPathFill;
       let pathVolBounds: { cx: number; cy: number; w: number; h: number } | null = null;
       if (hasPathGradient) {
-        const pb = parseSvgPathLocalBounds(s.d);
+        const pb = parseSvgPathLocalBounds(effSvgPathD);
         const pw = pb && Number.isFinite(pb.w) && pb.w > 0.5 ? pb.w : Math.max(4, Math.abs(s.w ?? 20));
         const ph = pb && Number.isFinite(pb.h) && pb.h > 0.5 ? pb.h : Math.max(4, Math.abs(s.h ?? 20));
         const pcx = pb && Number.isFinite(pb.cx) ? pb.cx : 0;
@@ -19142,7 +19955,7 @@ function drawClampedCustomShapes(
         pathFillStyle =
           buildCustomShapeFillStyle(
             ctx,
-            s,
+            shapeForFill,
             pw,
             ph,
             Math.max(pw, ph) * 0.5,
@@ -19171,6 +19984,8 @@ function drawClampedCustomShapes(
             h: ph,
             lightDir: effVolOpts.lightDir,
             entityFlipX: effVolOpts.entityFlipX,
+            highlightFactor: enforceEntityPolish ? 0.14 : 0.28,
+            shadowFactor: enforceEntityPolish ? -0.12 : -0.24,
           });
         }
       }
@@ -19178,52 +19993,79 @@ function drawClampedCustomShapes(
         String(s.partRole || '').trim().toLowerCase() === 'eyes' &&
         (s.shadowBlur ?? 0) >= 2 &&
         Boolean(strokeCol && lw > 0);
-      if (pathFillStyle) {
-        if (!Number.isFinite(ctx.globalAlpha) || ctx.globalAlpha <= 0.01) {
-          ctx.globalAlpha = 1;
-        }
-        ctx.fillStyle = pathFillStyle;
-        if (isNeonEyePath) {
-          // Keep neon glow exclusively crisp on the stroke pass for dark-filled neon eyes
-          const prevShCol = ctx.shadowColor;
-          const prevShBlur = ctx.shadowBlur;
-          const prevShOffX = ctx.shadowOffsetX;
-          const prevShOffY = ctx.shadowOffsetY;
-          clearShapeShadow();
-          if (p2d) {
-            if (s.fillRule === 'evenodd') ctx.fill(p2d, 'evenodd');
-            else ctx.fill(p2d);
-          } else {
-            if (s.fillRule === 'evenodd') ctx.fill('evenodd');
-            else ctx.fill();
+      const wantPathTrim = shapeKind === 'path' && (hasTrimPath || s.arrowHead === true);
+      if (hasTrimPath && shapeKind === 'path' && trimP <= 0.001) {
+        ctx.setLineDash([]);
+        ctx.restore();
+      } else {
+        if (pathFillStyle && !(hasTrimPath && shapeKind === 'path' && trimP < 0.999)) {
+          if (!Number.isFinite(ctx.globalAlpha) || ctx.globalAlpha <= 0.01) {
+            ctx.globalAlpha = 1;
           }
-          ctx.shadowColor = prevShCol;
-          ctx.shadowBlur = prevShBlur;
-          ctx.shadowOffsetX = prevShOffX;
-          ctx.shadowOffsetY = prevShOffY;
-        } else {
-          if (p2d) {
-            if (s.fillRule === 'evenodd') ctx.fill(p2d, 'evenodd');
-            else ctx.fill(p2d);
+          ctx.fillStyle = pathFillStyle;
+          if (isNeonEyePath) {
+            // Keep neon glow exclusively crisp on the stroke pass for dark-filled neon eyes
+            const prevShCol = ctx.shadowColor;
+            const prevShBlur = ctx.shadowBlur;
+            const prevShOffX = ctx.shadowOffsetX;
+            const prevShOffY = ctx.shadowOffsetY;
+            clearShapeShadow();
+            if (p2d) {
+              if (s.fillRule === 'evenodd') ctx.fill(p2d, 'evenodd');
+              else ctx.fill(p2d);
+            } else {
+              if (s.fillRule === 'evenodd') ctx.fill('evenodd');
+              else ctx.fill();
+            }
+            ctx.shadowColor = prevShCol;
+            ctx.shadowBlur = prevShBlur;
+            ctx.shadowOffsetX = prevShOffX;
+            ctx.shadowOffsetY = prevShOffY;
           } else {
-            if (s.fillRule === 'evenodd') ctx.fill('evenodd');
-            else ctx.fill();
+            if (p2d) {
+              if (s.fillRule === 'evenodd') ctx.fill(p2d, 'evenodd');
+              else ctx.fill(p2d);
+            } else {
+              if (s.fillRule === 'evenodd') ctx.fill('evenodd');
+              else ctx.fill();
+            }
+            clearShapeShadow();
           }
-          clearShapeShadow();
         }
-      }
-      if ((strokeCol && lw > 0) || !pathFillStyle) {
-        if (!strokeCol) {
-          ctx.strokeStyle = typeof pathFillStyle === 'string' ? pathFillStyle : (defaultFill || '#FFFFFF');
-          ctx.lineCap = s.lineCap || 'round';
-          ctx.lineJoin = 'round';
+        if ((strokeCol && lw > 0) || !pathFillStyle) {
+          const effPathStrokeCol =
+            strokeCol || (typeof pathFillStyle === 'string' ? pathFillStyle : (defaultFill || '#FFFFFF'));
+          if (!strokeCol) {
+            ctx.strokeStyle = effPathStrokeCol;
+            ctx.lineCap = s.lineCap || 'round';
+            ctx.lineJoin = 'round';
+          }
+          const pathStrokeW = Math.max(0.6, lw) / Math.max(0.25, dimScale);
+          ctx.lineWidth = pathStrokeW;
+          const pathMetrics = wantPathTrim ? sampleSvgPathPolylineMetrics(s.d) : null;
+          if (hasTrimPath && shapeKind === 'path' && trimP < 0.999 && pathMetrics && pathMetrics.totalLength > 0.5) {
+            ctx.setLineDash([pathMetrics.totalLength * trimP, pathMetrics.totalLength]);
+            ctx.lineDashOffset = 0;
+          }
+          if (p2d) ctx.stroke(p2d);
+          else ctx.stroke();
+          if (hasTrimPath && shapeKind === 'path') {
+            ctx.setLineDash([]);
+          }
+          if (isNeonEyePath) clearShapeShadow();
+          if (s.arrowHead === true && shapeKind === 'path' && trimP > 0.05 && pathMetrics) {
+            const tip = evaluatePolylinePointAtProgress(pathMetrics.points, pathMetrics.totalLength, trimP);
+            if (tip) {
+              const pathHeadSize =
+                typeof s.headSize === 'number' && Number.isFinite(s.headSize)
+                  ? Math.max(5, s.headSize * dimScale) / Math.max(0.25, dimScale)
+                  : Math.max(6, pathStrokeW * 3.4);
+              drawTrimPathArrowHead(ctx, tip.x, tip.y, tip.angleRad, pathHeadSize, effPathStrokeCol, pathStrokeW);
+            }
+          }
         }
-        ctx.lineWidth = Math.max(0.6, lw) / Math.max(0.25, dimScale);
-        if (p2d) ctx.stroke(p2d);
-        else ctx.stroke();
-        if (isNeonEyePath) clearShapeShadow();
+        ctx.restore();
       }
-      ctx.restore();
     } else if (shapeKind === 'connector') {
       // Primitive 2: Dynamic Anchor Connector — resolves sibling `fromId`/`toId` anchors inside entity/stage
       // containers OR falls back cleanly to explicit `(x, y) -> (x2, y2)` endpoints.
@@ -19231,6 +20073,9 @@ function drawClampedCustomShapes(
       const toKey = typeof s.toId === 'string' ? s.toId.trim().toLowerCase() : '';
       const fromPt = fromKey ? siblingAnchorById.get(fromKey) : undefined;
       const toPt = toKey ? siblingAnchorById.get(toKey) : undefined;
+      const connHeadSize = typeof s.headSize === 'number' && Number.isFinite(s.headSize)
+        ? Math.max(5, s.headSize * dimScale)
+        : undefined;
       if (fromPt && toPt) {
         const rx1 = fromPt.x - tx;
         const ry1 = fromPt.y - ty;
@@ -19249,6 +20094,8 @@ function drawClampedCustomShapes(
             opacity: 1,
             globalSec,
             lineDash: s.lineDash,
+            ...(hasTrimPath ? { trimProgress: trimP } : {}),
+            ...(s.arrowHead === true ? { arrowHead: true, headSize: connHeadSize } : {}),
           });
         }
       } else if (
@@ -19272,6 +20119,8 @@ function drawClampedCustomShapes(
             opacity: 1,
             globalSec,
             lineDash: s.lineDash,
+            ...(hasTrimPath ? { trimProgress: trimP } : {}),
+            ...(s.arrowHead === true ? { arrowHead: true, headSize: connHeadSize } : {}),
           });
         }
       }
@@ -19463,9 +20312,17 @@ function drawClampedCustomShapes(
         /^(?:head|torso|body|neck|chest|waist|hips|pelvis|face|eyes|eyebrows|mouth|jaw|snout|hair|front_hair|back_hair|ear|left_|right_)/.test(
           circlePartRole,
         );
-      const isOrbCloudOrGlowNamed = /(?:cloud|mist|fog|haze|glow|aura|halo|orb|beam|steam|smoke|nebula|aurora|bloom|light|ray|flare)/i.test(
-        orbShapeId,
-      );
+      const isExplicitSourceOverOrb = String(s.blendMode || '').trim().toLowerCase() === 'source-over';
+      const isMatteSmokeOrb =
+        /(?:smoke|soot|ash)/i.test(orbShapeId) &&
+        shapeBlendMode !== 'screen' &&
+        shapeBlendMode !== 'lighter';
+      const isOrbCloudOrGlowNamed =
+        !isExplicitSourceOverOrb &&
+        !isMatteSmokeOrb &&
+        /(?:cloud|mist|fog|haze|glow|aura|halo|orb|beam|steam|nebula|aurora|bloom|light|ray|flare)/i.test(
+          orbShapeId,
+        );
       const effOrbAlpha = rawShapeOpacity * inlineGlowAlpha;
       const isSoftAmbientGlowOrb = Boolean(
         !hasCustomFillGradient &&
@@ -19473,9 +20330,10 @@ function drawClampedCustomShapes(
           !s.surfaceDeform &&
           fillStyle &&
           typeof fillStyle === 'string' &&
+          !isMatteSmokeOrb &&
           (((shapeBlendMode === 'screen' || shapeBlendMode === 'lighter') && effOrbAlpha < 0.72) ||
             (isOrbCloudOrGlowNamed && effOrbAlpha < 0.90) ||
-            (!isCircleStructuralRole && effOrbAlpha <= 0.50 && radPx >= 14)),
+            (!isExplicitSourceOverOrb && !isCircleStructuralRole && effOrbAlpha <= 0.50 && radPx >= 14)),
       );
       let useOrbScreenGlow = false;
       let appliedOrbGrad = false;
@@ -19490,11 +20348,16 @@ function drawClampedCustomShapes(
             const glowLuma = (0.2126 * gR + 0.7152 * gG + 0.0722 * gB) / 255;
             const isDarkShadowOrb =
               /shadow|shade|umbra|vignette|occlusion|silhouette/i.test(orbShapeId) || glowLuma < 0.14;
-            useOrbScreenGlow = !isDarkShadowOrb;
+            useOrbScreenGlow = !isDarkShadowOrb && !isExplicitSourceOverOrb;
+            const orbGlowCap =
+              typeof volumetricOpts?.maxGlowAlpha === 'number' && Number.isFinite(volumetricOpts.maxGlowAlpha)
+                ? Math.max(0.05, Math.min(1, volumetricOpts.maxGlowAlpha))
+                : 1;
+            const clampedOrbAlpha = Math.min(orbGlowCap, inlineGlowAlpha);
             const softGrad = ctx.createRadialGradient(0, 0, Math.max(0.5, radPx * 0.04), 0, 0, radPx);
-            softGrad.addColorStop(0, `rgba(${gR}, ${gG}, ${gB}, ${inlineGlowAlpha.toFixed(3)})`);
-            softGrad.addColorStop(0.32, `rgba(${gR}, ${gG}, ${gB}, ${(inlineGlowAlpha * 0.50).toFixed(3)})`);
-            softGrad.addColorStop(0.68, `rgba(${gR}, ${gG}, ${gB}, ${(inlineGlowAlpha * 0.14).toFixed(3)})`);
+            softGrad.addColorStop(0, `rgba(${gR}, ${gG}, ${gB}, ${clampedOrbAlpha.toFixed(3)})`);
+            softGrad.addColorStop(0.32, `rgba(${gR}, ${gG}, ${gB}, ${(clampedOrbAlpha * 0.50).toFixed(3)})`);
+            softGrad.addColorStop(0.68, `rgba(${gR}, ${gG}, ${gB}, ${(clampedOrbAlpha * 0.14).toFixed(3)})`);
             softGrad.addColorStop(1, `rgba(${gR}, ${gG}, ${gB}, 0)`);
             ctx.fillStyle = softGrad;
             appliedOrbGrad = true;
@@ -19511,6 +20374,8 @@ function drawClampedCustomShapes(
           lightDir: effVolOpts.lightDir,
           isSpherical: true,
           entityFlipX: effVolOpts.entityFlipX,
+          highlightFactor: enforceEntityPolish ? 0.14 : 0.28,
+          shadowFactor: enforceEntityPolish ? -0.12 : -0.24,
         });
       }
       ctx.beginPath();
@@ -19546,7 +20411,7 @@ function drawClampedCustomShapes(
           ctx.fill();
           clearShapeShadow();
         }
-        if (!appliedOrbGrad && effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && radPx >= 24 && (s.opacity ?? 1) >= 0.72) {
+        if (!appliedOrbGrad && effVolOpts?.enabled && !enforceEntityPolish && solidShapeHex && !s.surfaceDeform && radPx >= 24 && (s.opacity ?? 1) >= 0.72 && !volumetricOpts?.crispEdges && !/shadow|shade|umbra|silhouette/i.test(orbShapeId)) {
           drawCrispDirectionalRimEdge(ctx, {
             cx: 0,
             cy: 0,
@@ -19621,9 +20486,17 @@ function drawClampedCustomShapes(
         /^(?:head|torso|body|neck|chest|waist|hips|pelvis|face|eyes|eyebrows|mouth|jaw|snout|hair|front_hair|back_hair|ear|left_|right_)/.test(
           ellipsePartRole,
         );
-      const isEllipseCloudOrGlowNamed = /(?:cloud|mist|fog|haze|glow|aura|halo|orb|beam|steam|smoke|nebula|aurora|bloom|light|ray|flare)/i.test(
-        ellipseShapeId,
-      );
+      const isExplicitSourceOverEllipse = String(s.blendMode || '').trim().toLowerCase() === 'source-over';
+      const isMatteSmokeEllipse =
+        /(?:smoke|soot|ash)/i.test(ellipseShapeId) &&
+        shapeBlendMode !== 'screen' &&
+        shapeBlendMode !== 'lighter';
+      const isEllipseCloudOrGlowNamed =
+        !isExplicitSourceOverEllipse &&
+        !isMatteSmokeEllipse &&
+        /(?:cloud|mist|fog|haze|glow|aura|halo|orb|beam|steam|nebula|aurora|bloom|light|ray|flare)/i.test(
+          ellipseShapeId,
+        );
       const effEllipseAlpha = rawShapeOpacity * inlineGlowAlphaE;
       const isSoftAmbientGlowEllipse = Boolean(
         !hasCustomFillGradient &&
@@ -19631,9 +20504,10 @@ function drawClampedCustomShapes(
           !s.surfaceDeform &&
           fillStyle &&
           typeof fillStyle === 'string' &&
+          !isMatteSmokeEllipse &&
           (((shapeBlendMode === 'screen' || shapeBlendMode === 'lighter') && effEllipseAlpha < 0.72) ||
             (isEllipseCloudOrGlowNamed && effEllipseAlpha < 0.90) ||
-            (!isEllipseStructuralRole && effEllipseAlpha <= 0.50 && Math.max(rxPx, ryPx) >= 14)),
+            (!isExplicitSourceOverEllipse && !isEllipseStructuralRole && effEllipseAlpha <= 0.50 && Math.max(rxPx, ryPx) >= 14)),
       );
       let renderedSoftEllipseGlow = false;
       if (isSoftAmbientGlowEllipse && typeof fillStyle === 'string') {
@@ -19647,13 +20521,18 @@ function drawClampedCustomShapes(
             const glowLumaE = (0.2126 * gR + 0.7152 * gG + 0.0722 * gB) / 255;
             const isDarkShadowEllipse =
               /shadow|shade|umbra|vignette|occlusion|silhouette/i.test(ellipseShapeId) || glowLumaE < 0.14;
+            const ellGlowCap =
+              typeof volumetricOpts?.maxGlowAlpha === 'number' && Number.isFinite(volumetricOpts.maxGlowAlpha)
+                ? Math.max(0.05, Math.min(1, volumetricOpts.maxGlowAlpha))
+                : 1;
+            const clampedEllAlpha = Math.min(ellGlowCap, inlineGlowAlphaE);
             const softGrad = ctx.createRadialGradient(0, 0, Math.max(0.5, rxPx * 0.04), 0, 0, rxPx);
-            softGrad.addColorStop(0, `rgba(${gR}, ${gG}, ${gB}, ${inlineGlowAlphaE.toFixed(3)})`);
-            softGrad.addColorStop(0.32, `rgba(${gR}, ${gG}, ${gB}, ${(inlineGlowAlphaE * 0.50).toFixed(3)})`);
-            softGrad.addColorStop(0.68, `rgba(${gR}, ${gG}, ${gB}, ${(inlineGlowAlphaE * 0.14).toFixed(3)})`);
+            softGrad.addColorStop(0, `rgba(${gR}, ${gG}, ${gB}, ${clampedEllAlpha.toFixed(3)})`);
+            softGrad.addColorStop(0.32, `rgba(${gR}, ${gG}, ${gB}, ${(clampedEllAlpha * 0.50).toFixed(3)})`);
+            softGrad.addColorStop(0.68, `rgba(${gR}, ${gG}, ${gB}, ${(clampedEllAlpha * 0.14).toFixed(3)})`);
             softGrad.addColorStop(1, `rgba(${gR}, ${gG}, ${gB}, 0)`);
             ctx.save();
-            if (!isDarkShadowEllipse) {
+            if (!isDarkShadowEllipse && !isExplicitSourceOverEllipse) {
               ctx.globalCompositeOperation = shapeBlendMode === 'lighter' ? 'lighter' : 'screen';
             }
             ctx.scale(1, ryPx / Math.max(1, rxPx));
@@ -19678,6 +20557,8 @@ function drawClampedCustomShapes(
             lightDir: effVolOpts.lightDir,
             isSpherical: true,
             entityFlipX: effVolOpts.entityFlipX,
+            highlightFactor: enforceEntityPolish ? 0.14 : 0.28,
+            shadowFactor: enforceEntityPolish ? -0.12 : -0.24,
           });
         }
         ctx.beginPath();
@@ -19707,7 +20588,16 @@ function drawClampedCustomShapes(
             ctx.fill();
             clearShapeShadow();
           }
-          if (effVolOpts?.enabled && solidShapeHex && !s.surfaceDeform && Math.max(rxPx, ryPx) >= 24 && (s.opacity ?? 1) >= 0.72) {
+          if (
+            effVolOpts?.enabled &&
+            !volumetricOpts?.crispEdges &&
+            !enforceEntityPolish &&
+            solidShapeHex &&
+            !s.surfaceDeform &&
+            !/shadow|shade|umbra|silhouette/i.test(ellipseShapeId) &&
+            Math.max(rxPx, ryPx) >= 24 &&
+            (s.opacity ?? 1) >= 0.72
+          ) {
             drawCrispDirectionalRimEdge(ctx, {
               cx: 0,
               cy: 0,
@@ -19815,7 +20705,9 @@ function drawClampedCustomShapes(
           if (k === 0) ctx.moveTo(x, wy);
           else ctx.lineTo(x, wy);
         }
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.42)';
+        ctx.strokeStyle = volumetricOpts?.crispEdges
+          ? 'rgba(224, 242, 254, 0.56)'
+          : 'rgba(224, 242, 254, 0.42)';
         ctx.lineWidth = Math.max(1.2, Math.min(2.6, absH * 0.008));
         ctx.stroke();
         drawLiquidWaterShimmerHighlights(ctx, {
@@ -19925,9 +20817,10 @@ function drawClampedCustomShapes(
       const hasExplicitY2 = typeof s.y2 === 'number' && Number.isFinite(s.y2);
       const effectiveLineColor = strokeCol || (typeof fillStyle === 'string' ? fillStyle : null);
       if ((hasExplicitX2 || hasExplicitY2) && effectiveLineColor) {
-        const dx = ((hasExplicitX2 ? s.x2! : sx) - sx) * scaleX;
-        const dy = ((hasExplicitY2 ? s.y2! : sy) - sy) * scaleY;
-        if (Math.hypot(dx, dy) >= 0.5) {
+        const dx = ((hasExplicitX2 ? s.x2! : sx) - sx) * effScaleX;
+        const dy = ((hasExplicitY2 ? s.y2! : sy) - sy) * effScaleY;
+        const totalLineLen = Math.hypot(dx, dy);
+        if (totalLineLen >= 0.5 && !(hasTrimPath && shapeKind === 'line' && trimP <= 0.001)) {
           ctx.beginPath();
           ctx.moveTo(0, 0);
           ctx.lineTo(dx, dy);
@@ -19944,7 +20837,22 @@ function drawClampedCustomShapes(
             ctx.lineWidth = lw;
             ctx.lineCap = s.lineCap || 'round';
           }
+          if (hasTrimPath && shapeKind === 'line' && trimP < 0.999) {
+            ctx.setLineDash([totalLineLen * trimP, totalLineLen]);
+            ctx.lineDashOffset = 0;
+          }
           ctx.stroke();
+          if (hasTrimPath && shapeKind === 'line') {
+            ctx.setLineDash([]);
+          }
+          if (shapeKind === 'line' && s.arrowHead === true && trimP > 0.05) {
+            const ang = Math.atan2(dy, dx);
+            const hs =
+              typeof s.headSize === 'number' && Number.isFinite(s.headSize)
+                ? Math.max(5, s.headSize * dimScale)
+                : Math.max(6, lw * 3.4);
+            drawTrimPathArrowHead(ctx, dx * trimP, dy * trimP, ang, hs, effectiveLineColor, lw);
+          }
         }
       }
     } else if (shapeKind === 'bezier' && s.points && s.points.length >= 2) {
@@ -20009,50 +20917,81 @@ function drawClampedCustomShapes(
               const rawEnd = s.endAngle ?? Math.PI;
               return Math.abs(rawEnd) > Math.PI * 2.05 ? (rawEnd * Math.PI) / 180 : rawEnd;
             })();
-      ctx.beginPath();
-      if (shapeKind === 'wedge') ctx.moveTo(0, 0);
-      ctx.arc(0, 0, rad, startRad, endRad, s.anticlockwise === true);
-      if (fillStyle) {
-        if (shapeKind === 'wedge') {
-          ctx.lineTo(0, 0);
-          ctx.closePath();
-        } else if (softenHairArcBottom) {
-          // Softly curve the lower chord of filled upper-crown hair arcs instead of a flat horizontal cut
-          const xStart = Math.cos(startRad) * rad;
-          const yStart = Math.sin(startRad) * rad;
-          const xEnd = Math.cos(endRad) * rad;
-          const yEnd = Math.sin(endRad) * rad;
-          let sweep = endRad - startRad;
+      const isArcTrim = shapeKind === 'arc' && hasTrimPath;
+      let effEndRad = endRad;
+      let arcSweep = endRad - startRad;
+      if (isArcTrim || (shapeKind === 'arc' && s.arrowHead === true)) {
+        if (Math.abs(arcSweep) < Math.PI * 2 - 1e-4) {
           if (s.anticlockwise === true) {
-            while (sweep >= 0) sweep -= Math.PI * 2;
+            while (arcSweep >= 0) arcSweep -= Math.PI * 2;
           } else {
-            while (sweep <= 0) sweep += Math.PI * 2;
+            while (arcSweep <= 0) arcSweep += Math.PI * 2;
           }
-          const midRad = startRad + sweep * 0.5;
-          const yMid = Math.sin(midRad) * rad;
-          const isUpperDome =
-            Math.abs(sweep) >= Math.PI * 0.45 &&
-            Math.abs(sweep) <= Math.PI * 1.45 &&
-            Math.abs(yEnd - yStart) <= rad * 0.45 &&
-            yMid < Math.min(yStart, yEnd);
-          if (isUpperDome) {
-            const ctrlX = (xEnd + xStart) * 0.5;
-            const ctrlY = Math.max(yStart, yEnd) + rad * 0.42;
-            ctx.quadraticCurveTo(ctrlX, ctrlY, xStart, yStart);
-          }
-          ctx.closePath();
-        } else {
-          ctx.closePath();
         }
-        ctx.fill();
-        clearShapeShadow();
+        if (isArcTrim) {
+          effEndRad = startRad + arcSweep * trimP;
+        }
       }
-      if (strokeCol || !fillStyle) {
-        if (!strokeCol) {
-          ctx.strokeStyle = typeof fillStyle === 'string' ? fillStyle : '#FFFFFF';
-          ctx.lineWidth = lw;
+      if (!(isArcTrim && trimP <= 0.001)) {
+        ctx.beginPath();
+        if (shapeKind === 'wedge') ctx.moveTo(0, 0);
+        ctx.arc(0, 0, rad, startRad, effEndRad, s.anticlockwise === true);
+        if (fillStyle && !(isArcTrim && trimP < 0.999)) {
+          if (shapeKind === 'wedge') {
+            ctx.lineTo(0, 0);
+            ctx.closePath();
+          } else if (softenHairArcBottom) {
+            // Softly curve the lower chord of filled upper-crown hair arcs instead of a flat horizontal cut
+            const xStart = Math.cos(startRad) * rad;
+            const yStart = Math.sin(startRad) * rad;
+            const xEnd = Math.cos(effEndRad) * rad;
+            const yEnd = Math.sin(effEndRad) * rad;
+            let sweep = effEndRad - startRad;
+            if (s.anticlockwise === true) {
+              while (sweep >= 0) sweep -= Math.PI * 2;
+            } else {
+              while (sweep <= 0) sweep += Math.PI * 2;
+            }
+            const midRad = startRad + sweep * 0.5;
+            const yMid = Math.sin(midRad) * rad;
+            const isUpperDome =
+              Math.abs(sweep) >= Math.PI * 0.45 &&
+              Math.abs(sweep) <= Math.PI * 1.45 &&
+              Math.abs(yEnd - yStart) <= rad * 0.45 &&
+              yMid < Math.min(yStart, yEnd);
+            if (isUpperDome) {
+              const ctrlX = (xEnd + xStart) * 0.5;
+              const ctrlY = Math.max(yStart, yEnd) + rad * 0.42;
+              ctx.quadraticCurveTo(ctrlX, ctrlY, xStart, yStart);
+            }
+            ctx.closePath();
+          } else {
+            ctx.closePath();
+          }
+          ctx.fill();
+          clearShapeShadow();
         }
-        ctx.stroke();
+        if (strokeCol || !fillStyle) {
+          const effArcStroke = strokeCol || (typeof fillStyle === 'string' ? fillStyle : '#FFFFFF');
+          if (!strokeCol) {
+            ctx.strokeStyle = effArcStroke;
+            ctx.lineWidth = lw;
+          }
+          ctx.stroke();
+          if (isArcTrim) {
+            ctx.setLineDash([]);
+          }
+          if (shapeKind === 'arc' && s.arrowHead === true && trimP > 0.05) {
+            const tipX = Math.cos(effEndRad) * rad;
+            const tipY = Math.sin(effEndRad) * rad;
+            const tangentAng = s.anticlockwise === true ? effEndRad - Math.PI * 0.5 : effEndRad + Math.PI * 0.5;
+            const hs =
+              typeof s.headSize === 'number' && Number.isFinite(s.headSize)
+                ? Math.max(5, s.headSize * dimScale)
+                : Math.max(6, lw * 3.4);
+            drawTrimPathArrowHead(ctx, tipX, tipY, tangentAng, hs, effArcStroke, lw);
+          }
+        }
       }
     } else if (shapeKind === 'polygon' && s.points && s.points.length >= 3) {
       const applyWaveDeform = mot.waveType === 'wave' || mot.waveType === 'sway';
@@ -20132,11 +21071,20 @@ function drawClampedCustomShapes(
         });
       }
       ctx.beginPath();
-      polyPtsLocal.forEach((pt, idx) => {
-        if (idx === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      });
-      ctx.closePath();
+      if (isNoseStrokeRole && !fillStyle && polyPtsLocal.length === 3) {
+        const [n0, n1, n2] = polyPtsLocal;
+        const t = 0.42;
+        ctx.moveTo(n0.x, n0.y);
+        ctx.lineTo(n1.x + (n0.x - n1.x) * t, n1.y + (n0.y - n1.y) * t);
+        ctx.quadraticCurveTo(n1.x, n1.y, n1.x + (n2.x - n1.x) * t, n1.y + (n2.y - n1.y) * t);
+        ctx.lineTo(n2.x, n2.y);
+      } else {
+        polyPtsLocal.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.closePath();
+      }
       if (fillStyle) {
         if (effVolOpts?.enabled && solidShapeHex && !surfMode && Number.isFinite(pMinX)) {
           ctx.fillStyle = createVolumetricDirectionalFill(ctx, {
@@ -20286,24 +21234,45 @@ function drawClampedCustomShapes(
           let avgDistToOrigin = 0;
           let avgDistToParent = 0;
           for (const ch of s.clipChildren) {
-            const cxCh = typeof ch.x === 'number' ? ch.x : 0;
-            const cyCh = typeof ch.y === 'number' ? ch.y : 0;
+            const { rawX: cxCh, rawY: cyCh } = resolveRadialAwareShapeXY(ch);
             avgDistToOrigin += Math.hypot(cxCh, cyCh);
-            avgDistToParent += Math.hypot(cxCh - sx, cyCh - sy);
+            avgDistToParent += Math.hypot(cxCh - baseSx, cyCh - baseSy);
           }
-          const useParentSpace = Math.hypot(sx, sy) > 0.05 && avgDistToParent < avgDistToOrigin;
-          const childClipRect: [number, number, number, number] = [
-            -Math.max(Math.abs(wPx), rPx * 2, clipRect[2]),
-            -Math.max(Math.abs(hPx), rPx * 2, clipRect[3]),
-            Math.max(Math.abs(wPx), rPx * 2, clipRect[2]) * 2,
-            Math.max(Math.abs(hPx), rPx * 2, clipRect[3]) * 2,
-          ];
+          const useParentSpace = Math.hypot(baseSx, baseSy) > 0.05 && avgDistToParent < avgDistToOrigin;
+          if (useParentSpace) {
+            if (physSnapshot) {
+              if (Math.abs(physSnapshot.scaleX) > 1e-4 && Math.abs(physSnapshot.scaleY) > 1e-4) {
+                ctx.scale(1 / physSnapshot.scaleX, 1 / physSnapshot.scaleY);
+              }
+              if (Math.abs(physSnapshot.offsetY) > 0.01) ctx.translate(0, -physSnapshot.offsetY);
+            }
+            if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001) {
+              if (hasShapePivot) {
+                ctx.translate(pivLocalX, pivLocalY);
+                if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+                if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
+                ctx.translate(-pivLocalX, -pivLocalY);
+              } else {
+                if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+                if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
+              }
+            }
+            ctx.translate(-tx, -ty);
+          }
+          const childClipRect: [number, number, number, number] = useParentSpace
+            ? clipRect
+            : [
+                -Math.max(Math.abs(wPx), rPx * 2, clipRect[2]),
+                -Math.max(Math.abs(hPx), rPx * 2, clipRect[3]),
+                Math.max(Math.abs(wPx), rPx * 2, clipRect[2]) * 2,
+                Math.max(Math.abs(hPx), rPx * 2, clipRect[3]) * 2,
+              ];
           drawClampedCustomShapes(ctx, s.clipChildren, {
             clipRect: childClipRect,
             scaleX,
             scaleY,
-            offsetX: useParentSpace ? -sx * scaleX : 0,
-            offsetY: useParentSpace ? -sy * scaleY : 0,
+            offsetX: useParentSpace ? offsetX : 0,
+            offsetY: useParentSpace ? offsetY : 0,
             defaultFill,
             maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren,
             localSec,
@@ -20314,33 +21283,60 @@ function drawClampedCustomShapes(
             cameraOrbitDeg: volOrbitDeg,
             cameraPitchDeg: volPitchDeg,
             cornerRadiusScale: rrScale,
+            strokeScale,
+            sceneProgress,
+            wordTriggerCtx,
           });
         }
       }
       if (hasMaskPath) {
         ctx.clip();
-        // Auto-detect whether clipChildren use local (0,0) coordinates or parent-space (sx,sy) coordinates
+        // Auto-detect whether clipChildren use local (0,0) coordinates or parent-space (baseSx,baseSy) coordinates.
+        // Comparing against stable baseSx/baseSy prevents animated clipMask keyframes from flipping child space mid-shot.
         let avgDistToOrigin = 0;
         let avgDistToParent = 0;
         for (const ch of s.clipChildren) {
-          const cxCh = typeof ch.x === 'number' ? ch.x : 0;
-          const cyCh = typeof ch.y === 'number' ? ch.y : 0;
+          const { rawX: cxCh, rawY: cyCh } = resolveRadialAwareShapeXY(ch);
           avgDistToOrigin += Math.hypot(cxCh, cyCh);
-          avgDistToParent += Math.hypot(cxCh - sx, cyCh - sy);
+          avgDistToParent += Math.hypot(cxCh - baseSx, cyCh - baseSy);
         }
-        const useParentSpace = Math.hypot(sx, sy) > 0.05 && avgDistToParent < avgDistToOrigin;
-        const childClipRect: [number, number, number, number] = [
-          -Math.max(Math.abs(wPx), rPx * 2, clipRect[2]),
-          -Math.max(Math.abs(hPx), rPx * 2, clipRect[3]),
-          Math.max(Math.abs(wPx), rPx * 2, clipRect[2]) * 2,
-          Math.max(Math.abs(hPx), rPx * 2, clipRect[3]) * 2,
-        ];
+        const useParentSpace = Math.hypot(baseSx, baseSy) > 0.05 && avgDistToParent < avgDistToOrigin;
+        // When clipChildren live in parent-space, invert the mask's keyframe/motion transform AFTER ctx.clip()
+        // so the mask animates smoothly as a reveal window without dragging, shrinking, or rotating its children.
+        if (useParentSpace) {
+          if (physSnapshot) {
+            if (Math.abs(physSnapshot.scaleX) > 1e-4 && Math.abs(physSnapshot.scaleY) > 1e-4) {
+              ctx.scale(1 / physSnapshot.scaleX, 1 / physSnapshot.scaleY);
+            }
+            if (Math.abs(physSnapshot.offsetY) > 0.01) ctx.translate(0, -physSnapshot.offsetY);
+          }
+          if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001) {
+            if (hasShapePivot) {
+              ctx.translate(pivLocalX, pivLocalY);
+              if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+              if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
+              ctx.translate(-pivLocalX, -pivLocalY);
+            } else {
+              if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+              if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
+            }
+          }
+          ctx.translate(-tx, -ty);
+        }
+        const childClipRect: [number, number, number, number] = useParentSpace
+          ? clipRect
+          : [
+              -Math.max(Math.abs(wPx), rPx * 2, clipRect[2]),
+              -Math.max(Math.abs(hPx), rPx * 2, clipRect[3]),
+              Math.max(Math.abs(wPx), rPx * 2, clipRect[2]) * 2,
+              Math.max(Math.abs(hPx), rPx * 2, clipRect[3]) * 2,
+            ];
         drawClampedCustomShapes(ctx, s.clipChildren, {
           clipRect: childClipRect,
           scaleX,
           scaleY,
-          offsetX: useParentSpace ? -sx * scaleX : 0,
-          offsetY: useParentSpace ? -sy * scaleY : 0,
+          offsetX: useParentSpace ? offsetX : 0,
+          offsetY: useParentSpace ? offsetY : 0,
           defaultFill,
           maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxClipChildren,
           localSec,
@@ -20351,6 +21347,9 @@ function drawClampedCustomShapes(
           cameraOrbitDeg: volOrbitDeg,
           cameraPitchDeg: volPitchDeg,
           cornerRadiusScale: rrScale,
+          strokeScale,
+          sceneProgress,
+          wordTriggerCtx,
         });
       }
       ctx.restore();
@@ -20712,6 +21711,7 @@ function drawCharacterCustomShapes(
   globalSec = 0,
   defaultFill?: string,
   allowEntityHalo = false,
+  sceneProgress = 0,
 ): void {
   const normalizedShapes = normalizeEntityCustomShapes(shapes, 52, 88);
   drawClampedCustomShapes(ctx, normalizedShapes, {
@@ -20724,6 +21724,7 @@ function drawCharacterCustomShapes(
     defaultFill,
     enforceEntityPolish: true,
     allowEntityHalo,
+    sceneProgress,
   });
 }
 
@@ -21938,15 +22939,39 @@ function drawArticulatedCustomCharacter2D(
     });
   }
 
+  const isWarmSkinToneHex = (hexStr: string): boolean => {
+    const clean = cssColorToHex6(hexStr)?.replace('#', '');
+    if (!clean || clean.length !== 6) return false;
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    return r >= g && g >= b && r - b >= 14 && (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 >= 0.24;
+  };
+  const neckSkinDistLimitSq = faceRefHex && isWarmSkinToneHex(faceRefHex) ? 92 * 92 : 62 * 62;
+
   // Harmonize neck shapes to unified skin tone (skipping collars/necklaces matching outfit/accent)
   if (buckets.neck.length > 0) {
     buckets.neck = buckets.neck.map((ns) => {
       if (ns.colorRole === 'none') return ns;
       const roleTarget = resolveExplicitRoleTarget(ns.colorRole);
       if (roleTarget) return retintShapeColor(ns, roleTarget, extractShapeHex(ns));
-      if (ns.colorRole || spec.style === 'custom') return ns;
+      if (ns.colorRole) return ns;
       const curHex = extractShapeHex(ns);
       if (!curHex || isShapeTransparentFill(ns)) return ns;
+      if (spec.style === 'custom') {
+        const curLimitSq = isWarmSkinToneHex(curHex) ? neckSkinDistLimitSq : 62 * 62;
+        if (
+          faceRefHex &&
+          !isVeryDarkColorHex(faceRefHex) &&
+          !isVeryDarkColorHex(curHex) &&
+          rgbDistSqBetween(curHex, faceRefHex) > 25 &&
+          rgbDistSqBetween(curHex, faceRefHex) <= curLimitSq &&
+          (!torsoFillHex || rgbDistSqBetween(curHex, torsoFillHex) > 62 * 62)
+        ) {
+          return retintShapeColor(ns, faceRefHex, curHex);
+        }
+        return ns;
+      }
       const matchesOutfit = Boolean(torsoFillHex && rgbDistSqBetween(curHex, torsoFillHex) <= 55 * 55);
       if (matchesOutfit) {
         return unifiedPal.hasExplicitOutfit ? retintShapeColor(ns, customOutfitColor, curHex) : ns;
@@ -21983,11 +23008,22 @@ function drawArticulatedCustomCharacter2D(
       }
       if (s.colorRole) return s;
       if (!hex || isShapeTransparentFill(s)) return s;
-      // Preserve explicit authored fill & stroke colors on `style: "custom"` limb shapes
-      // (e.g. blue sleeves `#0284C7`, white cuffs, custom gloves) instead of replacing with generic skin/outfit fills!
+      // Preserve explicit authored garment/cuff/glove colors on `style: "custom"` limb shapes
+      // while gently unifying slightly drifted exposed forearm/hand skin tones toward `faceRefHex`.
       if (spec.style === 'custom') {
         if (torsoFillHex && rgbDistSqBetween(hex, torsoFillHex) <= 78 * 78) {
           hasCustomArmSleeves = true;
+          return s;
+        }
+        const armSkinDistLimitSq = isWarmSkinToneHex(hex) ? neckSkinDistLimitSq : 62 * 62;
+        if (
+          faceRefHex &&
+          !isVeryDarkColorHex(faceRefHex) &&
+          !isVeryDarkColorHex(hex) &&
+          rgbDistSqBetween(hex, faceRefHex) > 25 &&
+          rgbDistSqBetween(hex, faceRefHex) <= armSkinDistLimitSq
+        ) {
+          return retintShapeColor(s, faceRefHex, hex);
         }
         return s;
       }
@@ -21998,6 +23034,9 @@ function drawArticulatedCustomCharacter2D(
       }
       const matchesFaceSkin = Boolean(
         faceRefHex && !isVeryDarkColorHex(faceRefHex) && rgbDistSqBetween(hex, faceRefHex) <= 105 * 105,
+      );
+      const matchesTightSkin = Boolean(
+        faceRefHex && !isVeryDarkColorHex(faceRefHex) && rgbDistSqBetween(hex, faceRefHex) <= 62 * 62,
       );
       const isGranularHand =
         gRoleForHand === 'left_hand' || gRoleForHand === 'right_hand';
@@ -22010,8 +23049,7 @@ function drawArticulatedCustomCharacter2D(
         (!torsoFillHex || rgbDistSqBetween(hex, torsoFillHex) > 82 * 82);
       if (
         (!isBackView || !isVeryDarkColorHex(customSkinColor)) &&
-        !isGranularHand &&
-        (matchesFaceSkin || isDistalHandShape) &&
+        ((isGranularHand && matchesTightSkin) || (!isGranularHand && (matchesFaceSkin || isDistalHandShape))) &&
         rgbDistSqBetween(hex, customSkinColor) > 36
       ) {
         return retintShapeColor(s, customSkinColor, hex);
@@ -22609,6 +23647,7 @@ function drawArticulatedCustomCharacter2D(
         allowEntityHalo: isDivineAuraCustom,
         volumetricOpts: p.volumetricOpts,
         softenHairArcBottom,
+        sceneProgress: p.sceneProgress,
       });
       return;
     }
@@ -22647,7 +23686,9 @@ function drawArticulatedCustomCharacter2D(
       }
       const chunk = list.slice(idx, end);
       if (kf) {
-        const [px, py] = getSharedRolePivot(granularRole ?? canonicalRole ?? '', chunk);
+        const [autoPx, autoPy] = getSharedRolePivot(granularRole ?? canonicalRole ?? '', chunk);
+        const px = typeof kf.pivotX === 'number' && Number.isFinite(kf.pivotX) ? kf.pivotX : autoPx;
+        const py = typeof kf.pivotY === 'number' && Number.isFinite(kf.pivotY) ? kf.pivotY : autoPy;
         ctx.save();
         ctx.globalAlpha *= kf.opacity;
         ctx.translate(px + kf.dx, py + kf.dy);
@@ -22666,6 +23707,7 @@ function drawArticulatedCustomCharacter2D(
           allowEntityHalo: isDivineAuraCustom,
           volumetricOpts: p.volumetricOpts,
           softenHairArcBottom,
+          sceneProgress: p.sceneProgress,
         });
         ctx.restore();
       } else {
@@ -22681,6 +23723,7 @@ function drawArticulatedCustomCharacter2D(
           allowEntityHalo: isDivineAuraCustom,
           volumetricOpts: p.volumetricOpts,
           softenHairArcBottom,
+          sceneProgress: p.sceneProgress,
         });
       }
       idx = end;
@@ -22768,6 +23811,18 @@ function drawArticulatedCustomCharacter2D(
         return [cx, minY + h * 0.08];
       case 'jaw':
         return [cx, minY + h * 0.18];
+      case 'mouth':
+      case 'lips':
+      case 'eyes':
+      case 'left_eye':
+      case 'right_eye':
+      case 'eyebrows':
+      case 'left_eyebrow':
+      case 'right_eyebrow':
+      case 'nose':
+      case 'pupil':
+      case 'pupils':
+        return [cx, cy];
       default:
         return [defX, defY];
     }
@@ -23114,8 +24169,66 @@ function drawArticulatedCustomCharacter2D(
     }
   }
 
+  const limbSegmentColorsMatch = (a: BlueprintCustomShape[], b: BlueprintCustomShape[]): boolean => {
+    const hexA = a.map((s) => extractShapeHex(s)).find((h) => Boolean(h));
+    const hexB = b.map((s) => extractShapeHex(s)).find((h) => Boolean(h));
+    if (!hexA || !hexB) return false;
+    return rgbDistSqBetween(hexA, hexB) <= 42 * 42;
+  };
+  const softenInternalTorsoOverlaysList = (list: BlueprintCustomShape[]): BlueprintCustomShape[] => {
+    if (list.length < 2) return list;
+    let maxTorsoArea = 0;
+    const boxes = list.map((ts) => {
+      const b = measureShapeBox(ts);
+      const area = b ? Math.max(1, b.rx * b.ry * 4) : 0;
+      if (area > maxTorsoArea) maxTorsoArea = area;
+      return { ts, b, area };
+    });
+    if (maxTorsoArea <= 0) return list;
+    return boxes.map(({ ts, b, area }) => {
+      if (area <= 0 || area >= maxTorsoArea * 0.48) return ts;
+      if (ts.fillGradient || (ts as unknown as { gradient?: unknown }).gradient || isShapeTransparentFill(ts)) {
+        return ts;
+      }
+      const idStr = `${ts.id || ''} ${(ts as { name?: string }).name || ''} ${ts.partRole || ''}`;
+      if (/(?:belt|buckle|tie|collar|lapel|button|pocket|outline|trim|border|emblem|badge|logo|zip|medal|sash)/i.test(idStr)) {
+        return ts;
+      }
+      const curHex = extractShapeHex(ts);
+      if (!curHex) return ts;
+      const cleanH = curHex.replace('#', '');
+      if (cleanH.length !== 6) return ts;
+      const rC = Number.parseInt(cleanH.slice(0, 2), 16);
+      const gC = Number.parseInt(cleanH.slice(2, 4), 16);
+      const bC = Number.parseInt(cleanH.slice(4, 6), 16);
+      const luma = (0.2126 * rC + 0.7152 * gC + 0.0722 * bC) / 255;
+      const op = typeof ts.opacity === 'number' && Number.isFinite(ts.opacity) ? ts.opacity : 1;
+      const isShadowNamed = /(?:shadow|shade|fold|crease|drape_dark|occlusion)/i.test(idStr);
+      if (luma >= 0.22 || (!isShadowNamed && op > 0.65)) return ts;
+      const gx1 = b && b.cx < 0 ? 1 : 0;
+      const gx2 = gx1 === 1 ? 0 : 1;
+      return {
+        ...ts,
+        stroke: 'none',
+        strokeWidth: 0,
+        opacity: Math.min(op, 0.55),
+        fillGradient: {
+          type: 'linear' as const,
+          x1: gx1,
+          y1: 0,
+          x2: gx2,
+          y2: 0.4,
+          stops: [
+            { offset: 0, color: `rgba(${rC}, ${gC}, ${bC}, 0.16)` },
+            { offset: 0.55, color: `rgba(${rC}, ${gC}, ${bC}, 0.06)` },
+            { offset: 1, color: `rgba(${rC}, ${gC}, ${bC}, 0.00)` },
+          ],
+        },
+      };
+    });
+  };
   const cleanBodyDecorShapes = bodyDecorShapes;
-  const cleanUpperBodyTorsoShapes = upperBodyTorsoShapes;
+  const cleanUpperBodyTorsoShapes = softenInternalTorsoOverlaysList(upperBodyTorsoShapes);
   const cleanLowerBodyTorsoShapes = lowerBodyTorsoShapes;
   const cleanPelvisShapes = buckets.pelvis;
   const cleanLeftLegShapes = buckets.left_leg;
@@ -23241,7 +24354,8 @@ function drawArticulatedCustomCharacter2D(
   const defaultHeadPivotY = detectedHead ? detectedHead.cy + detectedHead.ry * 0.86 : shoulderY - 4;
   const [headPx, headPy] = getPivot(buckets.head, defaultHeadPivotX, defaultHeadPivotY, 'head');
   const expressiveNodY = speechNodY * (isSpeaking ? 0.95 : 0.45);
-  const headRotRad = headTilt + combatPose.headDroopRad + (isSpeaking ? Math.sin(globalSec * 4.8) * 0.032 : 0);
+  const speechPeakTilt = isSpeaking ? Math.sin(globalSec * 4.8) * (0.01 + Math.max(0, mouth - 0.08) * 0.044) : 0;
+  const headRotRad = headTilt + combatPose.headDroopRad + speechPeakTilt;
   const headKf = partKfMap?.get('head');
   const headKfDx = headKf && Number.isFinite(headKf.dx) ? headKf.dx : 0;
   const headKfDy = headKf && Number.isFinite(headKf.dy) ? headKf.dy : 0;
@@ -24409,9 +25523,31 @@ function drawArticulatedCustomCharacter2D(
           }
           if ((strokeMode === 'both' || strokeMode === 'under_stroke') && capStroke && capStrokeW > 0) {
             ctx.strokeStyle = capStroke;
-            ctx.lineWidth = Math.min(4, strokeMode === 'under_stroke' ? capStrokeW * 2 : capStrokeW);
+            ctx.lineWidth = Math.min(2.6, strokeMode === 'under_stroke' ? capStrokeW * 1.15 : capStrokeW);
             ctx.stroke();
           }
+          ctx.restore();
+        };
+        const drawLegInnerSeamBridge = (source: BlueprintCustomShape[], jx: number, jy: number, fallbackRadius: number) => {
+          const capSource = source.find(
+            (s) => typeof s.fill === 'string' && s.fill !== 'none' && s.fill !== 'transparent',
+          );
+          const capColor = capSource && typeof capSource.fill === 'string' ? capSource.fill : null;
+          if (!capColor) return;
+          const capStrokeW =
+            capSource && typeof capSource.lineWidth === 'number'
+              ? capSource.lineWidth
+              : capSource && typeof capSource.strokeWidth === 'number'
+                ? capSource.strokeWidth
+                : 1.5;
+          const radius = Math.max(1.8, computeLegCapRadius(source, fallbackRadius) - Math.max(0.8, capStrokeW * 0.55));
+          ctx.save();
+          ctx.shadowColor = 'transparent';
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = capColor;
+          ctx.beginPath();
+          ctx.arc(jx, jy, radius, 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
         };
 
@@ -24419,22 +25555,31 @@ function drawArticulatedCustomCharacter2D(
         const [tpx, tpy] = getPivot(thighPool, px, py, thighKey);
         const [kneeAnchorX, kneeAnchorY] =
           thighShapes.length > 0
-            ? resolveShapeBucketDistalEndpoint(thighShapes, tpx, tpy, 1.5)
+            ? resolveLimbJointCenterEndpoint(thighShapes, 'bottom', tpx, tpy, 1.8)
             : [px, py + origLegSpanY * 0.48];
         const hasExplicitShinPivot = shinShapes.some((s) => typeof s.pivotX === 'number' || typeof s.pivotY === 'number');
         const [spx, spy] =
           shinShapes.length > 0
             ? hasExplicitShinPivot
               ? getPivot(shinShapes, kneeAnchorX, kneeAnchorY, shinKey)
-              : resolveShapeBucketProximalPivot(shinShapes, kneeAnchorX, kneeAnchorY, 1.5)
+              : resolveLimbJointCenterEndpoint(shinShapes, 'top', kneeAnchorX, kneeAnchorY, 1.8)
             : [kneeAnchorX, kneeAnchorY];
         const shinGap = thighShapes.length > 0 && shinShapes.length > 0 ? Math.hypot(spx - kneeAnchorX, spy - kneeAnchorY) : 0;
-        const weldShinToKnee = hasExplicitShinPivot ? shinGap > 8 : shinGap > 0.5;
+        // Strict hip -> knee socket lock so `shin` NEVER detaches from `thigh` during walk/lift/bend cycles
+        const weldShinToKnee = thighShapes.length > 0 && shinShapes.length > 0 && shinGap > 0.25;
         const shinOriginX = weldShinToKnee ? kneeAnchorX : spx;
         const shinOriginY = weldShinToKnee ? kneeAnchorY : spy;
         const totalShinRot = (shinKf?.rotationRad ?? 0) + autoKneeBend;
         const shinScaleX = shinKf?.sx ?? 1;
         const shinScaleY = (shinKf?.sy ?? 1) * frontShinForeshortenY;
+        const shinDx = shinKf?.dx ?? 0;
+        const shinDy = shinKf?.dy ?? 0;
+        const sameKneeColor =
+          thighShapes.length > 0 && shinShapes.length > 0 && limbSegmentColorsMatch(thighShapes, shinShapes);
+        const sameAnkleColor =
+          (shinShapes.length > 0 || thighShapes.length > 0) &&
+          footShapes.length > 0 &&
+          limbSegmentColorsMatch(shinShapes.length > 0 ? shinShapes : thighShapes, footShapes);
 
         ctx.save();
         if (thighKf) {
@@ -24451,7 +25596,7 @@ function drawArticulatedCustomCharacter2D(
           drawLegJointCap(thighPool, tpx, tpy, 5.2, 'fill_only');
         }
         if (thighShapes.length > 0 && (shinShapes.length > 0 || footShapes.length > 0)) {
-          drawLegJointCap(shinShapes.length > 0 ? shinShapes : thighShapes, shinOriginX, shinOriginY, 4.6, 'under_stroke');
+          drawLegJointCap(shinShapes.length > 0 ? shinShapes : thighShapes, shinOriginX + shinDx, shinOriginY + shinDy, 4.8, 'under_stroke');
         }
         if (mixedLegPlan.parentAttachedToUpper.length > 0) {
           drawBucket(mixedLegPlan.parentAttachedToUpper, undefined, true);
@@ -24460,14 +25605,14 @@ function drawArticulatedCustomCharacter2D(
           drawBucket(thighShapes, undefined, true);
         }
 
-        if (thighShapes.length > 0 && (shinShapes.length > 0 || footShapes.length > 0)) {
-          drawLegJointCap(shinShapes.length > 0 ? shinShapes : thighShapes, shinOriginX, shinOriginY, 4.6, 'fill_only');
+        if (thighShapes.length > 0 && (sameKneeColor || shinShapes.length === 0) && (shinShapes.length > 0 || footShapes.length > 0)) {
+          drawLegJointCap(shinShapes.length > 0 ? shinShapes : thighShapes, shinOriginX + shinDx, shinOriginY + shinDy, 4.8, 'fill_only');
         }
 
         const hasFootParent = shinShapes.length > 0 || thighShapes.length > 0;
         const [ankleAnchorX, ankleAnchorY] =
           shinShapes.length > 0
-            ? resolveShapeBucketDistalEndpoint(shinShapes, spx, spy, 1.2)
+            ? resolveLimbJointCenterEndpoint(shinShapes, 'bottom', weldShinToKnee ? shinOriginX : spx, weldShinToKnee ? shinOriginY : spy, 1.5)
             : thighShapes.length > 0
               ? [kneeAnchorX, kneeAnchorY]
               : [kneeAnchorX, maxLegBottomY - 6];
@@ -24518,14 +25663,14 @@ function drawArticulatedCustomCharacter2D(
         const [fpx, fpy] =
           footShapes.length === 0
             ? [ankleAnchorX, ankleAnchorY]
-            : hasExplicitFootPivot && rawFootGap <= 4.5
+            : hasExplicitFootPivot && rawFootGap <= 0.5
               ? [rawFpx, rawFpy]
               : footAlreadyTouchesAnkle
                 ? [ankleAnchorX, ankleAnchorY]
                 : [proxAttachX, proxAttachY];
         const footGap = hasFootParent && footShapes.length > 0 ? Math.hypot(fpx - ankleAnchorX, fpy - ankleAnchorY) : 0;
-        const weldFootToAnkle =
-          hasFootParent && !footAlreadyTouchesAnkle && (isLocomoting || !hasExplicitFootPivot ? footGap > 0.5 : footGap > 8);
+        // Strict knee -> ankle socket lock so `foot` NEVER detaches from `shin` during walk/lift/bend cycles
+        const weldFootToAnkle = hasFootParent && footShapes.length > 0 && footGap > 0.25;
         const totalFootRot = (footKf?.rotationRad ?? 0) + autoAnklePitch;
         const footWorldRot = (shinShapes.length > 0 ? totalShinRot : 0) + totalFootRot;
         const fSx = footKf?.sx ?? 1;
@@ -24534,8 +25679,6 @@ function drawArticulatedCustomCharacter2D(
         // Forward-kinematic mapping from shin rest space into thigh space so `footShapes`
         // (shoe upper, highlights, and sole line as one rigid group) ALWAYS inherit the exact
         // rotated/scaled distal endpoint of `shin` WITHOUT inheriting non-uniform shin foreshortening shear!
-        const shinDx = shinKf?.dx ?? 0;
-        const shinDy = shinKf?.dy ?? 0;
         const sCos = Math.cos(totalShinRot);
         const sSin = Math.sin(totalShinRot);
         const mapShinToThigh = (lx: number, ly: number): [number, number] => {
@@ -24556,7 +25699,7 @@ function drawArticulatedCustomCharacter2D(
         if (footShapes.length > 0 && hasFootParent) {
           ctx.save();
           ctx.globalAlpha *= shinAlpha;
-          ctx.translate(footOriginX, footOriginY);
+          ctx.translate(footOriginX + (footKf?.dx ?? 0), footOriginY + (footKf?.dy ?? 0));
           if (Math.abs(footWorldRot) > 0.0005) ctx.rotate(footWorldRot);
           drawLegJointCap(footShapes, 0, 0, 3.8, 'under_stroke');
           ctx.restore();
@@ -24576,12 +25719,15 @@ function drawArticulatedCustomCharacter2D(
           drawBucket(shinShapes, undefined, true);
         }
         ctx.restore();
+        if (sameKneeColor) {
+          drawLegInnerSeamBridge(shinShapes, shinOriginX + shinDx, shinOriginY + shinDy, 4.8);
+        }
 
         if (footShapes.length > 0) {
-          if (hasFootParent) {
+          if (hasFootParent && sameAnkleColor) {
             ctx.save();
             ctx.globalAlpha *= shinAlpha;
-            ctx.translate(footOriginX, footOriginY);
+            ctx.translate(footOriginX + (footKf?.dx ?? 0), footOriginY + (footKf?.dy ?? 0));
             if (Math.abs(footWorldRot) > 0.0005) ctx.rotate(footWorldRot);
             drawLegJointCap(footShapes, 0, 0, 3.8, 'fill_only');
             ctx.restore();
@@ -24597,6 +25743,12 @@ function drawArticulatedCustomCharacter2D(
           ctx.translate(-fpx, -fpy);
           drawBucket(footShapes, undefined, true);
           ctx.restore();
+          if (hasFootParent && sameAnkleColor) {
+            ctx.save();
+            ctx.globalAlpha *= shinAlpha * (footKf?.opacity ?? 1);
+            drawLegInnerSeamBridge(footShapes, footOriginX + (footKf?.dx ?? 0), footOriginY + (footKf?.dy ?? 0), 3.4);
+            ctx.restore();
+          }
         }
         ctx.restore();
       } else if (
@@ -25406,7 +26558,7 @@ function drawArticulatedCustomCharacter2D(
     const elbowFallbackY = py + (tipY - py) * 0.48;
     const [upperEndX, upperEndY] =
       hasGranularArmSubparts && upperShapes.length > 0
-        ? resolveShapeBucketDistalEndpoint(upperShapes, px, py, 1.5)
+        ? resolveLimbJointCenterEndpoint(upperShapes, 'bottom', px, py, 1.5)
         : [elbowFallbackX, elbowFallbackY];
     const hasExplicitForePivot = forearmShapes.some((s) => typeof s.pivotX === 'number' || typeof s.pivotY === 'number');
     const foreAnchorX = upperShapes.length > 0 ? upperEndX : px;
@@ -25415,18 +26567,18 @@ function drawArticulatedCustomCharacter2D(
       hasGranularArmSubparts && forearmShapes.length > 0
         ? hasExplicitForePivot
           ? getPivot(forearmShapes, foreAnchorX, foreAnchorY, forearmKey)
-          : resolveShapeBucketProximalPivot(forearmShapes, foreAnchorX, foreAnchorY, 1.5)
+          : resolveLimbJointCenterEndpoint(forearmShapes, 'top', foreAnchorX, foreAnchorY, 1.5)
         : [foreAnchorX, foreAnchorY];
     const [foreEndX, foreEndY] =
       hasGranularArmSubparts && forearmShapes.length > 0
-        ? resolveShapeBucketDistalEndpoint(forearmShapes, foreProxX, foreProxY, 1.2)
+        ? resolveLimbJointCenterEndpoint(forearmShapes, 'bottom', foreProxX, foreProxY, 1.2)
         : [tipX, tipY];
     const hasExplicitHandPivot = handShapes.some((s) => typeof s.pivotX === 'number' || typeof s.pivotY === 'number');
     const [handProxX, handProxY] =
       hasGranularArmSubparts && handShapes.length > 0
         ? hasExplicitHandPivot
           ? getPivot(handShapes, foreEndX, foreEndY, handKey)
-          : resolveShapeBucketProximalPivot(handShapes, foreEndX, foreEndY, 1.2)
+          : resolveLimbJointCenterEndpoint(handShapes, 'top', foreEndX, foreEndY, 1.2)
         : [foreEndX, foreEndY];
 
     // Snap any detached custom arm cleanly into torso shoulder socket (~4.5–6px overlap) BEFORE IK so hands lock onto chest center!
@@ -25715,9 +26867,31 @@ function drawArticulatedCustomCharacter2D(
       }
       if ((strokeMode === 'both' || strokeMode === 'under_stroke') && capStroke && capStrokeW > 0) {
         ctx.strokeStyle = capStroke;
-        ctx.lineWidth = Math.min(4, strokeMode === 'under_stroke' ? capStrokeW * 2 : capStrokeW);
+        ctx.lineWidth = Math.min(2.6, strokeMode === 'under_stroke' ? capStrokeW * 1.15 : capStrokeW);
         ctx.stroke();
       }
+      ctx.restore();
+    };
+    const drawArmInnerSeamBridge = (source: BlueprintCustomShape[], capX: number, capY: number, fallbackRadius: number) => {
+      const capColorSource = source.find(
+        (s) => typeof s.fill === 'string' && s.fill !== 'none' && s.fill !== 'transparent',
+      );
+      const capColor = capColorSource && typeof capColorSource.fill === 'string' ? capColorSource.fill : null;
+      if (!capColor) return;
+      const capStrokeW =
+        capColorSource && typeof capColorSource.lineWidth === 'number'
+          ? capColorSource.lineWidth
+          : capColorSource && typeof capColorSource.strokeWidth === 'number'
+            ? capColorSource.strokeWidth
+            : 1.5;
+      const radius = Math.max(1.8, computeArmCapRadius(source, fallbackRadius) - Math.max(0.8, capStrokeW * 0.55));
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = capColor;
+      ctx.beginPath();
+      ctx.arc(capX, capY, radius, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     };
 
@@ -25739,7 +26913,8 @@ function drawArticulatedCustomCharacter2D(
       const uSin = Math.sin(upperRotEff);
 
       const foreGap = upperShapes.length > 0 && forearmShapes.length > 0 ? Math.hypot(foreProxX - upperEndX, foreProxY - upperEndY) : 0;
-      const weldForeToElbow = hasExplicitForePivot ? foreGap > 8 : foreGap > 0.5;
+      // Strict shoulder -> elbow socket lock so `forearm` NEVER detaches from `upper_arm` in idle/speaking/bend poses
+      const weldForeToElbow = upperShapes.length > 0 && forearmShapes.length > 0 && foreGap > 0.25;
       const elbowSrcX = weldForeToElbow ? upperEndX : foreProxX;
       const elbowSrcY = weldForeToElbow ? upperEndY : foreProxY;
       const scaledElbowRelX = (elbowSrcX - px) * uSx;
@@ -25758,10 +26933,17 @@ function drawArticulatedCustomCharacter2D(
       const fSy = forearmKf?.sy ?? 1;
       const fAlpha = uAlpha * (forearmKf?.opacity ?? 1);
 
+      const sameShoulderColor =
+        upperShapes.length > 0 && limbSegmentColorsMatch(cleanUpperBodyTorsoShapes, upperShapes);
+      const sameElbowColor =
+        upperShapes.length > 0 && forearmShapes.length > 0 && limbSegmentColorsMatch(upperShapes, forearmShapes);
+      const sameWristColor =
+        forearmShapes.length > 0 && handShapes.length > 0 && limbSegmentColorsMatch(forearmShapes, handShapes);
+
       // Stroke elbow cap behind parent segment so the outer silhouette stays crisp with zero interior ring seam
       if (upperShapes.length > 0 && (forearmShapes.length > 0 || handShapes.length > 0)) {
         ctx.save();
-        ctx.translate(elbowOriginX, elbowOriginY);
+        ctx.translate(elbowOriginX + fDx, elbowOriginY + fDy);
         if (Math.abs(upperRotEff) > 0.0005) ctx.rotate(upperRotEff);
         drawArmJointCap(forearmShapes.length > 0 ? forearmShapes : upperShapes, 0, 0, 4.6, 'under_stroke');
         ctx.restore();
@@ -25788,12 +26970,15 @@ function drawArticulatedCustomCharacter2D(
       }
       if (upperShapes.length > 0) {
         drawBucket(upperShapes, undefined, true);
+        if (sameShoulderColor) {
+          drawArmInnerSeamBridge(upperShapes, px, py, 4.8);
+        }
       }
       ctx.restore();
 
-      if (upperShapes.length > 0 && (forearmShapes.length > 0 || handShapes.length > 0)) {
+      if (upperShapes.length > 0 && (sameElbowColor || forearmShapes.length === 0) && (forearmShapes.length > 0 || handShapes.length > 0)) {
         ctx.save();
-        ctx.translate(elbowOriginX, elbowOriginY);
+        ctx.translate(elbowOriginX + fDx, elbowOriginY + fDy);
         if (Math.abs(upperRotEff) > 0.0005) ctx.rotate(upperRotEff);
         drawArmJointCap(forearmShapes.length > 0 ? forearmShapes : upperShapes, 0, 0, 4.6, 'fill_only');
         ctx.restore();
@@ -25824,7 +27009,7 @@ function drawArticulatedCustomCharacter2D(
                 ? genericParentEndY
                 : handProxY;
         const handGap = hasHandParent ? Math.hypot(handProxX - handParentX, handProxY - handParentY) : 0;
-        const weldHandToWrist = hasHandParent && (hasExplicitHandPivot ? handGap > 8 : handGap > 0.5);
+        const weldHandToWrist = hasHandParent && handGap > 0.25;
         if (forearmShapes.length > 0) {
           const wristSrcX = weldHandToWrist ? foreEndX : handProxX;
           const wristSrcY = weldHandToWrist ? foreEndY : handProxY;
@@ -25868,6 +27053,12 @@ function drawArticulatedCustomCharacter2D(
         ctx.translate(-foreProxX, -foreProxY);
         drawBucket(forearmShapes, undefined, true);
         ctx.restore();
+        if (sameElbowColor) {
+          ctx.save();
+          ctx.globalAlpha *= fAlpha;
+          drawArmInnerSeamBridge(forearmShapes, elbowOriginX + fDx, elbowOriginY + fDy, 4.6);
+          ctx.restore();
+        }
       }
 
       if (handShapes.length > 0) {
@@ -25914,6 +27105,12 @@ function drawArticulatedCustomCharacter2D(
         ctx.translate(-handProxX, -handProxY);
         drawBucket(handShapes, undefined, true);
         ctx.restore();
+        if (hasHandParent && sameWristColor) {
+          ctx.save();
+          ctx.globalAlpha *= handParentAlpha * (handKf?.opacity ?? 1);
+          drawArmInnerSeamBridge(handShapes, wristOriginX + (handKf?.dx ?? 0), wristOriginY + (handKf?.dy ?? 0), 3.6);
+          ctx.restore();
+        }
       }
     } else if (
       !isOnePieceNamasteIk &&
@@ -26204,6 +27401,34 @@ function drawArticulatedCustomCharacter2D(
       entityFlipX: customFlipX,
     });
   }
+  const drawNeckBucket = () => {
+    if (buckets.neck.length === 0) return;
+    const [npx, npy] = getPivot(buckets.neck, headPx, shoulderY - 2, 'neck');
+    const neckFollow = headRotRad * 0.55 + quadNeckCounterRot;
+    const neckStretchY = expressiveNodY < -0.25 ? Math.min(1.14, 1 + Math.abs(expressiveNodY) * 0.03) : 1;
+    ctx.save();
+    ctx.translate(npx, npy + expressiveNodY * 0.38 + quadHeadCounterNodY * 0.55);
+    ctx.rotate(neckFollow);
+    if (neckStretchY > 1.001) ctx.scale(1, neckStretchY);
+    ctx.translate(-npx, -npy);
+    drawBucket(buckets.neck);
+    ctx.restore();
+  };
+  const hasExplicitNeckAboveTorso = (() => {
+    if (buckets.neck.length === 0 || upperBodyTorsoShapes.length === 0) return false;
+    const neckZs = buckets.neck
+      .map((s) => (typeof s.zIndex === 'number' && Number.isFinite(s.zIndex) ? s.zIndex : null))
+      .filter((z): z is number => z !== null);
+    const torsoZs = upperBodyTorsoShapes
+      .map((s) => (typeof s.zIndex === 'number' && Number.isFinite(s.zIndex) ? s.zIndex : null))
+      .filter((z): z is number => z !== null);
+    if (neckZs.length === 0 || torsoZs.length === 0) return false;
+    return Math.min(...neckZs) > Math.max(...torsoZs);
+  })();
+  // Draw anatomical neck strictly BEFORE torso/shirt/collar unless author explicitly placed neck zIndex strictly above torso
+  if (!hasExplicitNeckAboveTorso) {
+    drawNeckBucket();
+  }
   if (upperBodyTorsoShapes.length > 0) {
     const serpTorsoY = serpAmpY > 0 ? Math.sin(globalSec * serpFreq - 0.35) * serpAmpY * 0.85 : 0;
     ctx.save();
@@ -26228,9 +27453,78 @@ function drawArticulatedCustomCharacter2D(
       const torsoShadeH = Math.max(12, hipY - shoulderY);
       const torsoShadeR = Math.min(12, torsoHalfW * 0.48);
       ctx.save();
-      drawRoundedRect(ctx, torsoPx - torsoHalfW, shoulderY, torsoShadeW, torsoShadeH, torsoShadeR);
+      const measuredTorsoForClip = cleanUpperBodyTorsoShapes.map((ts) => {
+        const b = measureShapeBox(ts);
+        return { ts, area: b ? b.rx * b.ry * 4 : 0 };
+      });
+      const maxTorsoClipArea = measuredTorsoForClip.reduce((m, e) => Math.max(m, e.area), 0);
+      const contourTorsoShapes = measuredTorsoForClip
+        .filter(
+          ({ ts, area }) =>
+            area >= maxTorsoClipArea * 0.28 &&
+            typeof ts.fill === 'string' &&
+            ts.fill !== 'none' &&
+            ts.fill !== 'transparent' &&
+            !ts.fillGradient &&
+            !(ts as unknown as { gradient?: unknown }).gradient,
+        )
+        .map((e) => e.ts);
+      let tracedCustomTorsoClip = false;
+      if (contourTorsoShapes.length > 0) {
+        ctx.beginPath();
+        for (const cs of contourTorsoShapes) {
+          const ck = String(cs.kind ?? cs.type ?? (cs.d ? 'path' : 'rect')).toLowerCase();
+          const cx0 = typeof cs.x === 'number' && Number.isFinite(cs.x) ? cs.x : typeof cs.cx === 'number' ? cs.cx : 0;
+          const cy0 = typeof cs.y === 'number' && Number.isFinite(cs.y) ? cs.y : typeof cs.cy === 'number' ? cs.cy : 0;
+          if ((ck === 'path' || ck === 'bezier') && typeof cs.d === 'string' && cs.d.trim()) {
+            ctx.save();
+            ctx.translate(cx0, cy0);
+            if (traceSvgPathToCanvas2D(ctx, cs.d, true)) tracedCustomTorsoClip = true;
+            ctx.restore();
+          } else if (ck === 'polygon' && Array.isArray(cs.points) && cs.points.length >= 3) {
+            cs.points.forEach((rawPt, pIdx) => {
+              const pt = getShapePointXY(rawPt);
+              if (pIdx === 0) ctx.moveTo(pt.x, pt.y);
+              else ctx.lineTo(pt.x, pt.y);
+            });
+            ctx.closePath();
+            tracedCustomTorsoClip = true;
+          } else if (ck === 'ellipse') {
+            const erx = Math.max(2, typeof cs.rx === 'number' ? cs.rx : (cs.w ?? 18) * 0.5);
+            const ery = Math.max(2, typeof cs.ry === 'number' ? cs.ry : (cs.h ?? 24) * 0.5);
+            ctx.ellipse(cx0, cy0, erx, ery, 0, 0, Math.PI * 2);
+            tracedCustomTorsoClip = true;
+          } else if (ck === 'circle') {
+            const cr = Math.max(2, cs.r ?? 14);
+            ctx.arc(cx0, cy0, cr, 0, Math.PI * 2);
+            tracedCustomTorsoClip = true;
+          } else if (ck === 'rect' || ck === 'rounded_rect') {
+            const rw = Math.max(2, Math.abs(cs.w ?? 18));
+            const rh = Math.max(2, Math.abs(cs.h ?? 24));
+            const rr = ck === 'rounded_rect' ? Math.min(rw * 0.5, rh * 0.5, cs.borderRadius ?? cs.r ?? 4) : 0;
+            const lx = cx0 - rw * 0.5;
+            const ly = cy0 - rh * 0.5;
+            if (rr > 0.5 && typeof ctx.roundRect === 'function') {
+              ctx.roundRect(lx, ly, rw, rh, rr);
+            } else {
+              ctx.rect(lx, ly, rw, rh);
+            }
+            tracedCustomTorsoClip = true;
+          }
+        }
+      }
+      if (!tracedCustomTorsoClip) {
+        drawRoundedRect(ctx, torsoPx - torsoHalfW, shoulderY, torsoShadeW, torsoShadeH, torsoShadeR);
+      }
       ctx.clip();
       if (threePointLighting) {
+        const torsoHasOwnGradient = cleanUpperBodyTorsoShapes.some((s) =>
+          Boolean(
+            s.fillGradient ||
+              (s as unknown as { gradient?: unknown }).gradient ||
+              (s.fill && typeof s.fill === 'object'),
+          ),
+        );
         drawClippedTwoToneShade(ctx, {
           cx: torsoPx,
           cy: shoulderY + torsoShadeH * 0.5,
@@ -26238,12 +27532,15 @@ function drawArticulatedCustomCharacter2D(
           halfH: Math.max(10, torsoShadeH * 0.5),
           lighting: threePointLighting,
           entityFlipX: customFlipX,
-          strengthMul:
-            lightingMood === 'dramatic_rim'
-              ? 1.15
-              : p.volumetricOpts?.enabled || threePointLighting.lightDir.hasExplicit
-                ? 0.96
-                : 0.72,
+          strengthMul: torsoHasOwnGradient
+            ? 0.42
+            : lightingMood === 'dramatic_rim'
+              ? 0.85
+              : p.volumetricOpts?.enabled
+                ? 0.55
+                : threePointLighting.lightDir.hasExplicit
+                  ? 0.72
+                  : 0.56,
         });
       }
       if (p.volumetricOpts?.enabled || threePointLighting?.lightDir?.hasExplicit || (threePointLighting && threePointLighting.rimOpacity >= 0.24)) {
@@ -26287,18 +27584,8 @@ function drawArticulatedCustomCharacter2D(
     const effectiveUpperTorsoBotY = Number.isFinite(upperTorsoBotY) ? upperTorsoBotY + serpTorsoY : NaN;
     drawWaistSnappedLowerGarmentGroup(cleanPelvisShapes, serpPelvisY, effectiveUpperTorsoBotY);
   }
-  // Strict back-to-front sculpted Z-order: legs -> torso -> pelvis/dhoti -> neck -> collar/decor -> head -> hair -> eyes/mouth
-  if (buckets.neck.length > 0) {
-    const [npx, npy] = getPivot(buckets.neck, headPx, shoulderY - 2, 'neck');
-    const neckFollow = headRotRad * 0.55 + quadNeckCounterRot;
-    const neckStretchY = expressiveNodY < -0.25 ? Math.min(1.14, 1 + Math.abs(expressiveNodY) * 0.03) : 1;
-    ctx.save();
-    ctx.translate(npx, npy + expressiveNodY * 0.38 + quadHeadCounterNodY * 0.55);
-    ctx.rotate(neckFollow);
-    if (neckStretchY > 1.001) ctx.scale(1, neckStretchY);
-    ctx.translate(-npx, -npy);
-    drawBucket(buckets.neck);
-    ctx.restore();
+  if (hasExplicitNeckAboveTorso) {
+    drawNeckBucket();
   }
   // Collar / angavastra / mala / outfit decor renders cleanly ON TOP of torso & neck!
   if (cleanBodyDecorShapes.length > 0) {
@@ -27105,6 +28392,13 @@ function drawArticulatedCustomCharacter2D(
       ctx.ellipse(detectedHead.cx, detectedHead.cy, detectedHead.rx * 0.96, detectedHead.ry * 0.96, 0, 0, Math.PI * 2);
       ctx.clip();
       if (threePointLighting) {
+        const headHasOwnGradient = headBaseSub.some((s) =>
+          Boolean(
+            s.fillGradient ||
+              (s as unknown as { gradient?: unknown }).gradient ||
+              (s.fill && typeof s.fill === 'object'),
+          ),
+        );
         drawClippedTwoToneShade(ctx, {
           cx: detectedHead.cx,
           cy: detectedHead.cy,
@@ -27112,15 +28406,27 @@ function drawArticulatedCustomCharacter2D(
           halfH: detectedHead.ry,
           lighting: threePointLighting,
           entityFlipX: customFlipX,
-          strengthMul:
-            lightingMood === 'dramatic_rim'
-              ? 1.18
-              : p.volumetricOpts?.enabled || threePointLighting.lightDir.hasExplicit
-                ? 0.96
-                : 0.72,
+          strengthMul: headHasOwnGradient
+            ? lightingMood === 'dramatic_rim'
+              ? 0.34
+              : 0.16
+            : lightingMood === 'dramatic_rim'
+              ? 0.78
+              : p.volumetricOpts?.enabled
+                ? 0.46
+                : threePointLighting.lightDir.hasExplicit
+                  ? 0.68
+                  : 0.52,
         });
       }
-      if (p.volumetricOpts?.enabled || threePointLighting?.lightDir?.hasExplicit || (threePointLighting && threePointLighting.rimOpacity >= 0.24)) {
+      const headFrontHasOwnGradient = headBaseSub.some((s) =>
+        Boolean(
+          s.fillGradient ||
+            (s as unknown as { gradient?: unknown }).gradient ||
+            (s.fill && typeof s.fill === 'object'),
+        ),
+      );
+      if (!headFrontHasOwnGradient && (p.volumetricOpts?.enabled || threePointLighting?.lightDir?.hasExplicit || (threePointLighting && threePointLighting.rimOpacity >= 0.24))) {
         drawCrispDirectionalRimEdge(ctx, {
           cx: detectedHead.cx,
           cy: detectedHead.cy,
@@ -27249,6 +28555,13 @@ function drawArticulatedCustomCharacter2D(
       ctx.ellipse(detectedHead.cx, detectedHead.cy, detectedHead.rx * 0.96, detectedHead.ry * 0.96, 0, 0, Math.PI * 2);
       ctx.clip();
       if (threePointLighting) {
+        const backHeadHasOwnGradient = buckets.head.some((s) =>
+          Boolean(
+            s.fillGradient ||
+              (s as unknown as { gradient?: unknown }).gradient ||
+              (s.fill && typeof s.fill === 'object'),
+          ),
+        );
         drawClippedTwoToneShade(ctx, {
           cx: detectedHead.cx,
           cy: detectedHead.cy,
@@ -27256,15 +28569,27 @@ function drawArticulatedCustomCharacter2D(
           halfH: detectedHead.ry,
           lighting: threePointLighting,
           entityFlipX: customFlipX,
-          strengthMul:
-            lightingMood === 'dramatic_rim'
-              ? 1.18
-              : p.volumetricOpts?.enabled || threePointLighting.lightDir.hasExplicit
-                ? 0.96
-                : 0.72,
+          strengthMul: backHeadHasOwnGradient
+            ? lightingMood === 'dramatic_rim'
+              ? 0.34
+              : 0.16
+            : lightingMood === 'dramatic_rim'
+              ? 0.78
+              : p.volumetricOpts?.enabled
+                ? 0.46
+                : threePointLighting.lightDir.hasExplicit
+                  ? 0.68
+                  : 0.52,
         });
       }
-      if (p.volumetricOpts?.enabled || threePointLighting?.lightDir?.hasExplicit || (threePointLighting && threePointLighting.rimOpacity >= 0.24)) {
+      const backHeadGradientSkipRim = buckets.head.some((s) =>
+        Boolean(
+          s.fillGradient ||
+            (s as unknown as { gradient?: unknown }).gradient ||
+            (s.fill && typeof s.fill === 'object'),
+        ),
+      );
+      if (!backHeadGradientSkipRim && (p.volumetricOpts?.enabled || threePointLighting?.lightDir?.hasExplicit || (threePointLighting && threePointLighting.rimOpacity >= 0.24))) {
         drawCrispDirectionalRimEdge(ctx, {
           cx: detectedHead.cx,
           cy: detectedHead.cy,
@@ -28076,20 +29401,150 @@ function drawArticulatedCustomCharacter2D(
         }
         const finalMouthScaleX = (hideFarEye ? 0.78 : 1.0) * visemeScaleX * exprMouthScaleX * customPoseMouthScaleX;
         const finalMouthScaleY = Math.max(0.76, baseMouthScaleY * exprMouthScaleY * customPoseMouthScaleY);
-        const softenedMouthShapes = buckets.mouth.map((ms) => {
-          const mk = ms.kind ?? ms.type;
-          if (mk === 'rect') {
-            return { ...ms, kind: 'rounded_rect' as const, borderRadius: Math.min(ms.w ?? 8, ms.h ?? 6) * 0.45 };
+        const isStrokedOnlyAuthoredMouth =
+          !hasModularImageHead &&
+          buckets.mouth.every((ms) => isShapeTransparentFill(ms));
+        const shouldMorphSpeakingArcMouth =
+          isStrokedOnlyAuthoredMouth &&
+          mMode !== 'closed' &&
+          isSpeaking &&
+          (mMode === 'open' || mMode === 'laugh' || mMode === 'surprised' || mouth > 0.14);
+
+        if (shouldMorphSpeakingArcMouth) {
+          let mouthMinX = Infinity;
+          let mouthMaxX = -Infinity;
+          for (const ms of buckets.mouth) {
+            const mb = measureShapeBox(ms);
+            if (!mb) continue;
+            mouthMinX = Math.min(mouthMinX, mb.cx - mb.rx);
+            mouthMaxX = Math.max(mouthMaxX, mb.cx + mb.rx);
           }
-          return ms;
-        });
-        ctx.save();
-        ctx.translate(mpx + profileFaceShiftPx * 0.92, mpy + exprMouthShiftY);
-        if (Math.abs(exprMouthTiltRad) > 0.0005) ctx.rotate(exprMouthTiltRad);
-        ctx.scale(finalMouthScaleX, finalMouthScaleY);
-        ctx.translate(-mpx, -mpy);
-        drawBucket(softenedMouthShapes);
-        ctx.restore();
+          const mouthSpanW = Number.isFinite(mouthMinX) && Number.isFinite(mouthMaxX)
+            ? Math.max(7, Math.min(17, mouthMaxX - mouthMinX))
+            : 11.5;
+          const halfMouthW = mouthSpanW * 0.5;
+          const openAmt =
+            mMode === 'open' || mMode === 'laugh' || mMode === 'surprised'
+              ? Math.max(0.68, Math.min(1, mouth))
+              : Math.max(0, Math.min(1, mouth));
+          const cavRx = Math.max(
+            2.6,
+            halfMouthW *
+              (isRoundedViseme
+                ? 0.56 + openAmt * 0.08
+                : isWideViseme
+                  ? 1.04
+                  : isPinchedViseme
+                    ? 0.88
+                    : 0.86 + openAmt * 0.12),
+          );
+          const cavRy = Math.max(
+            1.4,
+            isRoundedViseme
+              ? 2.2 + openAmt * 3.6
+              : isWideViseme
+                ? 1.6 + openAmt * 2.5
+                : visemeCode === 'FV'
+                  ? 1.3 + openAmt * 1.5
+                  : visemeCode === 'MBP'
+                    ? 0.9 + openAmt * 0.9
+                    : 1.5 + openAmt * 4.0,
+          );
+          const authoredStroke = buckets.mouth.find((ms) => typeof ms.stroke === 'string' && ms.stroke.trim());
+          const lipOutlineColor =
+            (authoredStroke && typeof authoredStroke.stroke === 'string' ? authoredStroke.stroke : undefined) ||
+            outlineHex ||
+            '#5C2318';
+          const lipLineW = Math.max(
+            1.1,
+            Math.min(
+              2.0,
+              typeof authoredStroke?.strokeWidth === 'number' && Number.isFinite(authoredStroke.strokeWidth)
+                ? authoredStroke.strokeWidth
+                : 1.4,
+            ),
+          );
+          const mouthKf = partKfMap?.get('mouth');
+          const [autoMouthPx, autoMouthPy] = getPivot(buckets.mouth, mpx, mpy, 'mouth');
+          const pivOffX =
+            (mouthKf && typeof mouthKf.pivotX === 'number' && Number.isFinite(mouthKf.pivotX) ? mouthKf.pivotX : autoMouthPx) - mpx;
+          const pivOffY =
+            (mouthKf && typeof mouthKf.pivotY === 'number' && Number.isFinite(mouthKf.pivotY) ? mouthKf.pivotY : autoMouthPy) - mpy;
+
+          const traceTalkingMouthPath = () => {
+            ctx.beginPath();
+            if (isRoundedViseme) {
+              ctx.ellipse(0, 0.25, cavRx, cavRy, 0, 0, Math.PI * 2);
+            } else {
+              const topY = -cavRy * 0.42;
+              ctx.moveTo(-cavRx, topY);
+              ctx.quadraticCurveTo(0, topY - cavRy * (effMouthExpr === 'sad' ? 0.55 : 0.14), cavRx, topY);
+              ctx.quadraticCurveTo(cavRx * 0.92, cavRy * 1.05, 0, cavRy * (effMouthExpr === 'happy' || effMouthExpr === 'laughing' ? 1.18 : 1.02));
+              ctx.quadraticCurveTo(-cavRx * 0.92, cavRy * 1.05, -cavRx, topY);
+              ctx.closePath();
+            }
+          };
+
+          ctx.save();
+          ctx.translate(mpx + profileFaceShiftPx * 0.92, mpy + exprMouthShiftY);
+          if (Math.abs(exprMouthTiltRad) > 0.0005) ctx.rotate(exprMouthTiltRad);
+          if (mouthKf) {
+            ctx.globalAlpha *= mouthKf.opacity;
+            ctx.translate(pivOffX + mouthKf.dx, pivOffY + mouthKf.dy);
+            if (Math.abs(mouthKf.rotationRad) > 0.0005) ctx.rotate(mouthKf.rotationRad);
+            if (Math.abs(mouthKf.sx - 1) > 0.001 || Math.abs(mouthKf.sy - 1) > 0.001) {
+              ctx.scale(mouthKf.sx, mouthKf.sy);
+            }
+            ctx.translate(-pivOffX, -pivOffY);
+          }
+          ctx.scale(
+            (hideFarEye ? 0.78 : 1.0) * exprMouthScaleX * customPoseMouthScaleX,
+            Math.max(0.76, exprMouthScaleY * customPoseMouthScaleY),
+          );
+          const cavGrad = ctx.createLinearGradient(0, -cavRy * 0.5, 0, cavRy * 1.1);
+          cavGrad.addColorStop(0, '#450A0A');
+          cavGrad.addColorStop(0.55, '#7F1D1D');
+          cavGrad.addColorStop(1, '#581C1C');
+          traceTalkingMouthPath();
+          ctx.fillStyle = cavGrad;
+          ctx.fill();
+          ctx.save();
+          traceTalkingMouthPath();
+          ctx.clip();
+          if (openAmt > 0.34 && !isRoundedViseme && visemeCode !== 'MBP') {
+            ctx.fillStyle = '#F8FAFC';
+            ctx.fillRect(-cavRx * 0.78, -cavRy * 0.48, cavRx * 1.56, Math.max(1.2, cavRy * 0.38));
+          }
+          if (openAmt > 0.42 && cavRy >= 2.8) {
+            ctx.fillStyle = '#FB7185';
+            ctx.beginPath();
+            ctx.ellipse(0, cavRy * 0.72, cavRx * 0.56, Math.max(1.2, cavRy * 0.38), 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+          traceTalkingMouthPath();
+          ctx.strokeStyle = lipOutlineColor;
+          ctx.lineWidth = lipLineW;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          const softenedMouthShapes = buckets.mouth.map((ms) => {
+            const mk = ms.kind ?? ms.type;
+            if (mk === 'rect') {
+              return { ...ms, kind: 'rounded_rect' as const, borderRadius: Math.min(ms.w ?? 8, ms.h ?? 6) * 0.45 };
+            }
+            return ms;
+          });
+          ctx.save();
+          ctx.translate(mpx + profileFaceShiftPx * 0.92, mpy + exprMouthShiftY);
+          if (Math.abs(exprMouthTiltRad) > 0.0005) ctx.rotate(exprMouthTiltRad);
+          ctx.scale(finalMouthScaleX, finalMouthScaleY);
+          ctx.translate(-mpx, -mpy);
+          drawBucket(softenedMouthShapes);
+          ctx.restore();
+        }
       }
     }
 
@@ -28120,6 +29575,8 @@ interface BackgroundPillSafeFitContext {
   allowParallaxWrap?: boolean;
   /** Indices rendered in interleaved `bg_mid_slice` passes so `back_mid` skips them cleanly (zero duplicates). */
   excludeIndices?: Set<number>;
+  /** Optional narration/word-timestamp context used by `atWord` reveal triggers on backgroundShapes */
+  wordTriggerCtx?: WordTriggerContext;
 }
 
 /**
@@ -28232,11 +29689,16 @@ function drawBackgroundCustomShapes(
     rimColor: string;
     isDaylight: boolean;
     enabled: boolean;
+    maxHazeAlpha?: number;
+    disableScreenHaze?: boolean;
+    contrastPreserve?: boolean;
+    onHazeDrawn?: (plane: 'far_to_mid' | 'mid_to_fg') => void;
   },
   renderLayerFilter: 'all' | 'back_mid' | 'mid_stage' | 'fg_cover' | 'hud_overlay' = 'all',
   stageLayoutCtx?: BackgroundPillSafeFitContext,
   volumetricOpts?: VolumetricShadingOptions,
   onlyIndices?: Set<number>,
+  sceneProgress = 0,
 ): void {
   if (!shapes || shapes.length === 0) return;
   const isPortraitCanvas = height >= width;
@@ -28314,17 +29776,39 @@ function drawBackgroundCustomShapes(
     if ((kind === 'rect' || kind === 'rounded_rect') && typeof sh.w === 'number' && typeof sh.h === 'number') {
       const rw = Math.abs(sh.w);
       const rh = Math.abs(sh.h);
+      const halfSpanX = rw * 0.5;
+      const halfSpanY = rh * 0.5;
+      const shAnchor = (sh as BlueprintCustomShape & { anchor?: string }).anchor;
+      const isCenteredZeroToHundredSpan =
+        (shAnchor === 'center' &&
+          x - halfSpanX >= -15 &&
+          x + halfSpanX <= 115 &&
+          (x + halfSpanX > 54 || y + halfSpanY > 54)) ||
+        (x >= 35 &&
+          x - halfSpanX >= -5 &&
+          x + halfSpanX <= 108 &&
+          x + halfSpanX > 54 &&
+          y >= -30 &&
+          y <= 110) ||
+        (y >= 35 &&
+          y - halfSpanY >= -5 &&
+          y + halfSpanY <= 108 &&
+          y + halfSpanY > 54 &&
+          x >= -30 &&
+          x <= 110);
       if (x + rw > maxExtentX) maxExtentX = x + rw;
       if (y + rh > maxExtentY) maxExtentY = y + rh;
       if (
-        x >= -15 &&
-        y >= -15 &&
-        x + rw <= 125 &&
-        y + rh <= 125 &&
-        ((x <= 2 && y > 2 && y + rh > 52) ||
-          (y <= 2 && x > 2 && x + rw > 52) ||
-          (x <= 2 && y <= 2 && rw >= 35 && rh >= 10) ||
-          (x >= 0 && y >= 0 && (x + rw > 54 || y + rh > 54)))
+        isCenteredZeroToHundredSpan ||
+        (shAnchor !== 'center' &&
+          x >= -15 &&
+          y >= -15 &&
+          x + rw <= 125 &&
+          y + rh <= 125 &&
+          ((x <= 2 && y > 2 && y + rh > 52) ||
+            (y <= 2 && x > 2 && x + rw > 52) ||
+            (x <= 2 && y <= 2 && rw >= 35 && rh >= 10) ||
+            (x >= 0 && y >= 0 && (x + rw > 54 || y + rh > 54))))
       ) {
         hasTopLeftEdgeBand = true;
       }
@@ -28389,9 +29873,11 @@ function drawBackgroundCustomShapes(
     maxBgDim <= 2.2;
   // Centered ONLY when multiple negative anchors or bounded centered span exist WITHOUT 0..100 edge bands
   // (never let a single off-edge cloud/hill at x:-5 shift an entire 0..100% background to bottom-right!)
+  const hasHighPosPctShape = maxCoordX >= 42 || maxCoordY >= 40;
   const isGenuinelyCenteredNeg =
     hasMeaningfulNegative &&
     !hasTopLeftEdgeBand &&
+    !(minCoordX >= -2 && hasHighPosPctShape) &&
     (negativeAnchorCount >= 2 || (maxCoordX <= 54 && maxCoordY <= 54));
   const usesCenteredCoords =
     !usesNormalizedUnitCoords &&
@@ -28590,6 +30076,8 @@ function drawBackgroundCustomShapes(
         !textMatchedTopLeftRects.has(i) &&
         !textMatchedCenterRects.has(i) &&
         !isLegacyCenteredSpan &&
+        rx <= 35 * pctUnit &&
+        rx + rw <= 105 * pctUnit &&
         ry >= 0 &&
         ry - rh * 0.5 < -5 * pctUnit &&
         ry + rh <= 105 * pctUnit;
@@ -28721,6 +30209,8 @@ function drawBackgroundCustomShapes(
         ? Math.max(0.5, Math.min(2.2, Math.min(width, height) / 720))
         : undefined,
     strokeScale: computeProportionalBgStrokeScale(width, height),
+    sceneProgress,
+    wordTriggerCtx: stageLayoutCtx?.wordTriggerCtx,
   };
   const dimScale = Math.min(Math.abs(drawOpts.scaleX), Math.abs(drawOpts.scaleY));
 
@@ -30313,7 +31803,11 @@ function drawBackgroundCustomShapes(
         isDaylight: parallaxHaze.isDaylight,
         plane: 'mid_to_fg',
         horizonColor: parallaxHaze.horizonColor,
+        maxHazeAlpha: parallaxHaze.maxHazeAlpha,
+        disableScreenHaze: parallaxHaze.disableScreenHaze,
+        contrastPreserve: parallaxHaze.contrastPreserve,
       });
+      parallaxHaze.onHazeDrawn?.('mid_to_fg');
     }
     drawDecorAwareRuns(ctx, sliceShapes, drawOpts);
     return;
@@ -30432,7 +31926,11 @@ function drawBackgroundCustomShapes(
           isDaylight: parallaxHaze.isDaylight,
           plane: 'far_to_mid',
           horizonColor: parallaxHaze.horizonColor,
+          maxHazeAlpha: parallaxHaze.maxHazeAlpha,
+          disableScreenHaze: parallaxHaze.disableScreenHaze,
+          contrastPreserve: parallaxHaze.contrastPreserve,
         });
+        parallaxHaze.onHazeDrawn?.('far_to_mid');
       }
       drawBandCachedOrDirect('mid', midShapes);
       if (midShapes.length > 0 && fgShapes.length > 0) {
@@ -30444,7 +31942,11 @@ function drawBackgroundCustomShapes(
           isDaylight: parallaxHaze.isDaylight,
           plane: 'mid_to_fg',
           horizonColor: parallaxHaze.horizonColor,
+          maxHazeAlpha: parallaxHaze.maxHazeAlpha,
+          disableScreenHaze: parallaxHaze.disableScreenHaze,
+          contrastPreserve: parallaxHaze.contrastPreserve,
         });
+        parallaxHaze.onHazeDrawn?.('mid_to_fg');
       }
       drawBandCachedOrDirect('fg', fgShapes);
       return;
@@ -32601,6 +34103,7 @@ function drawBlueprintProp2D(
           volumetricOpts,
           cameraOrbitDeg: volumetricOpts?.orbitDeg ?? cameraOrbitDeg,
           cameraPitchDeg: volumetricOpts?.pitchDeg,
+          sceneProgress,
         });
       }
     } else {
@@ -33033,6 +34536,7 @@ function drawBlueprintProp2D(
             volumetricOpts,
             cameraOrbitDeg: volumetricOpts?.orbitDeg ?? cameraOrbitDeg,
             cameraPitchDeg: volumetricOpts?.pitchDeg,
+            sceneProgress,
           });
           if (animateFrontBackTread && cb) {
             // Subtle rolling horizontal tread bars on front/back edge-on wheels
@@ -33071,6 +34575,7 @@ function drawBlueprintProp2D(
             volumetricOpts,
             cameraOrbitDeg: volumetricOpts?.orbitDeg ?? cameraOrbitDeg,
             cameraPitchDeg: volumetricOpts?.pitchDeg,
+            sceneProgress,
           });
         }
       }
@@ -39486,7 +40991,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
             safeLeftX: Math.round(width * (splitIsPortrait ? 0.045 : 0.035)),
             safeRightX: Math.round(width * (splitIsPortrait ? 0.955 : 0.965)),
             topBrandText: !shot.hideHud ? brandName : '',
+            wordTriggerCtx: {
+              narration: shot.narration,
+              durationSec:
+                typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+                  ? shot.durationSec
+                  : 4.5,
+              wordTimestamps: shot.wordTimestamps,
+            },
           },
+          undefined,
+          undefined,
+          sceneProgress,
         );
         ctx.restore();
       }
@@ -39632,6 +41148,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     rimColor: '#FFFBEB',
     rimIntensity: shot.rimLightIntensity ?? 0.72,
     isDaylight: true,
+    glowIntensity:
+      typeof shot.lighting?.glowIntensity === 'number' && Number.isFinite(shot.lighting.glowIntensity)
+        ? effectiveGlowIntensity
+        : undefined,
+    maxGlowAlpha: shot.lighting?.maxGlowAlpha,
+    preserveFlameCores: shot.lighting?.preserveFlameCores,
+    crispEdges: shot.lighting?.crispEdges,
   };
   const renderBgStage = (bgCtx: CanvasRenderingContext2D): ReturnType<typeof drawBlueprintBackground> => {
     bgCtx.save();
@@ -39701,8 +41224,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
             : undefined,
           clipDecorAboveY: !shot.hideCaption && shot.hideHud !== true ? height * 0.778 - 12 : undefined,
           excludeIndices: interleavedBgPlan.allIndices,
+          wordTriggerCtx: {
+            narration: shot.narration,
+            durationSec:
+              typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+                ? shot.durationSec
+                : 4.5,
+            wordTimestamps: shot.wordTimestamps,
+          },
         },
         bgVolumetricOpts,
+        undefined,
+        sceneProgress,
       );
       bgCtx.restore();
     }
@@ -39824,7 +41357,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     rimColor: sceneThreePointLighting.rimColor,
     rimIntensity: shot.lighting?.rimIntensity ?? shot.rimLightIntensity ?? 0.72,
     isDaylight: effectiveLighting.isDaylight,
+    glowIntensity:
+      typeof shot.lighting?.glowIntensity === 'number' && Number.isFinite(shot.lighting.glowIntensity)
+        ? effectiveGlowIntensity
+        : undefined,
+    maxGlowAlpha: shot.lighting?.maxGlowAlpha,
+    preserveFlameCores: shot.lighting?.preserveFlameCores,
+    crispEdges: shot.lighting?.crispEdges,
   };
+  let drewParallaxFarToMidHaze = false;
+  let drewParallaxMidToFgHaze = false;
 
   // True 2.5D multi-plane `backgroundShapes[]` split into:
   //   1) Back/Mid Pass (`parallaxSpeed < 0.8`) BEHIND characters/props
@@ -39878,6 +41420,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           rimColor: bgLighting.rimColor,
           isDaylight: bgLighting.isDaylight,
           enabled: !isPureWhiteBlankCanvas,
+          maxHazeAlpha: shot.lighting?.maxHazeAlpha,
+          disableScreenHaze: shot.lighting?.disableScreenHaze,
+          contrastPreserve: shot.lighting?.contrastPreserve,
+          onHazeDrawn: (plane) => {
+            if (plane === 'far_to_mid') drewParallaxFarToMidHaze = true;
+            if (plane === 'mid_to_fg') drewParallaxMidToFgHaze = true;
+          },
         },
         'back_mid',
         {
@@ -39897,12 +41446,22 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
             camFrame.cameraAngle === 'orbit360' ||
             /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
           excludeIndices: interleavedBgPlan.allIndices,
+          wordTriggerCtx: {
+            narration: shot.narration,
+            durationSec:
+              typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+                ? shot.durationSec
+                : 4.5,
+            wordTimestamps: shot.wordTimestamps,
+          },
         },
         sceneVolumetricOpts,
+        undefined,
+        sceneProgress,
       );
       pCtx.restore();
     };
-    const parallaxDofPx = Math.min(4.5, camFrame.dofBlurBgPx * 0.85);
+    const parallaxDofPx = shot.lighting?.crispEdges ? 0 : Math.min(4.5, camFrame.dofBlurBgPx * 0.85);
     if (parallaxDofPx > 0.45) {
       renderWithMobileSafeBlur(ctx, width, height, parallaxDofPx, renderParallaxBackMid);
     } else {
@@ -39931,15 +41490,24 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
 
   // 1c. Dynamic Shot Lighting Mood (`lightingMood`), Atmospheric Depth Haze (far -> mid), Volumetric Light Shafts & Ambient Effects
   //     Rendered strictly behind structured cards and bottom captions!
-  if (camFrame.depthHazeAlpha > 0.005) {
+  const stageFarToMidHazeAlpha = resolveStageDepthHazePassAlpha({
+    baseAlpha: camFrame.depthHazeAlpha,
+    alreadyDrawnInParallax: drewParallaxFarToMidHaze,
+    contrastPreserve: shot.lighting?.contrastPreserve,
+    maxHazeAlpha: shot.lighting?.maxHazeAlpha,
+  });
+  if (stageFarToMidHazeAlpha > 0.005) {
     drawStudioAtmosphericDepthHaze(ctx, {
       width,
       height,
-      depthHazeAlpha: camFrame.depthHazeAlpha,
+      depthHazeAlpha: stageFarToMidHazeAlpha,
       rimColor: effectiveLighting.rimColor,
       isDaylight: effectiveLighting.isDaylight,
       plane: 'far_to_mid',
       horizonColor: isPureWhiteBlankCanvas ? undefined : skyLightPalette.horizonColor,
+      maxHazeAlpha: shot.lighting?.maxHazeAlpha,
+      disableScreenHaze: shot.lighting?.disableScreenHaze,
+      contrastPreserve: shot.lighting?.contrastPreserve,
     });
   }
   drawLightingMoodAtmosphere({
@@ -40007,6 +41575,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     metallic: metallicAccent,
     topHeaderClearY,
     glowIntensity: effectiveGlowIntensity,
+    maxGlowAlpha: shot.lighting?.maxGlowAlpha,
   });
   if (shot.particleEmitters && shot.particleEmitters.length > 0) {
     ctx.save();
@@ -40020,6 +41589,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       accent: accentColor,
       opacityMultiplier: fgAlpha,
       topHeaderClearY,
+      glowIntensity: effectiveGlowIntensity,
+      maxGlowAlpha: shot.lighting?.maxGlowAlpha,
+      preserveFlameCores: shot.lighting?.preserveFlameCores,
     });
     ctx.restore();
   }
@@ -40382,6 +41954,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     isMoving: boolean;
     isAutoPromotedMount?: boolean;
     runtimeRotationDeg?: number;
+    runtimeScale?: number;
+    runtimeOpacity?: number;
     runtimeFlipX?: 1 | -1;
     attachedSocket?: BlueprintPropSocketName | 'entity';
     attachedHostDepthY?: number;
@@ -40889,6 +42463,43 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     if (!isMoving && Math.abs(px - preTravelPx) > 4) {
       displacementPx = Math.abs(px - preTravelPx);
     }
+    let propRuntimeRotationDeg: number | undefined;
+    let propRuntimeScale: number | undefined;
+    let propRuntimeOpacity: number | undefined;
+    if (Array.isArray(prop.keyframes) && prop.keyframes.length > 0 && !prop.attachTo && !prop.trajectory) {
+      const resolvedPropKfs: BlueprintEntityKeyframe[] = prop.keyframes.map((kf) => ({
+        ...kf,
+        ...(typeof kf.x === 'number' && Number.isFinite(kf.x)
+          ? { x: resolveJsonCoord(kf.x, width) ?? kf.x }
+          : {}),
+        ...(typeof kf.y === 'number' && Number.isFinite(kf.y)
+          ? { y: resolveJsonCoord(kf.y, height) ?? kf.y }
+          : {}),
+      }));
+      const pKfState = evaluateKeyframes(resolvedPropKfs, sceneProgress, {
+        x: px,
+        y: py,
+        scale: prop.scale ?? 1,
+        rotationDeg: prop.rotationDeg ?? 0,
+        opacity: 1,
+      });
+      px = pKfState.x;
+      py = pKfState.y;
+      propRuntimeScale = pKfState.scale;
+      propRuntimeRotationDeg = pKfState.rotationDeg;
+      propRuntimeOpacity = pKfState.opacity;
+    }
+    if (typeof prop.atWord === 'string' && prop.atWord.trim()) {
+      const propAtWordMul = evaluateAtWordOpacity(prop.atWord, sceneProgress, {
+        narration: shot.narration,
+        durationSec:
+          typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+            ? shot.durationSec
+            : 4.5,
+        wordTimestamps: shot.wordTimestamps,
+      });
+      propRuntimeOpacity = (propRuntimeOpacity ?? 1) * propAtWordMul;
+    }
     const isHorseMountProp =
       isQuadrupedProp && resolveQuadrupedSpecies(prop) === 'horse';
     const isCustomAnimalMount = isAnimalMountProp(prop);
@@ -41272,6 +42883,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       totalTravelDx,
       wheelSpinRad,
       isMoving,
+      ...(propRuntimeRotationDeg !== undefined ? { runtimeRotationDeg: propRuntimeRotationDeg } : {}),
+      ...(propRuntimeScale !== undefined ? { runtimeScale: propRuntimeScale } : {}),
+      ...(propRuntimeOpacity !== undefined ? { runtimeOpacity: propRuntimeOpacity } : {}),
     };
   });
 
@@ -41769,6 +43383,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     isCrowdHero: boolean;
     heroGapBoostPx: number;
     isAirborneChar: boolean;
+    useSkyFlightCorridor: boolean;
     isInWaterChar: boolean;
     isWalkOnWaterChar: boolean;
     isWalkingChar: boolean;
@@ -41819,6 +43434,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     travelStartFootY?: number;
     depthParallaxDx?: number;
     depthParallaxDy?: number;
+    runtimeOpacity?: number;
+    runtimeRotationDeg?: number;
   }
 
   const zOrderRank = (z?: BlueprintCharacterSpec['zLayer']) =>
@@ -42116,6 +43733,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       Boolean(charMotionEp.points && charMotionEp.points.length >= 2) ||
       (charFromX !== undefined && charToX !== undefined && Math.abs(charToX - charFromX) > 0.5);
     const hasCharTravelY = charMotionEp.hasTravelY;
+    const useSkyFlightCorridor = shouldClampCharacterToUpperFlightCorridor({
+      action: charSpec.action,
+      floating: charSpec.floating,
+      gravity: charSpec.gravity,
+      pose: charSpec.pose,
+      jsonCharY,
+      charFromY,
+      charToY,
+      canvasHeight: height,
+    });
     const isAirborneChar =
       charSpec.action === 'flying' ||
       charSpec.floating === true ||
@@ -42597,9 +44224,26 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       depthScaleMod *= Math.max(0.76, Math.min(1.18, zDepthScale));
     }
 
+    const authoredVisemes =
+      Array.isArray(charSpec.visemes) && charSpec.visemes.length > 0
+        ? charSpec.visemes
+        : Array.isArray(shot.visemes) && shot.visemes.length > 0
+          ? shot.visemes
+          : undefined;
+    const authoredVisemeSample =
+      isActiveSpeaker && authoredVisemes
+        ? evaluateAuthoredViseme(authoredVisemes, sceneProgress, localSec)
+        : null;
     const charDriver: DriverFrameOutput =
       isActiveSpeaker && isInsideVoicedSpeechWindow
-        ? driverState
+        ? authoredVisemeSample
+          ? {
+              ...driverState,
+              mouthOpenness: authoredVisemeSample.mouthOpenness,
+              viseme: authoredVisemeSample.viseme,
+              energyPulse: Math.max(driverState.energyPulse, authoredVisemeSample.mouthOpenness * 0.8),
+            }
+          : driverState
         : {
             ...driverState,
             mouthOpenness: 0,
@@ -42795,7 +44439,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       cameraOrbitDeg: camFrame.orbitDeg,
     });
     const effectiveUnitHeight = measureCharacterEffectiveUnitHeight(charSpec);
-    const availCharHeight = isAirborneChar
+    const availCharHeight = useSkyFlightCorridor
       ? Math.max(Math.min(200, Math.round(height * 0.35)), height * 0.48)
       : Math.max(Math.min(110, Math.round(height * 0.18)), charFootY - topSafeHeadY);
     const headCeilingScale = Math.max(0.45, availCharHeight / effectiveUnitHeight);
@@ -42876,7 +44520,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     const finalCharScale =
       carSeatedScaleOverride !== null
         ? carSeatedScaleOverride
-        : isAirborneChar
+        : useSkyFlightCorridor
           ? Math.min(targetScale, Math.max(1.05, widthCeilingScale * 1.12))
           : Math.min(
               targetScale,
@@ -43040,19 +44684,36 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         );
       if (someoneTalking && nonCrowdPeers.length > 0) {
         let bestOtherX: number | undefined;
-        let bestDx = Infinity;
-        for (const { c: peer, ci: pIdx } of nonCrowdPeers) {
-          const otherPos =
-            charPositions[pIdx] ||
-            peer.position ||
-            (pIdx === 0 ? 'left' : 'right');
-          const ox =
-            resolveJsonCoord(peer.x, width) ??
-            width * getDefaultLaneNormX(otherPos, pIdx, groundedCharIndices.length);
-          const dx = Math.abs(ox - cx);
-          if (dx > 8 && dx < bestDx) {
-            bestDx = dx;
-            bestOtherX = ox;
+        // Listeners prioritize facing directly toward the active speaker when present on stage
+        if (!isActiveSpeaker && activeSpeakerIndex >= 0 && activeSpeakerIndex < characters.length) {
+          const spPeer = characters[activeSpeakerIndex];
+          const spPos =
+            charPositions[activeSpeakerIndex] ||
+            spPeer.position ||
+            (activeSpeakerIndex === 0 ? 'left' : 'right');
+          const spX =
+            resolveJsonCoord(spPeer.x, width) ??
+            resolveJsonCoord(spPeer.fromX, width) ??
+            width * getDefaultLaneNormX(spPos, activeSpeakerIndex, groundedCharIndices.length);
+          if (Math.abs(spX - cx) > 8) {
+            bestOtherX = spX;
+          }
+        }
+        if (bestOtherX === undefined) {
+          let bestDx = Infinity;
+          for (const { c: peer, ci: pIdx } of nonCrowdPeers) {
+            const otherPos =
+              charPositions[pIdx] ||
+              peer.position ||
+              (pIdx === 0 ? 'left' : 'right');
+            const ox =
+              resolveJsonCoord(peer.x, width) ??
+              width * getDefaultLaneNormX(otherPos, pIdx, groundedCharIndices.length);
+            const dx = Math.abs(ox - cx);
+            if (dx > 8 && dx < bestDx) {
+              bestDx = dx;
+              bestOtherX = ox;
+            }
           }
         }
         if (bestOtherX !== undefined) {
@@ -43296,6 +44957,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       isCrowdHero,
       heroGapBoostPx: crowdLayoutMod.heroGapBoostPx,
       isAirborneChar,
+      useSkyFlightCorridor,
       isInWaterChar,
       isWalkOnWaterChar,
       isWalkingChar,
@@ -43463,8 +45125,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     }
   }
 
-  // 3) Upper-Sky Flight Corridor Guardrail: keep flying characters cleanly above grounded character heads!
-  const airborneSolved = solvedChars.filter((c) => c.isAirborneChar && !c.isInsideCar);
+  // 3) Upper-Sky Flight Corridor Guardrail: keep true sky flyers cleanly above grounded character heads
+  //    while leaving lower-stage floating/seated characters (e.g. `floating: true, y: 0.7`) at their authored ground Y!
+  const airborneSolved = solvedChars.filter((c) => c.useSkyFlightCorridor && !c.isInsideCar);
   if (airborneSolved.length > 0 && groundedSolved.length > 0) {
     const highestGroundHeadY = Math.min(...groundedSolved.map((g) => g.headTopY));
     for (const flyer of airborneSolved) {
@@ -43472,6 +45135,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       const corridorMaxY = Math.max(corridorMinY, Math.min(height * 0.45, highestGroundHeadY + 12));
       if (flyer.charFootY > corridorMaxY) {
         flyer.charFootY = corridorMaxY;
+        flyer.renderFootY = flyer.charFootY + (flyer.jumpLiftStageY ?? 0);
         flyer.headTopY = flyer.charFootY - flyer.headTopUnitsFromFoot * flyer.finalCharScale;
       }
     }
@@ -43504,6 +45168,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         );
       }
     }
+  }
+
+  // UNIVERSAL ENTITY KEYFRAMES PASS (characters):
+  // Runs after crowd layout & fromX->toX travel lock; no-op when `keyframes` is omitted or empty.
+  for (const sc of solvedChars) {
+    const rawCharKfs = sc.charSpec.keyframes;
+    if (!Array.isArray(rawCharKfs) || rawCharKfs.length === 0) continue;
+    const resolvedCharKfs: BlueprintEntityKeyframe[] = rawCharKfs.map((kf) => ({
+      ...kf,
+      ...(typeof kf.x === 'number' && Number.isFinite(kf.x)
+        ? { x: resolveJsonCoord(kf.x, width) ?? kf.x }
+        : {}),
+      ...(typeof kf.y === 'number' && Number.isFinite(kf.y)
+        ? { y: resolveJsonCoord(kf.y, height) ?? kf.y }
+        : {}),
+    }));
+    const cKfState = evaluateKeyframes(resolvedCharKfs, sceneProgress, {
+      x: sc.cx,
+      y: sc.charFootY,
+      scale: sc.finalCharScale,
+      rotationDeg: sc.effectiveCharSpec.rotationDeg ?? 0,
+      opacity: 1,
+    });
+    sc.cx = cKfState.x;
+    sc.charFootY = cKfState.y;
+    sc.renderFootY = cKfState.y + (sc.jumpLiftStageY ?? 0);
+    sc.finalCharScale = cKfState.scale;
+    sc.runtimeOpacity = cKfState.opacity;
+    sc.runtimeRotationDeg = cKfState.rotationDeg;
   }
 
   // CHARACTER-AWARE PROP FACE-CLEARANCE & Z-LAYER GUARDRAIL:
@@ -45298,6 +46991,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   for (const item of stageQueue) {
     if (item.kind === 'prop_behind' && item.rp) {
       const rp = item.rp;
+      if ((rp.runtimeOpacity ?? 1) <= 0.01) continue;
       const isDemotedOverlay = demotedFrontOverlayProps.has(rp);
       const propPhys = evaluateSquashStretchPhysics(rp.prop.physics, localSec, globalSec);
       const depthRefY = typeof rp.attachedHostDepthY === 'number' ? rp.attachedHostDepthY : rp.py;
@@ -45343,7 +47037,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         if (Math.abs(depthDx) > 0.05 || Math.abs(depthDy) > 0.05) {
           ctx.translate(depthDx, depthDy);
         }
-        ctx.globalAlpha *= fgAlpha;
+        ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
         if (!propInWater && rp.prop.floating !== true) {
           const largeShadowScale = Math.max(0.5, Math.min(2.2, rp.prop.scale ?? 1));
           drawStudioGroundContactShadow(ctx, {
@@ -45401,7 +47095,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         if (Math.abs(depthDx) > 0.05 || Math.abs(depthDy) > 0.05) {
           ctx.translate(depthDx, depthDy);
         }
-        ctx.globalAlpha *= fgAlpha;
+        ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
         const shouldDrawSmallGroundedShadow =
           (rp.isGroundedSurface ||
             (rp.py >= (minGroundHorizonFloorY ?? height * 0.648) &&
@@ -45446,8 +47140,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           y: rp.py,
           size: rp.propSize,
           prop:
-            typeof rp.runtimeRotationDeg === 'number'
-              ? { ...rp.prop, rotationDeg: rp.runtimeRotationDeg }
+            typeof rp.runtimeRotationDeg === 'number' || typeof rp.runtimeScale === 'number'
+              ? {
+                  ...rp.prop,
+                  ...(typeof rp.runtimeRotationDeg === 'number' ? { rotationDeg: rp.runtimeRotationDeg } : {}),
+                  ...(typeof rp.runtimeScale === 'number' ? { scale: rp.runtimeScale } : {}),
+                }
               : rp.prop,
           globalSec,
           localSec,
@@ -45494,6 +47192,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       }
     } else if (item.kind === 'prop_front' && item.rp) {
       const rp = item.rp;
+      if ((rp.runtimeOpacity ?? 1) <= 0.01) continue;
       const isAutoPromotedOverlay =
         Boolean(overlayVehicle && rp === overlayVehicle) ||
         Boolean(hasAnyInsideCounterChar && overlayCounter && rp === overlayCounter);
@@ -45537,7 +47236,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         if (Math.abs(depthDx) > 0.05 || Math.abs(depthDy) > 0.05) {
           ctx.translate(depthDx, depthDy);
         }
-        ctx.globalAlpha *= fgAlpha;
+        ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
         if (typeof item.clipTopY === 'number' && Number.isFinite(item.clipTopY)) {
           const sideClipHalfW = Math.max(width * 0.45, rp.propSize * Math.max(1, rp.prop.scale ?? 1) * 1.8);
           ctx.beginPath();
@@ -45564,7 +47263,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         if (Math.abs(depthDx) > 0.05 || Math.abs(depthDy) > 0.05) {
           ctx.translate(depthDx, depthDy);
         }
-        ctx.globalAlpha *= fgAlpha;
+        ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
         if (typeof item.clipTopY === 'number' && Number.isFinite(item.clipTopY)) {
           // Chariot / enclosed vehicle foreground side-panel pass: clip strictly below `seatTopY`
           // so the foreground side wall covers the rider's lower legs while keeping torso/head 100% unobstructed!
@@ -45611,8 +47310,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           y: rp.py,
           size: rp.propSize,
           prop:
-            typeof rp.runtimeRotationDeg === 'number'
-              ? { ...rp.prop, rotationDeg: rp.runtimeRotationDeg }
+            typeof rp.runtimeRotationDeg === 'number' || typeof rp.runtimeScale === 'number'
+              ? {
+                  ...rp.prop,
+                  ...(typeof rp.runtimeRotationDeg === 'number' ? { rotationDeg: rp.runtimeRotationDeg } : {}),
+                  ...(typeof rp.runtimeScale === 'number' ? { scale: rp.runtimeScale } : {}),
+                }
               : rp.prop,
           globalSec,
           localSec,
@@ -45673,6 +47376,14 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         allowParallaxWrap:
           camFrame.cameraAngle === 'orbit360' ||
           /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
+        wordTriggerCtx: {
+          narration: shot.narration,
+          durationSec:
+            typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+              ? shot.durationSec
+              : 4.5,
+          wordTimestamps: shot.wordTimestamps,
+        },
       };
       if (bgParallaxShared) {
         ctx.restore();
@@ -45708,6 +47419,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           midStageLayoutCtx,
           sceneVolumetricOpts,
           item.bgIndices,
+          sceneProgress,
         );
         ctx.restore();
         ctx.save();
@@ -45739,6 +47451,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           midStageLayoutCtx,
           sceneVolumetricOpts,
           item.bgIndices,
+          sceneProgress,
         );
       }
     } else if (item.kind === 'character' && item.sc) {
@@ -45810,7 +47523,21 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         ctx.translate(charDepthDx, charDepthDy);
       }
       ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = fgAlpha >= 0.999 && effectiveCharOpacity >= 0.999 ? 1 : baseStageAlpha * effectiveCharOpacity;
+      const charKfAlpha = typeof item.sc.runtimeOpacity === 'number' ? item.sc.runtimeOpacity : 1;
+      const charKfRotDeltaDeg =
+        typeof item.sc.runtimeRotationDeg === 'number'
+          ? item.sc.runtimeRotationDeg - (effectiveCharSpec.rotationDeg ?? 0)
+          : 0;
+      ctx.globalAlpha =
+        fgAlpha >= 0.999 && effectiveCharOpacity >= 0.999 && charKfAlpha >= 0.999
+          ? 1
+          : baseStageAlpha * effectiveCharOpacity * charKfAlpha;
+      if (Math.abs(charKfRotDeltaDeg) > 0.01) {
+        const charRotPivotY = charFootY - 82 * finalCharScale;
+        ctx.translate(cx, charRotPivotY);
+        ctx.rotate((charKfRotDeltaDeg * Math.PI) / 180);
+        ctx.translate(-cx, -charRotPivotY);
+      }
 
       if (carClipMetrics) {
         const { vx, vy, carUnit, halfW, beltY, roofY, isSuv, idleBounce, travelDir } = carClipMetrics;
@@ -46119,6 +47846,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         const a = anchorMap.get(fKey);
         const b = anchorMap.get(tKey);
         if (!a || !b) continue;
+        const hasConnTrim =
+          (typeof conn.drawStartT === 'number' && Number.isFinite(conn.drawStartT)) ||
+          (typeof conn.drawEndT === 'number' && Number.isFinite(conn.drawEndT));
+        const connTrimP = hasConnTrim
+          ? evaluateTrimPathProgress(sceneProgress, conn.drawStartT, conn.drawEndT)
+          : undefined;
         drawDynamicAnchorConnector(ctx, {
           x1: a.x,
           y1: a.y,
@@ -46131,6 +47864,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           opacity: (conn.opacity ?? 0.92) * fgAlpha,
           globalSec,
           lineDash: conn.lineDash,
+          ...(connTrimP !== undefined ? { trimProgress: connTrimP } : {}),
+          ...(conn.arrowHead === true
+            ? {
+                arrowHead: true,
+                headSize: typeof conn.headSize === 'number' && Number.isFinite(conn.headSize) ? conn.headSize : undefined,
+              }
+            : {}),
         });
       }
     }
@@ -46175,6 +47915,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           rimColor: bgLighting.rimColor,
           isDaylight: bgLighting.isDaylight,
           enabled: !isPureWhiteBlankCanvas,
+          maxHazeAlpha: shot.lighting?.maxHazeAlpha,
+          disableScreenHaze: shot.lighting?.disableScreenHaze,
+          contrastPreserve: shot.lighting?.contrastPreserve,
+          onHazeDrawn: (plane) => {
+            if (plane === 'far_to_mid') drewParallaxFarToMidHaze = true;
+            if (plane === 'mid_to_fg') drewParallaxMidToFgHaze = true;
+          },
         },
         'fg_cover',
         {
@@ -46184,8 +47931,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           allowParallaxWrap:
             camFrame.cameraAngle === 'orbit360' ||
             /^(?:orbit_?360|360_orbit)$/i.test(String(shot.cameraMove || '').trim()),
+          wordTriggerCtx: {
+            narration: shot.narration,
+            durationSec:
+              typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+                ? shot.durationSec
+                : 4.5,
+            wordTimestamps: shot.wordTimestamps,
+          },
         },
         sceneVolumetricOpts,
+        undefined,
+        sceneProgress,
       );
       fgCtx.restore();
     };
@@ -46418,6 +48175,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
 
       const placedWorldPillRects: Array<{ x: number; y: number; w: number; h: number; ownerIdx: number }> = [];
       const deferredNamePillDraws: Array<{
+        ownerIdx: number;
         pillName: string;
         worldCx: number;
         worldCy: number;
@@ -46567,10 +48325,33 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           worldPillY -= pillH + 4 * invCamScale;
         }
 
-        // Compute top safe margin once so both stagger and collision clamp cleanly below headers
+        // Compute top safe margin including ONLY active rendered top HUD, brand header, and top headline boxes
+        const maxTopHeadlineBotForWorld = topHeadlineExclusionBoxes.reduce(
+          (m, b) => (b && b.y < height * 0.34 ? Math.max(m, b.y + b.h) : m),
+          0,
+        );
+        const activeHeaderBotY = !_insideSplitPanel && !shot.hideHud
+          ? computeTopHeaderBottomY({
+              width,
+              height,
+              isPortrait,
+              shot,
+              topHeadlineExclusionBoxes,
+              brandName,
+              hasBrandLogo: Boolean(brandLogoImage || brandLogoUrl),
+            })
+          : 0;
         const topSafeScreenY =
-          !_insideSplitPanel && !shot.hideHud && topHeaderClearY > 0
-            ? Math.min(height * 0.22, topHeaderClearY + 4)
+          !_insideSplitPanel && !shot.hideHud
+            ? Math.min(
+                height * 0.36,
+                Math.max(
+                  height * 0.02,
+                  topHeaderClearY > 0 ? topHeaderClearY + 6 : 0,
+                  maxTopHeadlineBotForWorld > 0 ? maxTopHeadlineBotForWorld + 6 : 0,
+                  activeHeaderBotY > 0 ? activeHeaderBotY + 6 : 0,
+                ),
+              )
             : Math.max(8, height * 0.02);
         const minWorldPillY =
           camFrame.pivotY + (topSafeScreenY - camFrame.offsetY - camFrame.pivotY) * invCamScale;
@@ -46593,10 +48374,15 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           worldPillY = shiftedY;
         }
 
-        // Clamp inside top safe margin so pills never clip off the top edge of the stage
+        // Clamp inside top safe margin; if no headroom remains between the top title/header and character head,
+        // move pill below the character's feet/waterline instead of stamping directly over the top title.
         if (sc.charSpec.namePillPosition !== 'bottom') {
-          if (worldPillY < minWorldPillY && minWorldPillY + pillH <= sc.headTopY + dDy) {
-            worldPillY = minWorldPillY;
+          if (worldPillY < minWorldPillY) {
+            if (minWorldPillY + pillH <= sc.headTopY + dDy) {
+              worldPillY = minWorldPillY;
+            } else {
+              worldPillY = (sc.waterClipMetrics ? sc.waterClipMetrics.waterlineY : sc.charFootY) + dDy + 8 * invCamScale;
+            }
           }
         }
         placedWorldPillRects.push({ x: worldPillX, y: worldPillY, w: pillW, h: pillH, ownerIdx });
@@ -46604,6 +48390,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         // Defer actual paint until Step 4d-pills (after `4d. hud_overlay`, before `4e. speech bubbles`)
         // using the exact live camera matrix projection so UI cards/pills NEVER clip or hide character names!
         deferredNamePillDraws.push({
+          ownerIdx,
           pillName,
           worldCx: worldPillX + pillW * 0.5,
           worldCy: worldPillY + pillH * 0.5,
@@ -46695,6 +48482,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   const stashedDeferredNamePills = (
     ctx as CanvasRenderingContext2D & {
       __omniDeferredNamePills?: Array<{
+        ownerIdx: number;
         pillName: string;
         worldCx: number;
         worldCy: number;
@@ -46757,15 +48545,24 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
 
   // 4b-hybrid. Midground-to-Foreground atmospheric depth separation + arbitrary foreground custom layers (`zDepth >= 50`)
   //            Strictly rendered BENEATH Screen-Space Speech Bubbles & Caption HUD!
-  if (camFrame.depthHazeAlpha > 0.008) {
+  const stageMidToFgHazeAlpha = resolveStageDepthHazePassAlpha({
+    baseAlpha: camFrame.depthHazeAlpha,
+    alreadyDrawnInParallax: drewParallaxMidToFgHaze,
+    contrastPreserve: shot.lighting?.contrastPreserve,
+    maxHazeAlpha: shot.lighting?.maxHazeAlpha,
+  });
+  if (stageMidToFgHazeAlpha > 0.008) {
     drawStudioAtmosphericDepthHaze(ctx, {
       width,
       height,
-      depthHazeAlpha: camFrame.depthHazeAlpha,
+      depthHazeAlpha: stageMidToFgHazeAlpha,
       rimColor: effectiveLighting.rimColor,
       isDaylight: effectiveLighting.isDaylight,
       plane: 'mid_to_fg',
       horizonColor: isPureWhiteBlankCanvas ? undefined : skyLightPalette.horizonColor,
+      maxHazeAlpha: shot.lighting?.maxHazeAlpha,
+      disableScreenHaze: shot.lighting?.disableScreenHaze,
+      contrastPreserve: shot.lighting?.contrastPreserve,
     });
   }
   if (shot.layers && shot.layers.length > 0) {
@@ -46798,6 +48595,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       accent: accentColor,
       opacityMultiplier: fgAlpha,
       topHeaderClearY,
+      glowIntensity: effectiveGlowIntensity,
+      maxGlowAlpha: shot.lighting?.maxGlowAlpha,
+      preserveFlameCores: shot.lighting?.preserveFlameCores,
     });
     ctx.restore();
   }
@@ -46810,6 +48610,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       mood: effectiveLightingMood,
       globalSec,
       glowIntensity: effectiveGlowIntensity,
+      contrastPreserve: shot.lighting?.contrastPreserve,
     });
   }
   if (shot.ambientEffect === 'lightning') {
@@ -46826,14 +48627,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   }
 
   // 4c-fx. Lightweight 60fps directional camera Motion-Blur & optical Depth-of-Field edge softness
-  drawCinematicMotionBlurAndDofPostFx(ctx, {
-    width,
-    height,
-    camFrame,
-    globalSec,
-    accentColor,
-    isDaylight: effectiveLighting.isDaylight,
-  });
+  if (!shot.lighting?.crispEdges) {
+    drawCinematicMotionBlurAndDofPostFx(ctx, {
+      width,
+      height,
+      camFrame,
+      globalSec,
+      accentColor,
+      isDaylight: effectiveLighting.isDaylight,
+    });
+  }
 
   // 4c. Gentle optical studio lens vignette (skipped/ultra-light on white blank_canvas)
   const isLightBlankCanvas = bg === 'blank_canvas' && bgLighting.isDaylight;
@@ -46945,7 +48748,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         topBrandText: !shot.hideHud ? brandName : '',
         footerBrandText: !shot.hideHud ? String((shot as { footerHandle?: string }).footerHandle || '').trim() : '',
         clipDecorBelowY: !shot.hideHud && topHeaderClearY > 0 ? topHeaderClearY + 8 : undefined,
+        wordTriggerCtx: {
+          narration: shot.narration,
+          durationSec:
+            typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+              ? shot.durationSec
+              : 4.5,
+          wordTimestamps: shot.wordTimestamps,
+        },
       },
+      undefined,
+      undefined,
+      sceneProgress,
     );
   }
 
@@ -46975,26 +48789,164 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       ? Math.round(Math.max(bubbleSafeMinY + 56, _splitPanelSafeBounds.safeBottomY - 6))
       : Math.round(height * 0.76);
 
-  // 4d-pills. Screen-Space Character Name Pills (drawn AFTER `4d. hud_overlay` so UI cards/pills never hide or clip
-  // character names, strictly clamped inside safe viewport margins even during camera pan/zoom!).
+  const projectBoxToScreen = (b: StageAnnotationBox): StageAnnotationBox => {
+    const p1 = projectStageToScreen(b.x, b.y);
+    const p2 = projectStageToScreen(b.x + b.w, b.y + b.h);
+    const minX = Math.min(p1.x, p2.x);
+    const maxX = Math.max(p1.x, p2.x);
+    const minY = Math.min(p1.y, p2.y);
+    const maxY = Math.max(p1.y, p2.y);
+    return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+  };
+
+  const screenFaceObstacleBoxes: StageAnnotationBox[] = solvedChars.map((sc) => {
+    const charAccessories = (sc.charSpec as { accessories?: unknown }).accessories;
+    const hasHeadgear = Boolean(
+      sc.charSpec.headgear ||
+        (Array.isArray(charAccessories) &&
+          charAccessories.some((a: unknown) => /crown|pagdi|mukut|turban|hat|tiara/i.test(String(a)))),
+    );
+    const crownHeadroom = hasHeadgear ? Math.round(18 * sc.finalCharScale) : Math.round(4 * sc.finalCharScale);
+    const boxW = sc.estHalfW * 1.24;
+    return projectBoxToScreen({
+      x: sc.cx - boxW * 0.5,
+      y: sc.headTopY - crownHeadroom,
+      w: boxW,
+      h: Math.max(72, 76 * sc.finalCharScale + crownHeadroom),
+    });
+  });
+
+  // 4d-pills. Screen-Space Character Name Pills (drawn AFTER `4d. hud_overlay` and BEFORE `4e. speech bubbles`
+  // so pills never hit top titles, multi-line captions, footer handles, character faces, or sibling pills!).
   if (stashedDeferredNamePills && stashedDeferredNamePills.length > 0 && fgAlpha > 0.015) {
     const pillMarginX = Math.max(8, Math.round(width * 0.03));
-    const pillCaptionTopY =
+    let sharedPillSafeBottomY =
       _insideSplitPanel && _splitPanelSafeBounds
-        ? _splitPanelSafeBounds.safeBottomY
+        ? _splitPanelSafeBounds.safeBottomY - 6
         : shot.hideCaption === true
           ? height * 0.855
           : height * (isPortrait ? 0.785 : 0.78);
+    if (!_insideSplitPanel) {
+      if (!effHideCaptionForBounds && Number.isFinite(sceneCaptionBounds.captionTopY)) {
+        sharedPillSafeBottomY = Math.min(sharedPillSafeBottomY, sceneCaptionBounds.captionTopY - 10);
+      }
+      if (bottomHudTopY !== null && Number.isFinite(bottomHudTopY)) {
+        sharedPillSafeBottomY = Math.min(sharedPillSafeBottomY, bottomHudTopY - 10);
+      }
+      if (
+        typeof reservedBottomFooterTopY === 'number' &&
+        Number.isFinite(reservedBottomFooterTopY) &&
+        reservedBottomFooterTopY > height * 0.55
+      ) {
+        sharedPillSafeBottomY = Math.min(sharedPillSafeBottomY, reservedBottomFooterTopY - 10);
+      }
+    }
+    const activePillHeaderBotY =
+      _insideSplitPanel && _splitPanelSafeBounds
+        ? Math.round(Math.max(8, _splitPanelSafeBounds.safeTopY))
+        : !shot.hideHud
+          ? computeTopHeaderBottomY({
+              width,
+              height,
+              isPortrait,
+              shot,
+              topHeadlineExclusionBoxes,
+              brandName,
+              hasBrandLogo: Boolean(brandLogoImage || brandLogoUrl),
+            })
+          : 0;
+    const pillSafeTopScreenY =
+      _insideSplitPanel && _splitPanelSafeBounds
+        ? Math.round(Math.max(8, _splitPanelSafeBounds.safeTopY))
+        : !shot.hideHud
+          ? Math.min(
+              height * 0.36,
+              Math.max(
+                height * 0.02,
+                topHeaderClearY > 0 ? topHeaderClearY + 6 : 0,
+                activePillHeaderBotY > 0 ? activePillHeaderBotY + 6 : 0,
+              ),
+            )
+          : Math.max(8, Math.round(height * 0.02));
+    const pillCaptionTopY = Math.max(pillSafeTopScreenY + 24, sharedPillSafeBottomY);
+    const pillBoxesOverlap = (a: StageAnnotationBox, b: StageAnnotationBox, pad = 4) =>
+      a.x < b.x + b.w + pad &&
+      a.x + a.w + pad > b.x &&
+      a.y < b.y + b.h + pad &&
+      a.y + a.h + pad > b.y;
+    const finalRenderedPillBoxes: StageAnnotationBox[] = [];
+    const finalRenderedPillOwners: number[] = [];
+
     for (const pill of stashedDeferredNamePills) {
       const screenPos = projectStageToScreen(pill.worldCx, pill.worldCy);
       const minCx = Math.min(width * 0.5, pillMarginX + pill.screenPillW * 0.5);
       const maxCx = Math.max(width * 0.5, width - pillMarginX - pill.screenPillW * 0.5);
-      const minCy = Math.min(pillCaptionTopY, bubbleSafeMinY + pill.screenPillH * 0.5);
+      const minCy = Math.min(pillCaptionTopY, pillSafeTopScreenY + pill.screenPillH * 0.5);
       const maxCy = Math.max(minCy, pillCaptionTopY - pill.screenPillH * 0.5);
-      const clampedCx = Math.max(minCx, Math.min(maxCx, screenPos.x));
-      const clampedCy = Math.max(minCy, Math.min(maxCy, screenPos.y));
+      let clampedCx = Math.max(minCx, Math.min(maxCx, screenPos.x));
+      let clampedCy = Math.max(minCy, Math.min(maxCy, screenPos.y));
+
+      const makeBox = (cxPos: number, cyPos: number): StageAnnotationBox => ({
+        x: cxPos - pill.screenPillW * 0.5,
+        y: cyPos - pill.screenPillH * 0.5,
+        w: pill.screenPillW,
+        h: pill.screenPillH,
+      });
+
+      // Avoid top headline exclusion boxes & owner face box if pill was clamped downward into header/face
+      if (!_insideSplitPanel && !shot.hideHud && topHeadlineExclusionBoxes.length > 0) {
+        const hitHeader = topHeadlineExclusionBoxes.find((hb) => pillBoxesOverlap(makeBox(clampedCx, clampedCy), hb, 4));
+        if (hitHeader) {
+          const belowHeaderCy = Math.max(minCy, hitHeader.y + hitHeader.h + 6 + pill.screenPillH * 0.5);
+          const ownerFace = screenFaceObstacleBoxes[pill.ownerIdx];
+          if (belowHeaderCy <= maxCy && (!ownerFace || !pillBoxesOverlap(makeBox(clampedCx, belowHeaderCy), ownerFace, 4))) {
+            clampedCy = belowHeaderCy;
+          } else if (solvedChars[pill.ownerIdx]) {
+            const ownerSc = solvedChars[pill.ownerIdx];
+            const footScrY = stageToScreenY(
+              (ownerSc.waterClipMetrics ? ownerSc.waterClipMetrics.waterlineY : ownerSc.charFootY) +
+                (ownerSc.depthParallaxDy || 0),
+            );
+            clampedCy = Math.max(minCy, Math.min(maxCy, footScrY + 8 + pill.screenPillH * 0.5));
+          }
+        }
+      }
+
+      // Avoid overlapping sibling screen pills (try compact up/down/lateral offsets inside [minCy, maxCy])
+      const pillScreenPad = 6;
+      if (finalRenderedPillBoxes.some((pb) => pillBoxesOverlap(makeBox(clampedCx, clampedCy), pb, pillScreenPad))) {
+        const stepY = pill.screenPillH + pillScreenPad;
+        const stepX = Math.max(24, pill.screenPillW * 0.38);
+        const candidates: Array<[number, number]> = [
+          [clampedCx, clampedCy - stepY],
+          [clampedCx, clampedCy + stepY],
+          [clampedCx - stepX, clampedCy],
+          [clampedCx + stepX, clampedCy],
+          [clampedCx, clampedCy - stepY * 2],
+          [clampedCx, clampedCy + stepY * 2],
+        ];
+        for (const [txRaw, tyRaw] of candidates) {
+          const tx = Math.max(minCx, Math.min(maxCx, txRaw));
+          const ty = Math.max(minCy, Math.min(maxCy, tyRaw));
+          const box = makeBox(tx, ty);
+          const hitsSibling = finalRenderedPillBoxes.some((pb) => pillBoxesOverlap(box, pb, pillScreenPad));
+          const hitsHeader =
+            !_insideSplitPanel &&
+            !shot.hideHud &&
+            topHeadlineExclusionBoxes.some((hb) => pillBoxesOverlap(box, hb, 4));
+          if (!hitsSibling && !hitsHeader) {
+            clampedCx = tx;
+            clampedCy = ty;
+            break;
+          }
+        }
+      }
+
       const pillX = clampedCx - pill.screenPillW * 0.5;
       const pillY = clampedCy - pill.screenPillH * 0.5;
+      finalRenderedPillBoxes.push({ x: pillX, y: pillY, w: pill.screenPillW, h: pill.screenPillH });
+      finalRenderedPillOwners.push(pill.ownerIdx);
+
       ctx.save();
       ctx.globalAlpha = pill.alpha;
       ctx.font = `700 ${pill.screenFontPx}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
@@ -47015,6 +48967,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       );
       ctx.restore();
     }
+    if (finalRenderedPillBoxes.length > 0) {
+      placedScreenNamePillBoxes.length = 0;
+      placedScreenNamePillBoxes.push(...finalRenderedPillBoxes);
+      placedScreenNamePillOwners.length = 0;
+      placedScreenNamePillOwners.push(...finalRenderedPillOwners);
+    }
   }
 
   // 4e. Safe-Foreground Screen-Space Clamped Speech / Thought / Shout Bubbles
@@ -47023,33 +48981,6 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   if (fgAlpha > 0.015) {
     const bubbleSafeW = Math.max(120, bubbleSafeMaxX - bubbleSafeMinX);
     const bubbleSafeH = Math.max(72, bubbleSafeMaxY - bubbleSafeMinY);
-
-    const projectBoxToScreen = (b: StageAnnotationBox): StageAnnotationBox => {
-      const p1 = projectStageToScreen(b.x, b.y);
-      const p2 = projectStageToScreen(b.x + b.w, b.y + b.h);
-      const minX = Math.min(p1.x, p2.x);
-      const maxX = Math.max(p1.x, p2.x);
-      const minY = Math.min(p1.y, p2.y);
-      const maxY = Math.max(p1.y, p2.y);
-      return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
-    };
-
-    const screenFaceObstacleBoxes: StageAnnotationBox[] = solvedChars.map((sc) => {
-      const charAccessories = (sc.charSpec as { accessories?: unknown }).accessories;
-      const hasHeadgear = Boolean(
-        sc.charSpec.headgear ||
-          (Array.isArray(charAccessories) &&
-            charAccessories.some((a: unknown) => /crown|pagdi|mukut|turban|hat|tiara/i.test(String(a)))),
-      );
-      const crownHeadroom = hasHeadgear ? Math.round(18 * sc.finalCharScale) : Math.round(4 * sc.finalCharScale);
-      const boxW = sc.estHalfW * 1.24;
-      return projectBoxToScreen({
-        x: sc.cx - boxW * 0.5,
-        y: sc.headTopY - crownHeadroom,
-        w: boxW,
-        h: Math.max(72, 76 * sc.finalCharScale + crownHeadroom),
-      });
-    });
 
     const screenUpperBodyObstacleBoxes: StageAnnotationBox[] = solvedChars.map((sc) => {
       const crownHeadroom = Math.round(36 * sc.finalCharScale);

@@ -693,7 +693,8 @@ export type BlueprintCustomShapeKind =
   | 'ring'
   | 'wedge'
   | 'connector'
-  | 'image';
+  | 'image'
+  | 'group';
 
 export interface BlueprintShapeGradient {
   type: 'linear' | 'radial';
@@ -733,6 +734,8 @@ export interface BlueprintShapeMotion {
   durationSec?: number;
   easing?: BlueprintMotionEasing;
   drawStroke?: boolean;
+  /** When true, continuous/entrance motion clocks read total video elapsed time (`globalSec`) instead of resetting per shot cut */
+  useGlobalTime?: boolean;
 }
 
 export interface BlueprintCustomShape {
@@ -845,6 +848,20 @@ export interface BlueprintCustomShape {
   clipToPrevious?: boolean;
   /** Optional pseudo-3D extrusion depth multiplier in volumetric_25d mode (0 to disable, 0.2..2.0 scale) */
   extrudeDepth?: number;
+  /** Optional uniform scale multiplier (used by `kind: "group"` containers) */
+  scale?: number;
+  /** Optional nested child shapes rendered in local coordinates inside `kind: "group"` (max depth 4) */
+  children?: BlueprintCustomShape[];
+  /** Optional universal per-entity keyframes (0..1 shot progress) for deterministic transform & opacity animation */
+  keyframes?: BlueprintEntityKeyframe[];
+  /** Optional trim-path draw start progress (0..1) for `line`, `arc`, `path`, and `connector` shapes */
+  drawStartT?: number;
+  /** Optional trim-path draw end progress (0..1) for `line`, `arc`, `path`, and `connector` shapes */
+  drawEndT?: number;
+  /** Optional narration word/phrase that triggers this element to fade in smoothly over 0.25s */
+  atWord?: string;
+  /** Optional matching arrowhead drawn at the current tip when `p > 0.05` for `line`, `arc`, `path`, and `connector` shapes */
+  arrowHead?: boolean;
 }
 
 export type BlueprintBlendMode = 'source-over' | 'screen' | 'lighter' | 'multiply' | 'overlay';
@@ -1062,6 +1079,19 @@ export interface BlueprintPartKeyframe {
   scale?: number;
   scaleX?: number;
   scaleY?: number;
+  pivotX?: number;
+  pivotY?: number;
+  opacity?: number;
+  easing?: BlueprintMotionEasing;
+}
+
+export interface BlueprintEntityKeyframe {
+  /** Normalized shot progress (0..1) or percent (0..100) */
+  t: number;
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotationDeg?: number;
   opacity?: number;
   easing?: BlueprintMotionEasing;
 }
@@ -1158,6 +1188,8 @@ export interface BlueprintCharacterSpec {
   rotationDeg?: number;
   /** Optional easing curve for [fromX,fromY] -> [toX,toY] keyframe travel */
   travelEasing?: BlueprintMotionEasing;
+  /** Optional universal per-character keyframes (0..1 shot progress) */
+  keyframes?: BlueprintEntityKeyframe[];
   /** Optional symmetric eyebrow angle override in degrees (-25..25) */
   eyebrowAngle?: number;
   /** Optional eyelid openness multiplier (0..1.3; blended smoothly with automatic natural blinking) */
@@ -1252,6 +1284,16 @@ export interface BlueprintCharacterSpec {
   assetRef?: string;
   /** Standard JSON-ref alias for `assetRef` (accepts plain key, `characters/<key>`, or `#/assetLibrary/characters/<key>`) */
   $ref?: string;
+  /** Optional explicit lip-sync viseme timeline (`X`|`A`|`E`|`O`|`U`|`M`|`F`); defaults to RMS audio lip-sync when omitted */
+  visemes?: BlueprintVisemeKeyframe[];
+}
+
+export type BlueprintVisemeShape = 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F';
+
+export interface BlueprintVisemeKeyframe {
+  /** Timestamp as normalized shot progress `0..1` (or seconds `> 1` relative to shot start) */
+  t: number;
+  shape: BlueprintVisemeShape;
 }
 
 export type BlueprintPropType =
@@ -1373,6 +1415,10 @@ export interface BlueprintPropSpec {
   };
   /** Optional easing curve for [fromX,fromY] -> [toX,toY] keyframe travel */
   travelEasing?: BlueprintMotionEasing;
+  /** Optional universal per-prop keyframes (0..1 shot progress) */
+  keyframes?: BlueprintEntityKeyframe[];
+  /** Optional narration word/phrase that triggers this prop to fade in smoothly over 0.25s */
+  atWord?: string;
   layer?: BlueprintPropLayer;
   /** Optional fine-grained numeric Z-order (-100..200) for deterministic interleaving with characters & other props */
   zIndex?: number;
@@ -1499,6 +1545,7 @@ export type BlueprintMotionEasing =
   | 'bounce'
   | 'ease_out_cubic'
   | 'ease_in_out_cubic'
+  | 'ease_out_back'
   | 'spring_soft'
   | 'snappy_expo';
 
@@ -1730,6 +1777,16 @@ export interface BlueprintShotCustomOverride {
   customPropsData?: Record<string, unknown>;
 }
 
+export interface BlueprintWordTimingEntry {
+  word?: string;
+  text?: string;
+  startNorm?: number;
+  endNorm?: number;
+  startSec?: number;
+  endSec?: number;
+  t?: number;
+}
+
 export interface BlueprintHudBadgePositionConfig {
   show?: boolean;
   x?: number;
@@ -1738,6 +1795,8 @@ export interface BlueprintHudBadgePositionConfig {
 
 export interface BlueprintShotSpec {
   narration: string;
+  /** Optional per-word audio timing entries used by `atWord` element triggers (falls back to word-index proportion) */
+  wordTimestamps?: BlueprintWordTimingEntry[];
   durationSec?: number;
   /** Optional opt-in flag allowing TTS narration to stretch past authored durationSec (default: false) */
   autoExtendDuration?: boolean;
@@ -1840,6 +1899,18 @@ export interface BlueprintShotSpec {
     twoToneOpacity?: number;
     /** Mobile safety cap: apply full rim + 2-tone pass only to hero/speaker characters (max 2) */
     heroOnlyRim?: boolean;
+    /** Opt-in: protects deep dark shadows & crisp water/silhouettes against over-brightening atmospheric haze */
+    contrastPreserve?: boolean;
+    /** Optional hard cap (0..0.45) for studio atmospheric depth haze alpha */
+    maxHazeAlpha?: number;
+    /** Opt-in: skips the additive screen-blended radial horizon wash inside depth haze */
+    disableScreenHaze?: boolean;
+    /** Opt-in: preserves red -> orange -> yellow flame core separation by clamping stacked flame halos */
+    preserveFlameCores?: boolean;
+    /** Optional hard cap (0..1) on per-primitive ambient/spark/flame glow alpha */
+    maxGlowAlpha?: number;
+    /** Opt-in: keeps wave crests, strokes, and dark shadows crisp without extra DoF/rim blur */
+    crispEdges?: boolean;
   };
   ambientEffect?: BlueprintAmbientEffect;
   /** Studio directional rim-light intensity override (0..1.5, defaults ~0.65) */
@@ -1927,6 +1998,10 @@ export interface BlueprintShotSpec {
   speaker?: 'male' | 'female';
   /** Optional spoken character line kept distinct from narrator `narration` in v4.4 blueprints */
   dialogue?: string;
+  /** Optional lip-sync mode for active speaker (`rms_auto` default when `visemes[]` is omitted) */
+  lipSync?: 'rms_auto' | 'visemes';
+  /** Optional explicit shot-level lip-sync viseme timeline for the active speaker (`X`|`A`|`E`|`O`|`U`|`M`|`F`) */
+  visemes?: BlueprintVisemeKeyframe[];
   /** Optional high-level shot emotion keyword (`calm` | `fierce` | `determined` | `sorrow` | `joyful`) */
   emotion?: string;
   /** Optional shot/blueprint BGM mood hint (`epic_war` | `serene_flute` | `tense_mystery` | `triumphant`) */

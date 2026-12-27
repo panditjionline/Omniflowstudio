@@ -89,6 +89,7 @@ import {
   normalizeVoiceProfileAlias,
 } from './blueprintSchemaValidator';
 import { loadSavedVolumetricRenderMode } from './cinemaStyleStore';
+import { resolveEffectiveRenderModeParity } from './exportPipelineHelpers';
 import {
   alignTimelineAudioWithWhisperWasm,
   snapWordsToEnergyValleys,
@@ -3210,11 +3211,12 @@ export async function exportHighContrastCoverPng(params: {
         enableLowerThird: false,
         styleVariant,
         rich2dSceneEngineEnabled: true,
-        renderMode:
-          renderMode ??
-          storyboard.renderMode ??
-          storyboard.blueprintConfig?.renderMode ??
-          loadSavedVolumetricRenderMode(),
+        renderMode: resolveEffectiveRenderModeParity({
+          explicitRenderMode: renderMode,
+          docRenderMode: storyboard.renderMode,
+          blueprintConfigRenderMode: storyboard.blueprintConfig?.renderMode,
+          savedRenderMode: loadSavedVolumetricRenderMode(),
+        }),
       });
     } else {
       const hookTitle =
@@ -3554,11 +3556,12 @@ export async function exportBrowserNativeMp4(
   const aspectRatio: RenderAspectRatio =
     explicitAspectRatio || storyboard.format?.aspectRatio || '9:16';
 
-  const effectiveRenderMode: BlueprintRenderMode =
-    explicitRenderMode ??
-    storyboard.renderMode ??
-    storyboard.blueprintConfig?.renderMode ??
-    loadSavedVolumetricRenderMode();
+  const effectiveRenderMode: BlueprintRenderMode = resolveEffectiveRenderModeParity({
+    explicitRenderMode,
+    docRenderMode: storyboard.renderMode,
+    blueprintConfigRenderMode: storyboard.blueprintConfig?.renderMode,
+    savedRenderMode: loadSavedVolumetricRenderMode(),
+  });
 
   const dims = resolveBrowserExportDimensions(aspectRatio, resolution, fps, {
     width: customWidth,
@@ -3745,7 +3748,9 @@ export async function exportBrowserNativeMp4(
         console.warn('[OmniFlow Export] Failed to decode voiceover audioBlob:', err);
         return null;
       }),
-      bgmMode === 'upload_bgm' && bgmBlob
+      !(storyboard.audio?.bgmEnabled === false || storyboard.audio?.bgmMode === 'none') &&
+      bgmMode === 'upload_bgm' &&
+      bgmBlob
         ? decodeAudioBlobSafe(bgmBlob).catch((err) => {
             console.warn('[OmniFlow Export] Failed to decode uploaded BGM blob:', err);
             return null;
@@ -3862,7 +3867,13 @@ export async function exportBrowserNativeMp4(
         ? 'Free Voice (Offline Vocal Fallback)'
         : resolvedVoice.audioSourceLabel ||
           audioSourceLabel ||
-          (hasDecodedVoice ? 'Voiceover' : bgmMode !== 'none' ? 'BGM Only' : 'Silent Mode');
+          (hasDecodedVoice
+            ? 'Voiceover'
+            : bgmMode !== 'none' &&
+                storyboard.audio?.bgmEnabled !== false &&
+                storyboard.audio?.bgmMode !== 'none'
+              ? 'BGM Only'
+              : 'Silent Mode');
     const finalVoiceStatusState =
       hasDecodedVoice && hasAudibleAudioEnergy(voiceBuffer)
         ? recoveredViaOfflineFallback || resolvedVoice.voiceStatusState === 'fallback'
@@ -4218,12 +4229,19 @@ export async function exportBrowserNativeMp4(
         }))
       : undefined;
 
+    const isBgmExplicitlyOff =
+      storyboard.audio?.bgmEnabled === false ||
+      storyboard.audio?.bgmMode === 'none' ||
+      bgmMode === 'none';
+    const effectiveBgmMode: BgmMode = isBgmExplicitlyOff ? 'none' : bgmMode;
+
     // Master Audio Mix (0.25s lead-in + Broadcast Voice Polish + Per-Shot Crossfaded/6-Mood BGM + Auto-Ducked SFX)
     let masteredAudioBuffer: AudioBuffer | null = await buildMasterStudioAudioMix({
       voiceBuffer: polishedVoiceBuffer,
-      bgmMode,
-      bgmBlob,
-      decodedBgmBuffer,
+      bgmMode: effectiveBgmMode,
+      bgmEnabled: !isBgmExplicitlyOff,
+      bgmBlob: isBgmExplicitlyOff ? null : bgmBlob,
+      decodedBgmBuffer: isBgmExplicitlyOff ? null : decodedBgmBuffer,
       bgmStartSec: storyboard.audio?.bgmStartSec,
       masteringCurve: storyboard.audio?.masteringCurve,
       speechCadence: 1.0,
@@ -4233,7 +4251,7 @@ export async function exportBrowserNativeMp4(
       leadInSec: effectiveLeadInSec,
       visualPreset: brand.visualPreset,
       narrationText: storyboard.narration || scenes.map((s) => s.cleanNarration).join(' '),
-      shotBgmSegments,
+      shotBgmSegments: isBgmExplicitlyOff ? undefined : shotBgmSegments,
     });
 
     // Release raw intermediate AudioBuffers immediately before the frame-encode loop to cut mobile peak RAM
@@ -4640,7 +4658,9 @@ export async function exportBrowserNativeMp4(
                 frameIndex: attemptTotalFrames,
                 totalFrames: attemptTotalFrames,
                 message:
-                  bgmMode !== 'none'
+                  bgmMode !== 'none' &&
+                  storyboard.audio?.bgmEnabled !== false &&
+                  storyboard.audio?.bgmMode !== 'none'
                     ? `Encoding ${codecLabel} audio (0.25s lead-in + auto-ducked BGM)...`
                     : `Encoding & muxing ${codecLabel} audio track (0.25s lead-in)...`,
               });
@@ -5195,7 +5215,9 @@ export async function exportMasterAudioWav(params: {
 
   const [voiceBuffer, decodedBgmBuffer] = await Promise.all([
     decodeAudioBlobSafe(audioBlob).catch(() => null),
-    bgmMode === 'upload_bgm' && bgmBlob
+    !(storyboard.audio?.bgmEnabled === false || storyboard.audio?.bgmMode === 'none') &&
+    bgmMode === 'upload_bgm' &&
+    bgmBlob
       ? decodeAudioBlobSafe(bgmBlob).catch(() => null)
       : Promise.resolve(null),
   ]);
@@ -5265,12 +5287,15 @@ export async function exportMasterAudioWav(params: {
   const explicitShotSfx = collectExplicitShotSfxCues(scenes);
   const sfxCues = [...baseSfxCues, ...explicitShotSfx];
 
-  const effectiveBgmMode: BgmMode =
-    !polishedVoiceBuffer && bgmMode === 'none' ? 'auto_match' : bgmMode;
+  const isBgmExplicitlyOff =
+    storyboard.audio?.bgmEnabled === false ||
+    storyboard.audio?.bgmMode === 'none' ||
+    bgmMode === 'none';
+  const effectiveBgmMode: BgmMode = isBgmExplicitlyOff ? 'none' : bgmMode;
 
-  const hasPerShotAudioMood = scenes.some((sc) =>
-    Boolean(sc.scene?.customAnim?.blueprintShot?.audioMood),
-  );
+  const hasPerShotAudioMood =
+    !isBgmExplicitlyOff &&
+    scenes.some((sc) => Boolean(sc.scene?.customAnim?.blueprintShot?.audioMood));
   const shotBgmSegments = hasPerShotAudioMood
     ? scenes.map((sc) => ({
         startSec: sc.startSec,
@@ -5282,8 +5307,9 @@ export async function exportMasterAudioWav(params: {
   const masteredBuffer = await buildMasterStudioAudioMix({
     voiceBuffer: polishedVoiceBuffer,
     bgmMode: effectiveBgmMode,
-    bgmBlob,
-    decodedBgmBuffer,
+    bgmEnabled: !isBgmExplicitlyOff,
+    bgmBlob: isBgmExplicitlyOff ? null : bgmBlob,
+    decodedBgmBuffer: isBgmExplicitlyOff ? null : decodedBgmBuffer,
     bgmStartSec: storyboard.audio?.bgmStartSec,
     enableAutoSfx: enableAutoSfx || explicitShotSfx.length > 0,
     sfxCues,

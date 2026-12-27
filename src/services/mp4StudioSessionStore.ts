@@ -306,6 +306,85 @@ export function clearActiveMp4WorkspaceSnapshot(): void {
 }
 
 // ============================================================================
+// IndexedDB Auto-Save (Phase 4 — 10s Interval Mobile-Safe JSON Backup)
+// ============================================================================
+
+const AUTOSAVE_DB_NAME = 'mp4StudioAutoSaveDb';
+const AUTOSAVE_STORE_NAME = 'autosave_projects';
+const AUTOSAVE_RECORD_KEY = 'active_project';
+
+export interface AutoSavedProjectRecord {
+  id: string;
+  sessionId: string;
+  jsonText: string;
+  savedAt: number;
+  topicInput?: string;
+  aspectRatio?: RenderAspectRatio;
+  fps?: BrowserExportFps;
+}
+
+function openAutoSaveDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = window.indexedDB.open(AUTOSAVE_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(AUTOSAVE_STORE_NAME)) {
+        db.createObjectStore(AUTOSAVE_STORE_NAME, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open mp4StudioAutoSaveDb'));
+  });
+}
+
+export async function saveAutoSaveProjectJson(
+  payload: Omit<AutoSavedProjectRecord, 'id' | 'savedAt'> & { savedAt?: number },
+): Promise<number | null> {
+  const savedAt = payload.savedAt ?? Date.now();
+  try {
+    const db = await openAutoSaveDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(AUTOSAVE_STORE_NAME, 'readwrite');
+      tx.objectStore(AUTOSAVE_STORE_NAME).put({
+        id: AUTOSAVE_RECORD_KEY,
+        sessionId: payload.sessionId,
+        jsonText: payload.jsonText,
+        savedAt,
+        topicInput: payload.topicInput,
+        aspectRatio: payload.aspectRatio,
+        fps: payload.fps,
+      } satisfies AutoSavedProjectRecord);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return savedAt;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadAutoSaveProjectJson(): Promise<AutoSavedProjectRecord | null> {
+  try {
+    const db = await openAutoSaveDb();
+    const record = await new Promise<AutoSavedProjectRecord | null>((resolve, reject) => {
+      const tx = db.transaction(AUTOSAVE_STORE_NAME, 'readonly');
+      const req = tx.objectStore(AUTOSAVE_STORE_NAME).get(AUTOSAVE_RECORD_KEY);
+      req.onsuccess = () => resolve((req.result as AutoSavedProjectRecord | undefined) || null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
 // IndexedDB 1: mp4StudioSessionStore (Active Session Audio & Rendered MP4 Blobs)
 // ============================================================================
 

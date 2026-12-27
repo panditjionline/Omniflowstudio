@@ -11,9 +11,18 @@ import {
   resolveCustomArmShoulderPivot,
   resolveEntityMultiViewShapes,
   drawBlueprint2dScene,
+  evaluateKeyframes,
+  evaluateTrimPathProgress,
+  evaluateCustomShapeMotion,
+  sampleSvgPathPolylineMetrics,
+  evaluatePolylinePointAtProgress,
+  evaluateAuthoredViseme,
+  resolveAtWordNormalizedT,
+  evaluateAtWordOpacity,
 } from './blueprint2dSceneEngine';
 import {
   computeCinematicCameraFrame,
+  evaluateBlueprintEasing,
   resolveLightingMood,
   refineCloseUpCameraFrameForSubjectHead,
   resolveLightDirectionVector,
@@ -29,7 +38,16 @@ import {
 import { validateAndRepairStoryboardJson, createStarterStoryboard } from './mp4DirectorService';
 import { synthesizeParametricCharacterViews } from './parametricSynthesisEngine';
 import { createCompactAiBuilderContract } from './blueprintSchemaValidator';
-import { createSampleMasterBlueprintFile } from './cinemaStyleStore';
+import {
+  createSampleMasterBlueprintFile,
+  sanitizeBlueprintCustomShapes,
+  sanitizeEntityKeyframes,
+  sanitizeBlueprintVisemes,
+} from './cinemaStyleStore';
+import {
+  computeRmsAmplitudeEnvelope,
+  classifyRmsMouthOpenness,
+} from './lipSyncVisemeAnalyzer';
 import { DEFAULT_BRAND_PROFILE } from '../data/creatorPresets';
 import { drawBrowserMotionFrame } from './motionThemes';
 import type { DriverFrameOutput } from './animationDriverRegistry';
@@ -1990,6 +2008,1408 @@ test('Bug Fix Round 7B: lighting.lightDirectionDeg resolves properly and produce
   assert.ok(rightFourStop.every((g) => g.coords[0] < g.coords[2]), '0° 3-point opposite rim must sit on -X shadow edge');
   assert.ok(leftFourStop.every((g) => g.coords[0] > g.coords[2]), '180° 3-point opposite rim must sit on +X shadow edge');
 });
+
+test('Bug Fix Round 8A: partRole="neck" renders strictly behind torso/shirt by default, while explicit neck.zIndex > torso.zIndex is honored', () => {
+  const captureOrder = (neckZ?: number, torsoZ?: number) => {
+    const order: string[] = [];
+    let fillStyle: unknown = '#000000';
+    const noop = () => {};
+    const grad = { addColorStop() {} };
+    const ctx = {
+      save: noop,
+      restore: noop,
+      translate: noop,
+      rotate: noop,
+      scale: noop,
+      transform: noop,
+      setTransform: noop,
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      bezierCurveTo: noop,
+      quadraticCurveTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: noop,
+      rect: noop,
+      roundRect: noop,
+      clip: noop,
+      clearRect: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      fillText: noop,
+      strokeText: noop,
+      measureText: (t: string) => ({ width: t.length * 8 }),
+      drawImage: noop,
+      setLineDash: noop,
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      fill() {
+        const col = String(fillStyle).toLowerCase();
+        if (col === '#eab676') order.push('neck');
+        else if (col === '#1d4ed8') order.push('torso');
+      },
+      stroke: noop,
+      globalAlpha: 1,
+      get fillStyle() { return fillStyle; },
+      set fillStyle(v: unknown) { fillStyle = v; },
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      globalCompositeOperation: 'source-over',
+      lineCap: 'round',
+      lineJoin: 'round',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+    } as unknown as CanvasRenderingContext2D;
+
+    drawBlueprint2dScene({
+      ctx,
+      width: 720,
+      height: 1280,
+      shot: {
+        narration: 'Neck layering order check.',
+        durationSec: 4,
+        background: 'blank_canvas',
+        hideHud: true,
+        hideCaption: true,
+        characters: [
+          {
+            id: 'neck_hero',
+            x: 0.5,
+            y: 0.78,
+            style: 'custom',
+            showNamePill: false,
+            customShapes: [
+              { kind: 'rounded_rect', partRole: 'neck', x: 0, y: -46, w: 14, h: 24, fill: '#EAB676', ...(neckZ !== undefined ? { zIndex: neckZ } : {}) },
+              { kind: 'rounded_rect', partRole: 'torso', x: 0, y: -14, w: 50, h: 60, fill: '#1D4ED8', ...(torsoZ !== undefined ? { zIndex: torsoZ } : {}) },
+              { kind: 'circle', partRole: 'head', x: 0, y: -74, r: 24, fill: '#EAB676', zIndex: 12 },
+            ],
+          },
+        ],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: 0.4,
+      globalSec: 0.4,
+      sceneProgress: 0.2,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return order;
+  };
+
+  // Default omitted zIndex: neck MUST draw BEFORE torso!
+  const defaultOrder = captureOrder(undefined, undefined);
+  assert.ok(defaultOrder.includes('neck') && defaultOrder.includes('torso'));
+  assert.ok(defaultOrder.indexOf('neck') < defaultOrder.indexOf('torso'), `Expected neck before torso (default), got ${defaultOrder.join(' -> ')}`);
+
+  // Equal zIndex: neck MUST draw BEFORE torso!
+  const equalOrder = captureOrder(10, 10);
+  assert.ok(equalOrder.indexOf('neck') < equalOrder.indexOf('torso'), `Expected neck before torso (equal zIndex), got ${equalOrder.join(' -> ')}`);
+
+  // Explicit neck.zIndex > torso.zIndex: honors author intent!
+  const overrideOrder = captureOrder(20, 10);
+  assert.ok(overrideOrder.indexOf('neck') > overrideOrder.indexOf('torso'), `Expected explicit neck zIndex 20 after torso zIndex 10, got ${overrideOrder.join(' -> ')}`);
+});
+
+test('Bug Fix Round 8B: partKeyframes scaleY/rotationDeg on partRole="mouth" pivots around mouth local center (zero vertical jump)', () => {
+  type Mat = { a: number; b: number; c: number; d: number; e: number; f: number };
+  const mul = (m: Mat, n: Mat): Mat => ({
+    a: m.a * n.a + m.c * n.b,
+    b: m.b * n.a + m.d * n.b,
+    c: m.a * n.c + m.c * n.d,
+    d: m.b * n.c + m.d * n.d,
+    e: m.a * n.e + m.c * n.f + m.e,
+    f: m.b * n.e + m.d * n.f + m.f,
+  });
+  const apply = (m: Mat, x: number, y: number) => ({ x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f });
+
+  const renderWithKf = (partKeyframes?: Array<Record<string, unknown>>) => {
+    const stack: Mat[] = [];
+    let cur: Mat = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    let fillStyle: unknown = '#000000';
+    let mouthCenter: { x: number; y: number } | null = null;
+    let mouthMat: Mat | null = null;
+    const grad = { addColorStop() {} };
+    const noop = () => {};
+
+    const ctx = {
+      save() { stack.push({ ...cur }); },
+      restore() { cur = stack.pop() || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; },
+      translate(tx: number, ty: number) { cur = mul(cur, { a: 1, b: 0, c: 0, d: 1, e: tx, f: ty }); },
+      rotate(rad: number) {
+        const cs = Math.cos(rad); const sn = Math.sin(rad);
+        cur = mul(cur, { a: cs, b: sn, c: -sn, d: cs, e: 0, f: 0 });
+      },
+      scale(sx: number, sy: number) { cur = mul(cur, { a: sx, b: 0, c: 0, d: sy, e: 0, f: 0 }); },
+      transform(a: number, b: number, c: number, d: number, e: number, f: number) { cur = mul(cur, { a, b, c, d, e, f }); },
+      setTransform() { cur = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; },
+      getTransform() { return { ...cur }; },
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      bezierCurveTo: noop,
+      quadraticCurveTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: noop,
+      rect: noop,
+      roundRect: noop,
+      clip: noop,
+      clearRect: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      fillText: noop,
+      strokeText: noop,
+      measureText: (t: string) => ({ width: t.length * 8 }),
+      drawImage: noop,
+      setLineDash: noop,
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      fill() {
+        if (String(fillStyle).toLowerCase() === '#dc2626') {
+          mouthMat = { ...cur };
+          mouthCenter = apply(cur, 0, 0);
+        }
+      },
+      stroke: noop,
+      globalAlpha: 1,
+      get fillStyle() { return fillStyle; },
+      set fillStyle(v: unknown) { fillStyle = v; },
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      globalCompositeOperation: 'source-over',
+      lineCap: 'round',
+      lineJoin: 'round',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+    } as unknown as CanvasRenderingContext2D;
+
+    drawBlueprint2dScene({
+      ctx,
+      width: 720,
+      height: 1280,
+      shot: {
+        narration: 'Mouth local pivot check.',
+        durationSec: 4,
+        background: 'blank_canvas',
+        hideHud: true,
+        hideCaption: true,
+        characters: [
+          {
+            id: 'pivot_hero',
+            x: 0.5,
+            y: 0.78,
+            style: 'custom',
+            showNamePill: false,
+            ...(partKeyframes ? { partKeyframes } : {}),
+            customShapes: [
+              { kind: 'rounded_rect', partRole: 'torso', x: 0, y: -14, w: 46, h: 58, fill: '#334155', zIndex: 10 },
+              { kind: 'circle', partRole: 'head', x: 0, y: -74, r: 24, fill: '#FDBA74', zIndex: 12 },
+              { kind: 'ellipse', partRole: 'mouth', x: 0, y: -62, rx: 6, ry: 3, fill: '#DC2626', zIndex: 15 },
+            ],
+          },
+        ],
+      } as any,
+      driverState: { ...NEUTRAL_DRIVER, mouthOpenness: 0 },
+      localSec: 0.5,
+      globalSec: 0.5,
+      sceneProgress: 0.5,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return {
+      mouthCenter: mouthCenter as { x: number; y: number } | null,
+      mouthMat: mouthMat as Mat | null,
+    };
+  };
+
+  const base = renderWithKf();
+  const scaled = renderWithKf([{ t: 0.5, partRole: 'mouth', scaleY: 1.8, rotationDeg: 18 }]);
+  assert.ok(base.mouthCenter && scaled.mouthCenter && base.mouthMat && scaled.mouthMat);
+
+  // Mouth MUST stay anchored right at its own center (zero origin-based vertical jump!)
+  const jumpY = Math.abs(scaled.mouthCenter.y - base.mouthCenter.y);
+  const jumpX = Math.abs(scaled.mouthCenter.x - base.mouthCenter.x);
+  assert.ok(jumpY < 0.75, `Expected mouth Y center pinned during scaleY=1.8, jumped by ${jumpY.toFixed(2)}px`);
+  assert.ok(jumpX < 0.75, `Expected mouth X center pinned during rotationDeg=18, jumped by ${jumpX.toFixed(2)}px`);
+
+  // Verify scaleY=1.8 and rotationDeg=18 actually applied!
+  const baseScaleY = Math.hypot(base.mouthMat.c, base.mouthMat.d);
+  const scaledScaleY = Math.hypot(scaled.mouthMat.c, scaled.mouthMat.d);
+  assert.ok(scaledScaleY > baseScaleY * 1.65, `Expected mouth scaleY ~1.8x (${scaledScaleY.toFixed(2)} vs ${baseScaleY.toFixed(2)})`);
+  const rotRad = Math.atan2(scaled.mouthMat.b, scaled.mouthMat.a);
+  assert.ok(Math.abs(rotRad) > 0.25, `Expected mouth rotation ~18deg (0.31rad), got ${rotRad.toFixed(3)}rad`);
+});
+
+test('Bug Fix Round 8C: stroked-only arc mouth morphs smoothly into filled talking cavity with teeth/tongue while speaking and stays authored arc when closed', () => {
+  const renderArcMouth = (speaking: boolean, mouthOpenness: number) => {
+    let fillStyle: unknown = '#000000';
+    let strokeStyle: unknown = '#000000';
+    let arcStrokes = 0;
+    let cavityGradFills = 0;
+    let teethRectFills = 0;
+    let tongueFills = 0;
+    let mouthStrokes = 0;
+    const grad = { __isCav: true, addColorStop() {} };
+    const noop = () => {};
+
+    const ctx = {
+      save: noop,
+      restore: noop,
+      translate: noop,
+      rotate: noop,
+      scale: noop,
+      transform: noop,
+      setTransform: noop,
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      bezierCurveTo: noop,
+      quadraticCurveTo: noop,
+      arc() {
+        if (String(strokeStyle).toLowerCase() === '#7c2d12') arcStrokes++;
+      },
+      arcTo: noop,
+      ellipse: noop,
+      rect: noop,
+      roundRect: noop,
+      clip: noop,
+      clearRect: noop,
+      fillRect() {
+        if (String(fillStyle).toLowerCase() === '#f8fafc') teethRectFills++;
+      },
+      strokeRect: noop,
+      fillText: noop,
+      strokeText: noop,
+      measureText: (t: string) => ({ width: t.length * 8 }),
+      drawImage: noop,
+      setLineDash: noop,
+      createLinearGradient: (x0: number, _y0: number, x1: number, _y1: number) =>
+        x0 === 0 && x1 === 0 ? grad : { addColorStop() {} },
+      createRadialGradient: () => ({ addColorStop() {} }),
+      fill() {
+        if ((fillStyle as { __isCav?: boolean } | null)?.__isCav) cavityGradFills++;
+        if (String(fillStyle).toLowerCase() === '#fb7185') tongueFills++;
+      },
+      stroke() {
+        if (String(strokeStyle).toLowerCase() === '#7c2d12') mouthStrokes++;
+      },
+      globalAlpha: 1,
+      get fillStyle() { return fillStyle; },
+      set fillStyle(v: unknown) { fillStyle = v; },
+      get strokeStyle() { return strokeStyle; },
+      set strokeStyle(v: unknown) { strokeStyle = v; },
+      lineWidth: 1,
+      globalCompositeOperation: 'source-over',
+      lineCap: 'round',
+      lineJoin: 'round',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      font: '16px sans-serif',
+      textAlign: 'center',
+      textBaseline: 'middle',
+    } as unknown as CanvasRenderingContext2D;
+
+    drawBlueprint2dScene({
+      ctx,
+      width: 720,
+      height: 1280,
+      shot: {
+        narration: 'Talking arc mouth morph verification.',
+        durationSec: 4,
+        background: 'blank_canvas',
+        hideHud: true,
+        hideCaption: true,
+        activeSpeakerId: speaking ? 'arc_hero' : undefined,
+        characters: [
+          {
+            id: 'arc_hero',
+            x: 0.5,
+            y: 0.78,
+            style: 'custom',
+            action: speaking ? 'speaking' : 'idle',
+            showNamePill: false,
+            customShapes: [
+              { kind: 'rounded_rect', partRole: 'torso', x: 0, y: -14, w: 46, h: 58, fill: '#334155', zIndex: 10 },
+              { kind: 'circle', partRole: 'head', x: 0, y: -74, r: 24, fill: '#FDBA74', zIndex: 12 },
+              { kind: 'arc', partRole: 'mouth', cx: 0, cy: -64, r: 6, startDeg: 20, endDeg: 160, stroke: '#7C2D12', strokeWidth: 1.8, zIndex: 15 },
+            ],
+          },
+        ],
+      } as any,
+      driverState: { ...NEUTRAL_DRIVER, mouthOpenness, energyPulse: speaking ? 0.5 : 0 },
+      localSec: 0.4,
+      globalSec: 0.4,
+      sceneProgress: 0.3,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return { arcStrokes, cavityGradFills, teethRectFills, tongueFills, mouthStrokes };
+  };
+
+  const closed = renderArcMouth(false, 0);
+  assert.equal(closed.cavityGradFills, 0, 'Silent frame must keep authored arc (no cavity fill)');
+  assert.ok(closed.mouthStrokes >= 1, 'Silent frame must draw authored arc stroke');
+
+  const openTalk = renderArcMouth(true, 0.72);
+  assert.equal(openTalk.cavityGradFills, 1, 'Open speaking frame must morph stroked arc into 1 filled mouth cavity');
+  assert.equal(openTalk.teethRectFills - closed.teethRectFills, 1, 'Open speaking frame must add exactly 1 subtle clipped upper teeth band');
+  assert.equal(openTalk.tongueFills, 1, 'Open speaking frame must show subtle rosy lower tongue');
+  assert.equal(openTalk.mouthStrokes, 1, 'Open speaking frame must stroke cavity once (zero double-mouth overlap)');
+});
+
+test('Phase 1A-1: evaluateKeyframes handles empty fallback, clamping, partial inheritance, sorting, all 5 easings, and determinism', () => {
+  const base = { x: 100, y: 200, scale: 1, rotationDeg: 0, opacity: 1 };
+
+  // Empty / omitted falls back identically
+  assert.strictEqual(evaluateKeyframes(undefined, 0.5, base), base);
+  assert.strictEqual(evaluateKeyframes([], 0.5, base), base);
+
+  // Unsorted input & partial property inheritance
+  const unsorted = [
+    { t: 0.8, x: 500, easing: 'linear' as const },
+    { t: 0.2, x: 100, easing: 'linear' as const },
+  ];
+  const before = evaluateKeyframes(unsorted, 0.0, base);
+  const mid = evaluateKeyframes(unsorted, 0.5, base);
+  const after = evaluateKeyframes(unsorted, 1.0, base);
+  assert.equal(unsorted[0].t, 0.8, 'Caller array must not be mutated');
+  assert.equal(before.x, 100);
+  assert.ok(Math.abs(mid.x - 300) < 1e-9, `Expected mid.x ~ 300, got ${mid.x}`);
+  assert.equal(after.x, 500);
+  assert.equal(mid.y, 200);
+  assert.equal(mid.scale, 1);
+  assert.equal(mid.rotationDeg, 0);
+  assert.equal(mid.opacity, 1);
+
+  // Determinism across out-of-order frame stepping (60fps simulation)
+  const kfs = [
+    { t: 0, x: 0, y: 0, scale: 0.5, rotationDeg: 0, opacity: 0.2, easing: 'ease_in_out' as const },
+    { t: 1, x: 1000, y: 500, scale: 1.5, rotationDeg: 90, opacity: 1.0, easing: 'ease_in_out' as const },
+  ];
+  const t7a = evaluateKeyframes(kfs, 42 / 60, base);
+  const t2 = evaluateKeyframes(kfs, 12 / 60, base);
+  const t7b = evaluateKeyframes(kfs, 42 / 60, base);
+  assert.deepEqual(t7a, t7b, 'Same normalized t must produce identical state regardless of evaluation order');
+  assert.ok(t2.x < t7a.x);
+
+  // All 5 requested easings
+  for (const easing of ['linear', 'ease_in', 'ease_out', 'ease_in_out', 'ease_out_back'] as const) {
+    assert.equal(evaluateBlueprintEasing(0, easing), 0);
+    assert.equal(evaluateBlueprintEasing(1, easing), 1);
+  }
+  assert.ok(evaluateBlueprintEasing(0.5, 'ease_in') < 0.5);
+  assert.ok(evaluateBlueprintEasing(0.5, 'ease_out') > 0.5);
+  const backPeak = Math.max(
+    evaluateBlueprintEasing(0.55, 'ease_out_back'),
+    evaluateBlueprintEasing(0.65, 'ease_out_back'),
+    evaluateBlueprintEasing(0.75, 'ease_out_back'),
+  );
+  assert.ok(backPeak > 1.0, `ease_out_back must overshoot past 1.0, got ${backPeak}`);
+
+  // ease_out_back overshoot allowed on x/scale, clamped [0,1] on opacity
+  const overshootState = evaluateKeyframes(
+    [
+      { t: 0, x: 0, scale: 0, opacity: 0, easing: 'ease_out_back' },
+      { t: 1, x: 100, scale: 1, opacity: 1, easing: 'ease_out_back' },
+    ],
+    0.65,
+    base,
+  );
+  assert.ok(overshootState.x > 100, 'ease_out_back should overshoot x > 100');
+  assert.ok(overshootState.scale > 1, 'ease_out_back should overshoot scale > 1');
+  assert.equal(overshootState.opacity, 1, 'opacity must clamp cleanly to 1 during overshoot');
+});
+
+test('Phase 1A-2: sanitizeEntityKeyframes & sanitizeBlueprintCustomShapes preserve valid keyframes and omit empty ones', () => {
+  assert.equal(sanitizeEntityKeyframes(undefined), undefined);
+  assert.equal(sanitizeEntityKeyframes([]), undefined);
+  const clean = sanitizeEntityKeyframes([
+    { t: 0, x: 0.2, y: 0.5, scale: 0.8, rotationDeg: -15, opacity: 0.4, easing: 'ease_out_back' },
+    { t: 100, x: 0.8, y: 0.3, scale: 1.2, rotationDeg: 15, opacity: 1, easing: 'easeOut' },
+    { t: NaN, x: 999 },
+  ]);
+  assert.equal(clean?.length, 2);
+  assert.equal(clean?.[0].t, 0);
+  assert.equal(clean?.[0].easing, 'ease_out_back');
+  assert.equal(clean?.[1].t, 1);
+  assert.equal(clean?.[1].easing, 'ease_out');
+
+  const shapes = sanitizeBlueprintCustomShapes(
+    [
+      {
+        kind: 'badge',
+        x: 50,
+        y: 20,
+        text: 'LIVE',
+        keyframes: [
+          { t: 0, x: 20, opacity: 0, easing: 'linear' },
+          { t: 1, x: 80, opacity: 1, easing: 'linear' },
+        ],
+      },
+      { kind: 'circle', x: 10, y: 10, r: 5 },
+    ],
+    'background',
+  );
+  assert.equal(shapes?.length, 2);
+  assert.equal(shapes?.[0].keyframes?.length, 2);
+  assert.equal(shapes?.[1].keyframes, undefined);
+});
+
+test('Phase 1A-3: backgroundShapes/text/badge, prop, and character keyframes animate across t=0..1 while legacy motion stays intact', () => {
+  const sampleAt = (t: number) => {
+    const { ctx } = makeRecordingCtx();
+    const rectPositions = new Map<string, number>();
+    const propTextCenters: Array<{ x: number; alpha: number }> = [];
+    const stack: Array<[number, number, number, number]> = [];
+    let sx = 1;
+    let sy = 1;
+    let tx = 0;
+    let ty = 0;
+    const origSave = ctx.save.bind(ctx);
+    const origRestore = ctx.restore.bind(ctx);
+    const origTranslate = ctx.translate.bind(ctx);
+    const origScale = ctx.scale.bind(ctx);
+    const origFill = ctx.fill.bind(ctx);
+    ctx.save = () => {
+      stack.push([sx, sy, tx, ty]);
+      origSave();
+    };
+    ctx.restore = () => {
+      const prev = stack.pop();
+      if (prev) [sx, sy, tx, ty] = prev;
+      origRestore();
+    };
+    ctx.translate = (dx: number, dy: number) => {
+      tx += dx * sx;
+      ty += dy * sy;
+      origTranslate(dx, dy);
+    };
+    ctx.scale = (mx: number, my: number) => {
+      sx *= mx;
+      sy *= my;
+      origScale(mx, my);
+    };
+    ctx.fill = (...args: any[]) => {
+      const col = String(ctx.fillStyle).toLowerCase();
+      if (col === '#ff00aa' || col === '#00ccff' || col === '#22c55e' || col === '#f97316') {
+        if (!rectPositions.has(col)) rectPositions.set(col, tx);
+      }
+      if (col === '#eab308') {
+        propTextCenters.push({ x: tx, alpha: ctx.globalAlpha });
+      }
+      origFill(...(args as [any]));
+    };
+
+    drawBlueprint2dScene({
+      ctx,
+      width: 1080,
+      height: 1920,
+      shot: {
+        narration: 'Universal keyframes render check.',
+        durationSec: 2,
+        background: 'blank_canvas',
+        hideHud: true,
+        hideCaption: true,
+        backgroundShapes: [
+          {
+            kind: 'rounded_rect',
+            x: 20,
+            y: 30,
+            w: 10,
+            h: 6,
+            fill: '#FF00AA',
+            keyframes: [
+              { t: 0, x: 20, scale: 0.8, rotationDeg: 0, opacity: 0.3, easing: 'linear' },
+              { t: 1, x: 80, scale: 1.2, rotationDeg: 30, opacity: 1.0, easing: 'linear' },
+            ],
+          },
+          {
+            kind: 'badge',
+            x: 50,
+            y: 18,
+            text: 'STEP',
+            fill: '#00CCFF',
+            keyframes: [
+              { t: 0, x: 25, opacity: 0.4, easing: 'linear' },
+              { t: 1, x: 75, opacity: 1.0, easing: 'linear' },
+            ],
+          },
+        ],
+        props: [
+          {
+            type: 'custom',
+            x: 0.2,
+            y: 0.5,
+            scale: 1,
+            keyframes: [
+              { t: 0, x: 0.2, scale: 0.7, opacity: 0.3, easing: 'linear' },
+              { t: 1, x: 0.8, scale: 1.3, opacity: 1.0, easing: 'linear' },
+            ],
+            customShapes: [{ kind: 'circle', x: 0, y: 0, r: 22, fill: '#EAB308' }],
+          },
+        ],
+        characters: [
+          {
+            id: 'kf_char',
+            x: 0.3,
+            y: 0.8,
+            showNamePill: false,
+            keyframes: [
+              { t: 0, x: 0.25, opacity: 0.5, easing: 'linear' },
+              { t: 1, x: 0.75, opacity: 1.0, easing: 'linear' },
+            ],
+            customShapes: [
+              { kind: 'rounded_rect', partRole: 'torso', x: 0, y: -14, w: 46, h: 58, fill: '#22C55E', zIndex: 10 },
+              { kind: 'circle', partRole: 'head', x: 0, y: -74, r: 22, fill: '#F97316', zIndex: 12 },
+            ],
+            partKeyframes: [{ partRole: 'head', t: 0, rotationDeg: 10 }],
+          },
+        ],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: t * 2,
+      globalSec: t * 2,
+      sceneProgress: t,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return { rectPositions, propTextCenters };
+  };
+
+  const f0 = sampleAt(0);
+  const f5 = sampleAt(0.5);
+  const f1 = sampleAt(1);
+
+  // backgroundShape rounded_rect moved smoothly left -> center -> right
+  const r0 = f0.rectPositions.get('#ff00aa');
+  const r5 = f5.rectPositions.get('#ff00aa');
+  const r1 = f1.rectPositions.get('#ff00aa');
+  assert.ok(r0 !== undefined && r5 !== undefined && r1 !== undefined, 'Keyframed backgroundShape rounded_rect must render at t=0, 0.5, 1');
+  assert.ok(r0 < r5 && r5 < r1, `Expected backgroundShape X to advance monotonically (${r0} < ${r5} < ${r1})`);
+
+  // keyframed badge moved smoothly left -> center -> right
+  const b0 = f0.rectPositions.get('#00ccff');
+  const b5 = f5.rectPositions.get('#00ccff');
+  const b1 = f1.rectPositions.get('#00ccff');
+  assert.ok(b0 !== undefined && b5 !== undefined && b1 !== undefined, 'Keyframed badge must render at t=0, 0.5, 1');
+  assert.ok(b0 < b5 && b5 < b1, `Expected badge X to advance monotonically (${b0} < ${b5} < ${b1})`);
+
+  // keyframed prop moved smoothly and increased alpha
+  assert.ok(f0.propTextCenters.length >= 1 && f1.propTextCenters.length >= 1, 'Keyframed custom prop must render');
+  assert.ok(f0.propTextCenters[0].x < f5.propTextCenters[0].x && f5.propTextCenters[0].x < f1.propTextCenters[0].x, 'Keyframed prop X must advance monotonically');
+  assert.ok(f0.propTextCenters[0].alpha < f1.propTextCenters[0].alpha, 'Keyframed prop opacity must increase from t=0 to t=1');
+
+  // keyframed character torso moved smoothly left -> center -> right
+  const c0 = f0.rectPositions.get('#22c55e');
+  const c5 = f5.rectPositions.get('#22c55e');
+  const c1 = f1.rectPositions.get('#22c55e');
+  assert.ok(c0 !== undefined && c5 !== undefined && c1 !== undefined, 'Keyframed character torso must render at t=0, 0.5, 1');
+  assert.ok(c0 < c5 && c5 < c1, `Expected character X to advance monotonically (${c0} < ${c5} < ${c1})`);
+});
+
+test('Phase 1B-1: sanitizeBlueprintCustomShapes preserves kind="group" hierarchy up to depth 4 and keeps non-group shapes untouched', () => {
+  const mkDeep = (d: number): any =>
+    d > 5
+      ? { kind: 'circle', x: 1, y: 1, r: 4, fill: '#EF4444' }
+      : {
+          kind: 'group',
+          cx: 50,
+          cy: 50,
+          scale: d === 0 ? 1.25 : 0.95,
+          rotationDeg: 10,
+          opacity: 0.9,
+          children: [mkDeep(d + 1)],
+        };
+  const sanitized = sanitizeBlueprintCustomShapes(
+    [
+      mkDeep(0),
+      { kind: 'circle', x: 10, y: 10, r: 5, fill: '#38BDF8', scale: 2.5 },
+    ],
+    'background',
+  );
+  assert.equal(sanitized?.length, 2);
+  assert.equal(sanitized?.[0].kind, 'group');
+  assert.equal(sanitized?.[0].scale, 1.25);
+  assert.equal(sanitized?.[0].x, 50);
+  assert.equal(sanitized?.[0].y, 50);
+  // Non-group shape must not gain group-only scale or children
+  assert.equal((sanitized?.[1] as any).scale, undefined);
+  assert.equal((sanitized?.[1] as any).children, undefined);
+
+  // Depth walks: 0 -> 1 -> 2 -> 3 -> 4 (maxClipDepth = 4; depth 5 omitted)
+  let node: any = sanitized?.[0];
+  let maxDepthSeen = 0;
+  while (node && Array.isArray(node.children) && node.children.length > 0) {
+    maxDepthSeen++;
+    node = node.children[0];
+  }
+  assert.equal(maxDepthSeen, 4, `Expected nesting capped cleanly at depth 4, got ${maxDepthSeen}`);
+});
+
+test('Phase 1B-2: kind="group" propagates transform, opacity, keyframes, zIndex sorting, and clipMask inside backgroundShapes and customShapes', () => {
+  const sampleAt = (t: number) => {
+    const { ctx } = makeRecordingCtx();
+    const order: string[] = [];
+    const childPos = new Map<string, { x: number; y: number; alpha: number; sx: number }>();
+    const stack: Array<[number, number, number, number, number, number]> = [];
+    let a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+    const origSave = ctx.save.bind(ctx);
+    const origRestore = ctx.restore.bind(ctx);
+    const origTranslate = ctx.translate.bind(ctx);
+    const origScale = ctx.scale.bind(ctx);
+    const origRotate = ctx.rotate.bind(ctx);
+    const origFill = ctx.fill.bind(ctx);
+    const origFillRect = ctx.fillRect.bind(ctx);
+    ctx.save = () => { stack.push([a, b, c, d, e, f]); origSave(); };
+    ctx.restore = () => { const p = stack.pop(); if (p) [a, b, c, d, e, f] = p; origRestore(); };
+    ctx.translate = (dx: number, dy: number) => {
+      e += a * dx + c * dy;
+      f += b * dx + d * dy;
+      origTranslate(dx, dy);
+    };
+    ctx.scale = (mx: number, my: number) => {
+      a *= mx; b *= mx; c *= my; d *= my;
+      origScale(mx, my);
+    };
+    ctx.rotate = (rad: number) => {
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      const na = a * cos + c * sin;
+      const nb = b * cos + d * sin;
+      const nc = c * cos - a * sin;
+      const nd = d * cos - b * sin;
+      a = na; b = nb; c = nc; d = nd;
+      origRotate(rad);
+    };
+    const recordColor = (col: string) => {
+      if (['#111111', '#ff2288', '#00e5ff', '#22cc44', '#facc15', '#8b5cf6'].includes(col)) {
+        order.push(col);
+        if (!childPos.has(col)) {
+          childPos.set(col, { x: e, y: f, alpha: ctx.globalAlpha, sx: Math.hypot(a, b) });
+        }
+      }
+    };
+    ctx.fill = (...args: any[]) => {
+      recordColor(String(ctx.fillStyle).toLowerCase());
+      origFill(...(args as [any]));
+    };
+    ctx.fillRect = (rx: number, ry: number, rw: number, rh: number) => {
+      recordColor(String(ctx.fillStyle).toLowerCase());
+      origFillRect(rx, ry, rw, rh);
+    };
+
+    drawBlueprint2dScene({
+      ctx,
+      width: 1080,
+      height: 1920,
+      shot: {
+        narration: 'Phase 1B group render test',
+        durationSec: 2,
+        background: 'blank_canvas',
+        hideHud: true,
+        hideCaption: true,
+        backgroundShapes: [
+          { kind: 'circle', x: 50, y: 50, r: 8, fill: '#111111', zIndex: 1 },
+          {
+            kind: 'group',
+            cx: 30,
+            cy: 40,
+            scale: 1.0,
+            rotationDeg: 0,
+            opacity: 0.5,
+            zIndex: 5,
+            keyframes: [
+              { t: 0, x: 30, scale: 0.8, rotationDeg: 0, opacity: 0.4, easing: 'linear' },
+              { t: 1, x: 70, scale: 1.2, rotationDeg: 90, opacity: 1.0, easing: 'linear' },
+            ],
+            children: [
+              {
+                kind: 'rect',
+                x: 0,
+                y: 0,
+                w: 14,
+                h: 8,
+                fill: '#FF2288',
+                zIndex: 2,
+                clipMask: true,
+                clipChildren: [{ kind: 'circle', x: 0, y: 0, r: 6, fill: '#00E5FF' }],
+              },
+              {
+                kind: 'group',
+                x: 10,
+                y: 0,
+                scale: 1,
+                zIndex: 1,
+                children: [
+                  {
+                    kind: 'circle',
+                    x: 0,
+                    y: 0,
+                    r: 4,
+                    fill: '#22CC44',
+                    keyframes: [
+                      { t: 0, x: 0, easing: 'linear' },
+                      { t: 1, x: 5, easing: 'linear' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { kind: 'circle', x: 50, y: 50, r: 8, fill: '#FACC15', zIndex: 10 },
+        ],
+        props: [
+          {
+            type: 'custom',
+            x: 0.5,
+            y: 0.72,
+            scale: 1,
+            customShapes: [
+              {
+                kind: 'group',
+                cx: 0,
+                cy: 0,
+                rotationDeg: 0,
+                keyframes: [
+                  { t: 0, x: -20, easing: 'linear' },
+                  { t: 1, x: 20, easing: 'linear' },
+                ],
+                children: [{ kind: 'circle', x: 0, y: 0, r: 12, fill: '#8B5CF6' }],
+              },
+            ],
+          },
+        ],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: t * 2,
+      globalSec: t * 2,
+      sceneProgress: t,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return { order, childPos };
+  };
+
+  const f0 = sampleAt(0);
+  const f1 = sampleAt(1);
+
+  // zIndex order: #111111 (1) -> group (#22cc44 child z:1 -> #ff2288 clipMask z:2 -> #00e5ff clipChild) -> #facc15 (10)
+  const iBack = f0.order.indexOf('#111111');
+  const iGrpGreen = f0.order.indexOf('#22cc44');
+  const iGrpRect = f0.order.indexOf('#ff2288');
+  const iClipDot = f0.order.indexOf('#00e5ff');
+  const iFront = f0.order.indexOf('#facc15');
+  assert.ok(iBack >= 0 && iGrpGreen > iBack && iGrpRect > iGrpGreen && iClipDot > iGrpRect && iFront > iClipDot, `Expected exact zIndex + nested clipMask order, got ${JSON.stringify(f0.order)}`);
+
+  // Keyframed parent group moves child X right, scales up, increases opacity
+  const g0 = f0.childPos.get('#ff2288')!;
+  const g1 = f1.childPos.get('#ff2288')!;
+  assert.ok(g0.x < g1.x, `Group child X must advance (${g0.x} < ${g1.x})`);
+  assert.ok(g0.sx < g1.sx, `Group child scale must grow (${g0.sx} < ${g1.sx})`);
+  assert.ok(g0.alpha < g1.alpha, `Group child opacity must increase (${g0.alpha} < ${g1.alpha})`);
+
+  // Nested child inside group inside prop customShapes animates across t=0..1
+  const p0 = f0.childPos.get('#8b5cf6')!;
+  const p1 = f1.childPos.get('#8b5cf6')!;
+  assert.ok(p0.x < p1.x, `Group inside prop customShapes must animate X (${p0.x} < ${p1.x})`);
+});
+
+test('Phase 1C-1: evaluateTrimPathProgress and sanitizer preserve trim-path & useGlobalTime cleanly', () => {
+  assert.equal(evaluateTrimPathProgress(0.3), 1);
+  assert.equal(evaluateTrimPathProgress(0.1, 0.2, 0.8), 0);
+  assert.equal(evaluateTrimPathProgress(0.2, 0.2, 0.8), 0);
+  assert.ok(Math.abs(evaluateTrimPathProgress(0.5, 0.2, 0.8) - 0.5) < 1e-9);
+  assert.equal(evaluateTrimPathProgress(0.8, 0.2, 0.8), 1);
+  assert.equal(evaluateTrimPathProgress(1.0, 0.2, 0.8), 1);
+  assert.equal(evaluateTrimPathProgress(0.4, 0.5, 0.5), 0);
+  assert.equal(evaluateTrimPathProgress(0.6, 0.5, 0.5), 1);
+
+  const metrics = sampleSvgPathPolylineMetrics('M 0 0 L 100 0 L 100 100');
+  assert.ok(Math.abs(metrics.totalLength - 200) < 1e-6);
+  const mid = evaluatePolylinePointAtProgress(metrics.points, metrics.totalLength, 0.5)!;
+  assert.ok(Math.abs(mid.x - 100) < 1e-6 && Math.abs(mid.y - 0) < 1e-6);
+  const end = evaluatePolylinePointAtProgress(metrics.points, metrics.totalLength, 1)!;
+  assert.ok(Math.abs(end.x - 100) < 1e-6 && Math.abs(end.y - 100) < 1e-6);
+  assert.ok(Math.abs(end.angleRad - Math.PI * 0.5) < 1e-6);
+
+  const sanitized = sanitizeBlueprintCustomShapes([
+    {
+      kind: 'line',
+      x: 10,
+      y: 20,
+      x2: 80,
+      y2: 20,
+      drawStartT: -0.5,
+      drawEndT: 1.5,
+      arrowHead: true,
+      motion: { type: 'rotate', speed: 0.12, useGlobalTime: true },
+    },
+    { kind: 'line', x: 10, y: 40, x2: 80, y2: 40 },
+  ]);
+  assert.equal(sanitized?.[0].drawStartT, 0);
+  assert.equal(sanitized?.[0].drawEndT, 1);
+  assert.equal(sanitized?.[0].arrowHead, true);
+  assert.equal((sanitized?.[0].motion as any)?.useGlobalTime, true);
+  assert.equal(sanitized?.[1].drawStartT, undefined);
+  assert.equal(sanitized?.[1].drawEndT, undefined);
+  assert.equal(sanitized?.[1].arrowHead, undefined);
+});
+
+test('Phase 1C-2: Trim-path line/arc/path/connector animate progressively, draw arrowHead > 0.05, and reset setLineDash([])', () => {
+  const sampleAt = (t: number) => {
+    const rec = makeRecordingCtx();
+    const dashHistory: Array<{ dash: number[]; color: string }> = [];
+    const strokes: Array<{ color: string; dashAtStroke: number[]; arcs: number[] }> = [];
+    let currentDash: number[] = [];
+    let currentArcs: number[] = [];
+    const origSetLineDash = rec.ctx.setLineDash;
+    const origStroke = rec.ctx.stroke;
+    const origBeginPath = rec.ctx.beginPath;
+    const origArc = rec.ctx.arc;
+
+    rec.ctx.setLineDash = (d: number[]) => {
+      currentDash = Array.isArray(d) ? [...d] : [];
+      dashHistory.push({ dash: currentDash, color: String(rec.ctx.strokeStyle) });
+      origSetLineDash(d);
+    };
+    rec.ctx.beginPath = () => {
+      currentArcs = [];
+      origBeginPath();
+    };
+    rec.ctx.arc = (x: number, y: number, r: number, sa: number, ea: number, ccw?: boolean) => {
+      currentArcs.push(ea - sa);
+      origArc(x, y, r, sa, ea, ccw);
+    };
+    rec.ctx.stroke = (...args: any[]) => {
+      strokes.push({
+        color: String(rec.ctx.strokeStyle),
+        dashAtStroke: [...currentDash],
+        arcs: [...currentArcs],
+      });
+      (origStroke as (...a: any[]) => void)(...args);
+    };
+
+    drawBlueprint2dScene({
+      ctx: rec.ctx as unknown as CanvasRenderingContext2D,
+      width: 1080,
+      height: 1920,
+      shot: {
+        id: 'trim-test',
+        durationSec: 4,
+        background: 'void_studio',
+        backgroundShapes: [
+          {
+            kind: 'line',
+            x: 15,
+            y: 30,
+            x2: 85,
+            y2: 30,
+            stroke: '#22D3EE',
+            strokeWidth: 4,
+            drawStartT: 0.2,
+            drawEndT: 0.8,
+            arrowHead: true,
+          },
+          {
+            kind: 'arc',
+            cx: 50,
+            cy: 50,
+            r: 18,
+            startDeg: 0,
+            endDeg: 270,
+            stroke: '#FACC15',
+            strokeWidth: 4,
+            fill: 'none',
+            drawStartT: 0.2,
+            drawEndT: 0.8,
+            arrowHead: true,
+          },
+          {
+            kind: 'connector',
+            x: 20,
+            y: 70,
+            x2: 80,
+            y2: 70,
+            connectorStyle: 'curved',
+            stroke: '#F472B6',
+            strokeWidth: 4,
+            drawStartT: 0.2,
+            drawEndT: 0.8,
+            arrowHead: true,
+          },
+          {
+            kind: 'path',
+            x: 20,
+            y: 60,
+            d: 'M 0 0 Q 30 -12 60 0',
+            stroke: '#FB923C',
+            strokeWidth: 4,
+            fill: 'none',
+            drawStartT: 0.2,
+            drawEndT: 0.8,
+            arrowHead: true,
+          },
+          {
+            kind: 'line',
+            x: 15,
+            y: 80,
+            x2: 85,
+            y2: 80,
+            stroke: '#4ADE80',
+            strokeWidth: 4,
+          },
+        ],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: t * 4,
+      globalSec: t * 4,
+      sceneProgress: t,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+
+    return { dashHistory, strokes };
+  };
+
+  const f0 = sampleAt(0);
+  assert.equal(f0.strokes.filter((s) => s.color.toLowerCase() === '#22d3ee').length, 0, 'Trimmed line must not draw before drawStartT');
+  assert.equal(f0.strokes.filter((s) => s.color.toLowerCase() === '#facc15').length, 0, 'Trimmed arc must not draw before drawStartT');
+  assert.equal(f0.strokes.filter((s) => s.color.toLowerCase() === '#f472b6').length, 0, 'Trimmed connector must not draw before drawStartT');
+
+  const fMid = sampleAt(0.5);
+  const lineMid = fMid.strokes.filter((s) => s.color.toLowerCase() === '#22d3ee');
+  assert.equal(lineMid.length, 2, 'Line at p=0.5 should stroke trimmed line + solid arrowhead');
+  assert.ok(lineMid[0].dashAtStroke.length === 2 && Math.abs(lineMid[0].dashAtStroke[0] / lineMid[0].dashAtStroke[1] - 0.5) < 0.01);
+  assert.deepEqual(lineMid[1].dashAtStroke, [], 'Arrowhead stroke must have empty lineDash');
+
+  const connMid = fMid.strokes.filter((s) => s.color.toLowerCase() === '#f472b6');
+  assert.equal(connMid.length, 2, 'Connector at p=0.5 should stroke trimmed curve + solid arrowhead');
+  assert.ok(connMid[0].dashAtStroke.length === 2 && Math.abs(connMid[0].dashAtStroke[0] / connMid[0].dashAtStroke[1] - 0.5) < 0.01);
+  assert.deepEqual(connMid[1].dashAtStroke, []);
+
+  const arcMid = fMid.strokes.filter((s) => s.color.toLowerCase() === '#facc15');
+  assert.equal(arcMid.length, 2, 'Arc at p=0.5 should stroke half-sweep arc + solid arrowhead');
+  const expectedSweepMid = ((270 * Math.PI) / 180) * 0.5;
+  assert.ok(Math.abs(arcMid[0].arcs[0] - expectedSweepMid) < 0.02, `Expected ~${expectedSweepMid}, got ${arcMid[0].arcs[0]}`);
+
+  const pathMid = fMid.strokes.filter((s) => s.color.toLowerCase() === '#fb923c');
+  assert.equal(pathMid.length, 2, 'Path at p=0.5 should stroke trimmed path + solid arrowhead');
+  assert.ok(pathMid[0].dashAtStroke.length === 2 && Math.abs(pathMid[0].dashAtStroke[0] / pathMid[0].dashAtStroke[1] - 0.5) < 0.01);
+  assert.deepEqual(pathMid[1].dashAtStroke, [], 'Path arrowhead must have empty lineDash');
+
+  const plainLineMid = fMid.strokes.filter((s) => s.color.toLowerCase() === '#4ade80');
+  assert.equal(plainLineMid.length, 1);
+  assert.deepEqual(plainLineMid[0].dashAtStroke, [], 'Following non-trimmed line must NEVER inherit lineDash');
+
+  // Early p = (0.21 - 0.2) / 0.6 ≈ 0.0167 < 0.05 -> NO arrowhead yet
+  const fEarly = sampleAt(0.21);
+  assert.equal(fEarly.strokes.filter((s) => s.color.toLowerCase() === '#22d3ee').length, 1, 'No arrowhead when p <= 0.05');
+});
+
+test('Phase 1C-3: motion.useGlobalTime keeps rotation/pulse/entrance continuous across shot cuts', () => {
+  const globalRotShape = { motion: { type: 'rotate' as const, speed: 0.12, useGlobalTime: true } };
+  const localRotShape = { motion: { type: 'rotate' as const, speed: 0.12, useGlobalTime: false } };
+  const globalPulseShape = { motion: { type: 'pulse' as const, speed: 1.5, useGlobalTime: true } };
+  const localFadeShape = { motion: { type: 'fade_in' as const, durationSec: 1.0, useGlobalTime: true } };
+
+  // End of Shot 1: localSec = 3.0, globalSec = 3.0
+  const s1End = evaluateCustomShapeMotion(globalRotShape, 3.0, 3.0, 1, false, 'circle');
+  // Start of Shot 2 (cut!): localSec resets to 0.0, globalSec stays 3.0
+  const s2Start = evaluateCustomShapeMotion(globalRotShape, 0.0, 3.0, 1, false, 'circle');
+  assert.equal(s1End.rotAddRad, s2Start.rotAddRad, 'useGlobalTime: true must NOT reset rotation across shot cut');
+
+  // Explicitly local rotation resets to 0 on shot cut
+  const s2Local = evaluateCustomShapeMotion(localRotShape, 0.0, 3.0, 1, false, 'circle');
+  assert.equal(s2Local.rotAddRad, 0, 'useGlobalTime: false must reset rotation to 0 on shot cut');
+
+  // Pulse stays continuous with useGlobalTime: true
+  const p1 = evaluateCustomShapeMotion(globalPulseShape, 3.0, 3.0, 1, false, 'circle');
+  const p2 = evaluateCustomShapeMotion(globalPulseShape, 0.0, 3.0, 1, false, 'circle');
+  assert.equal(p1.scale, p2.scale);
+
+  // Entrance stays complete with useGlobalTime: true even when localSec resets to 0
+  const fadeAfterCut = evaluateCustomShapeMotion(localFadeShape, 0.0, 3.0, 1, false, 'rect');
+  assert.equal(fadeAfterCut.alphaMul, 1);
+});
+
+test('Phase 2-1: computeRmsAmplitudeEnvelope (60fps Float32Array) and classifyRmsMouthOpenness thresholds', () => {
+  // Build deterministic 1.0s mono PCM buffer @ 6000Hz: silence -> quiet -> loud -> silence
+  const sampleRate = 6000;
+  const pcm = new Float32Array(sampleRate);
+  for (let i = 0; i < sampleRate; i++) {
+    const t = i / sampleRate;
+    if (t < 0.25) pcm[i] = 0;
+    else if (t < 0.5) pcm[i] = 0.2 * Math.sin(2 * Math.PI * 220 * t);
+    else if (t < 0.75) pcm[i] = 0.9 * Math.sin(2 * Math.PI * 220 * t);
+    else pcm[i] = 0;
+  }
+  const fakeBuf = {
+    sampleRate,
+    length: pcm.length,
+    duration: 1.0,
+    getChannelData: () => pcm,
+  };
+  const env = computeRmsAmplitudeEnvelope(fakeBuf, 60);
+  assert.ok(env instanceof Float32Array, 'Must return Float32Array');
+  assert.equal(env.length, 60, '1.0s @ 60fps should produce 60 bins');
+  assert.equal(env[5], 0, 'Silence region must be 0');
+  const quietBin = env[24];
+  const loudBin = env[40];
+  assert.ok(quietBin > 0.1 && quietBin < 0.35, `Expected quiet normalized RMS, got ${quietBin}`);
+  assert.ok(loudBin > 0.85 && loudBin <= 1.0, `Expected loud normalized RMS near 1.0, got ${loudBin}`);
+  assert.ok(env[59] < loudBin * 0.25, 'Envelope must decay smoothly in trailing silence');
+
+  assert.equal(classifyRmsMouthOpenness(0.0).state, 'closed');
+  assert.equal(classifyRmsMouthOpenness(0.059).state, 'closed');
+  assert.equal(classifyRmsMouthOpenness(0.059).openness, 0);
+  assert.equal(classifyRmsMouthOpenness(0.15).state, 'slight');
+  assert.equal(classifyRmsMouthOpenness(0.45).state, 'medium');
+  assert.equal(classifyRmsMouthOpenness(0.85).state, 'wide');
+});
+
+test('Phase 2-2: sanitizeBlueprintVisemes and evaluateAuthoredViseme support X/A/E/O/U/M/F in normalized and seconds modes', () => {
+  const sanitized = sanitizeBlueprintVisemes([
+    { t: 0.6, shape: 'o' as any },
+    { t: 0, shape: 'X' },
+    { t: 0.2, shape: 'A' },
+    { t: 0.4, shape: 'E' },
+    { t: 0.75, shape: 'U' },
+    { t: 0.85, shape: 'M' },
+    { t: 0.92, shape: 'F' },
+    { t: 0.95, shape: 'INVALID' as any },
+  ])!;
+  assert.equal(sanitized.length, 7);
+  assert.equal(sanitized[0].shape, 'X');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.1, 0.4)?.viseme, 'rest');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.25, 1.0)?.viseme, 'aa');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.45, 1.8)?.viseme, 'ee');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.65, 2.6)?.shape, 'O');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.78, 3.1)?.shape, 'U');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.88, 3.5)?.viseme, 'mbp');
+  assert.equal(evaluateAuthoredViseme(sanitized, 0.95, 3.8)?.viseme, 'fv');
+
+  // Seconds mode (t > 1)
+  const secVis = [
+    { t: 0, shape: 'X' as const },
+    { t: 1.5, shape: 'A' as const },
+    { t: 3.0, shape: 'O' as const },
+  ];
+  assert.equal(evaluateAuthoredViseme(secVis, 0.5, 0.5)?.shape, 'X');
+  assert.equal(evaluateAuthoredViseme(secVis, 0.5, 2.0)?.shape, 'A');
+  assert.equal(evaluateAuthoredViseme(secVis, 0.5, 3.5)?.shape, 'O');
+  assert.equal(sanitizeBlueprintVisemes([]), undefined);
+});
+
+test('Phase 2-3: listeners auto-face the active speaker and remain calm while explicit facing is preserved', () => {
+  const sampleFacingScales = (shotCharacters: any[], activeId: string) => {
+    const rec = makeRecordingCtx();
+    const flips: number[] = [];
+    const origScale = rec.ctx.scale;
+    rec.ctx.scale = (sx: number, sy: number) => {
+      if (sx < 0 && sy > 0) flips.push(sx);
+      origScale(sx, sy);
+    };
+    drawBlueprint2dScene({
+      ctx: rec.ctx as unknown as CanvasRenderingContext2D,
+      width: 1080,
+      height: 1920,
+      shot: {
+        id: 'listener-facing-test',
+        durationSec: 4,
+        background: 'void_studio',
+        speakerCharacterId: activeId,
+        dialogue: 'Listen carefully!',
+        characters: shotCharacters,
+      } as any,
+      driverState: { ...NEUTRAL_DRIVER, mouthOpenness: 0.75, viseme: 'aa' },
+      localSec: 1.5,
+      globalSec: 1.5,
+      sceneProgress: 0.4,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return flips.length;
+  };
+
+  // Speaker on LEFT (x=0.18), Listener A in middle (x=0.52), Listener B on far right (x=0.84)
+  // Both listeners have omitted facing -> MUST face LEFT (sx < 0 flips!) toward speaker at x=0.18!
+  const flipsFacingLeftSpeaker = sampleFacingScales(
+    [
+      { id: 'spk', name: 'Speaker', x: 0.18, y: 0.76, action: 'talking', style: 'vector' },
+      { id: 'lisA', name: 'ListenerA', x: 0.52, y: 0.76, style: 'vector' },
+      { id: 'lisB', name: 'ListenerB', x: 0.84, y: 0.76, style: 'vector' },
+    ],
+    'spk',
+  );
+  // Move speaker to RIGHT (x=0.84) -> both listeners at 0.18 and 0.52 must face RIGHT (fewer sx < 0 flips!)
+  const flipsFacingRightSpeaker = sampleFacingScales(
+    [
+      { id: 'lisA', name: 'ListenerA', x: 0.18, y: 0.76, style: 'vector' },
+      { id: 'lisB', name: 'ListenerB', x: 0.52, y: 0.76, style: 'vector' },
+      { id: 'spk', name: 'Speaker', x: 0.84, y: 0.76, action: 'talking', style: 'vector' },
+    ],
+    'spk',
+  );
+  assert.ok(
+    flipsFacingLeftSpeaker > flipsFacingRightSpeaker,
+    `Listeners should flip left when speaker is on left (${flipsFacingLeftSpeaker} > ${flipsFacingRightSpeaker})`,
+  );
+
+  // Explicit facing must NEVER be overridden by auto-facing
+  const explicitFacingFlips = sampleFacingScales(
+    [
+      { id: 'spk', name: 'Speaker', x: 0.18, y: 0.76, action: 'talking', facing: 'right', style: 'vector' },
+      { id: 'lisA', name: 'ListenerA', x: 0.84, y: 0.76, facing: 'right', style: 'vector' },
+    ],
+    'spk',
+  );
+  assert.equal(explicitFacingFlips, 0, 'Explicit facing="right" must stay right even when speaker is on left');
+});
+
+test('Phase 3-1: resolveAtWordNormalizedT & evaluateAtWordOpacity handle English, Hindi, wordTimestamps, and missing words safely', () => {
+  const enCtx = { narration: 'Launch the rocket now!', durationSec: 4 };
+  assert.equal(resolveAtWordNormalizedT('launch', enCtx), 0);
+  assert.equal(resolveAtWordNormalizedT('rocket', enCtx), 0.5);
+  assert.equal(resolveAtWordNormalizedT('now', enCtx), 0.75);
+  assert.equal(resolveAtWordNormalizedT('nonexistent', enCtx), 0, 'Missing atWord must default to 0');
+
+  // Hindi/Devanagari punctuation stripping preserving matras
+  const hiCtx = { narration: 'आज भारत, भविष्य की ओर बढ़ रहा है।', durationSec: 4 };
+  const bharatT = resolveAtWordNormalizedT('भारत', hiCtx);
+  assert.ok(Math.abs(bharatT - 1 / 8) < 0.001, `Expected Hindi word ratio 1/8, got ${bharatT}`);
+  assert.equal(resolveAtWordNormalizedT('अज्ञात', hiCtx), 0);
+
+  // Explicit wordTimestamps override word-index proportion
+  const tsCtx = {
+    narration: 'One two three four',
+    durationSec: 4,
+    wordTimestamps: [
+      { word: 'One', startSec: 0 },
+      { word: 'two', startSec: 1.2 },
+      { word: 'three', startNorm: 0.65 },
+      { word: 'four', t: 0.85 },
+    ],
+  };
+  assert.ok(Math.abs(resolveAtWordNormalizedT('two', tsCtx) - 0.3) < 0.001);
+  assert.ok(Math.abs(resolveAtWordNormalizedT('three', tsCtx) - 0.65) < 0.001);
+  assert.ok(Math.abs(resolveAtWordNormalizedT('four', tsCtx) - 0.85) < 0.001);
+
+  // Hidden before wordT, smooth ease-in over 0.25s (0.0625 of 4s), full 1 after
+  assert.equal(evaluateAtWordOpacity('rocket', 0.49, enCtx), 0);
+  const midFade = evaluateAtWordOpacity('rocket', 0.5 + 0.125 / 4, enCtx);
+  assert.ok(midFade > 0.5 && midFade < 1, `Expected ease-out midpoint in (0.5, 1), got ${midFade}`);
+  assert.equal(evaluateAtWordOpacity('rocket', 0.5 + 0.3 / 4, enCtx), 1);
+  assert.equal(evaluateAtWordOpacity('missing', 0, enCtx), 1, 'Missing word must remain visible from start');
+});
+
+test('Phase 3-2: atWord hides background text/badges and props until triggered, and unmatched atWord stays visible', () => {
+  const renderShot = (progress: number) => {
+    const rec = makeRecordingCtx();
+    const drawnTexts: Array<{ text: string; alpha: number }> = [];
+    rec.ctx.fillText = (text: string) => {
+      drawnTexts.push({ text: String(text), alpha: rec.ctx.globalAlpha });
+    };
+    const origDraw = drawBlueprint2dScene;
+    origDraw({
+      ctx: rec.ctx as unknown as CanvasRenderingContext2D,
+      width: 1080,
+      height: 1920,
+      shot: {
+        id: 'phase3-atword-test',
+        durationSec: 4,
+        background: 'void_studio',
+        hideHud: true,
+        hideCaption: true,
+        narration: 'Launch the rocket now',
+        backgroundShapes: [
+          { kind: 'text', x: 50, y: 30, text: 'TRIGGERED_BADGE', fontSize: 32, atWord: 'rocket' },
+          { kind: 'text', x: 50, y: 40, text: 'ALWAYS_SAFE', fontSize: 32, atWord: 'not_in_script' },
+        ],
+        props: [
+          { type: 'trophy', id: 'word_trophy', x: 0.5, y: 0.65, scale: 1.0, atWord: 'rocket' },
+        ],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: progress * 4,
+      globalSec: progress * 4,
+      sceneProgress: progress,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return {
+      hasTriggered: drawnTexts.some((d) => d.text.includes('TRIGGERED_BADGE')),
+      triggeredAlpha: drawnTexts.find((d) => d.text.includes('TRIGGERED_BADGE'))?.alpha ?? 0,
+      hasSafe: drawnTexts.some((d) => d.text.includes('ALWAYS_SAFE')),
+    };
+  };
+
+  const before = renderShot(0.2);
+  assert.equal(before.hasTriggered, false, 'atWord badge must be hidden before wordT (0.5)');
+  assert.equal(before.hasSafe, true, 'Unmatched atWord badge must stay visible at start');
+
+  const fading = renderShot(0.515);
+  assert.equal(fading.hasTriggered, true, 'atWord badge must appear immediately once t >= wordT');
+  assert.ok(fading.triggeredAlpha > 0 && fading.triggeredAlpha < 0.9, `Expected mid-fade alpha, got ${fading.triggeredAlpha}`);
+
+  const after = renderShot(0.75);
+  assert.equal(after.hasTriggered, true);
+  assert.ok(after.triggeredAlpha >= 0.98, `Expected full alpha after fade-in, got ${after.triggeredAlpha}`);
+});
+
+test('Phase 3-3: animated clipMask evaluates keyframes before ctx.clip() and keeps parent-space clipChildren locked', () => {
+  const sampleMaskOps = (progress: number, maskShape: Record<string, unknown>) => {
+    const rec = makeRecordingCtx();
+    const trace: Array<{ op: string; args: unknown[] }> = [];
+    const wrap = (name: string) => {
+      const orig = (rec.ctx as any)[name];
+      (rec.ctx as any)[name] = (...args: unknown[]) => {
+        trace.push({ op: name, args });
+        if (typeof orig === 'function') return orig(...args);
+      };
+    };
+    wrap('translate');
+    wrap('scale');
+    wrap('clip');
+    wrap('fillText');
+
+    drawBlueprint2dScene({
+      ctx: rec.ctx as unknown as CanvasRenderingContext2D,
+      width: 1080,
+      height: 1920,
+      shot: {
+        id: 'phase3-clipmask-test',
+        durationSec: 4,
+        background: 'blank_canvas',
+        canvasBaseColor: '#0F172A',
+        hideHud: true,
+        hideCaption: true,
+        narration: 'Reveal demo',
+        backgroundShapes: [maskShape as any],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: progress * 4,
+      globalSec: progress * 4,
+      sceneProgress: progress,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    return trace;
+  };
+
+  // Sliding curtain mask: keyframes move x from 10 -> 50 while parent-space text stays at x=50, y=50
+  const curtainMask = {
+    kind: 'rect',
+    x: 50,
+    y: 50,
+    w: 40,
+    h: 30,
+    clipMask: true,
+    keyframes: [
+      { t: 0, x: 10, easing: 'linear' },
+      { t: 1, x: 50, easing: 'linear' },
+    ],
+    clipChildren: [
+      { kind: 'text', x: 50, y: 50, text: 'REVEALED', fontSize: 40, fill: '#FFFFFF' },
+    ],
+  };
+
+  const t0 = sampleMaskOps(0, curtainMask);
+  const textIdx0 = t0.findIndex((o) => o.op === 'fillText' && String(o.args[0]).includes('REVEALED'));
+  assert.ok(textIdx0 > 0, 'clipChildren text should render');
+  // Find the clipMask's own clip() (the last clip() before the child's outer clipRect clip() and text)
+  const clipsBeforeText0 = t0
+    .map((o, idx) => (o.op === 'clip' && idx < textIdx0 ? idx : -1))
+    .filter((idx) => idx >= 0);
+  assert.ok(clipsBeforeText0.length >= 2, `Expected outer + clipMask clip() calls, got ${clipsBeforeText0.length}`);
+  const maskClipIdx0 = clipsBeforeText0[clipsBeforeText0.length - 2];
+
+  // Verify transform before clipMask clip() translated to x=10% (108px), then inverted by -108px before child renders at x=50% (540px)
+  const beforeClipTx = t0.slice(0, maskClipIdx0).filter((o) => o.op === 'translate');
+  assert.ok(
+    beforeClipTx.some((o) => Math.abs(Number(o.args[0]) - 108) < 2),
+    `Expected mask keyframe translate ~108px before clip(), saw ${JSON.stringify(beforeClipTx)}`,
+  );
+  const betweenTx = t0.slice(maskClipIdx0 + 1, textIdx0).filter((o) => o.op === 'translate');
+  assert.ok(
+    betweenTx.some((o) => Math.abs(Number(o.args[0]) + 108) < 2),
+    `Expected inverse translate ~-108px after clip() for parent-space child, saw ${JSON.stringify(betweenTx)}`,
+  );
+
+  // Iris scale mask hitting scale=0 at t=0 must skip safely without singular matrix or clip
+  const irisMask = {
+    kind: 'circle',
+    x: 50,
+    y: 50,
+    r: 25,
+    clipMask: true,
+    keyframes: [
+      { t: 0, scale: 0, easing: 'linear' },
+      { t: 1, scale: 1, easing: 'linear' },
+    ],
+    clipChildren: [
+      { kind: 'text', x: 50, y: 50, text: 'IRIS', fontSize: 40, fill: '#FFFFFF' },
+    ],
+  };
+  const iris0 = sampleMaskOps(0, irisMask);
+  assert.equal(iris0.some((o) => o.op === 'fillText' && String(o.args[0]).includes('IRIS')), false);
+  const irisHalf = sampleMaskOps(0.5, irisMask);
+  const irisTextIdx = irisHalf.findIndex((o) => o.op === 'fillText' && String(o.args[0]).includes('IRIS'));
+  assert.ok(irisTextIdx > 0, 'Iris mask at t=0.5 should render child');
+  const irisClipsBeforeText = irisHalf
+    .map((o, idx) => (o.op === 'clip' && idx < irisTextIdx ? idx : -1))
+    .filter((idx) => idx >= 0);
+  assert.ok(irisClipsBeforeText.length >= 2, 'Expected outer + iris clipMask clip() calls');
+  const irisMaskClipIdx = irisClipsBeforeText[irisClipsBeforeText.length - 2];
+  const irisScaleBefore = irisHalf.slice(0, irisMaskClipIdx).filter((o) => o.op === 'scale');
+  assert.ok(irisScaleBefore.some((o) => Math.abs(Number(o.args[0]) - 0.5) < 0.05), 'Expected scale ~0.5 before clip()');
+  const irisScaleAfter = irisHalf.slice(irisMaskClipIdx + 1, irisTextIdx).filter((o) => o.op === 'scale');
+  assert.ok(irisScaleAfter.some((o) => Math.abs(Number(o.args[0]) - 2.0) < 0.08), 'Expected inverse scale ~2.0 after clip()');
+});
+
 
 
 
