@@ -28,9 +28,9 @@ export interface LightingMoodPresetDef {
 export const LIGHTING_MOOD_PRESETS: Record<GenreLightingMoodKey, LightingMoodPresetDef> = {
   sacred_warm: {
     keyColor: '#FDE68A',
-    keyOpacity: 0.14,
+    keyOpacity: 0.16,
     midColor: '#F59E0B',
-    midOpacity: 0.055,
+    midOpacity: 0.065,
     hazeColor: '#FCD34D',
     hazeOpacity: 0.15,
     rimColor: '#FBBF24',
@@ -38,14 +38,14 @@ export const LIGHTING_MOOD_PRESETS: Record<GenreLightingMoodKey, LightingMoodPre
     angleOffsetY: 0.16,
     scaleX: 0.72,
     scaleY: 0.34,
-    vignetteOpacity: 0.28,
+    vignetteOpacity: 0.26,
     skipBeam: false,
   },
   noir_cool: {
     keyColor: '#93C5FD',
-    keyOpacity: 0.11,
+    keyOpacity: 0.13,
     midColor: '#1E3A8A',
-    midOpacity: 0.06,
+    midOpacity: 0.065,
     hazeColor: '#38BDF8',
     hazeOpacity: 0.11,
     rimColor: '#60A5FA',
@@ -53,14 +53,14 @@ export const LIGHTING_MOOD_PRESETS: Record<GenreLightingMoodKey, LightingMoodPre
     angleOffsetY: 0.32,
     scaleX: 0.58,
     scaleY: 0.24,
-    vignetteOpacity: 0.42,
+    vignetteOpacity: 0.36,
     skipBeam: false,
   },
   neon_cyber: {
     keyColor: '#22D3EE',
-    keyOpacity: 0.12,
+    keyOpacity: 0.14,
     midColor: '#E879F9',
-    midOpacity: 0.055,
+    midOpacity: 0.06,
     hazeColor: '#38BDF8',
     hazeOpacity: 0.13,
     rimColor: '#22D3EE',
@@ -68,29 +68,29 @@ export const LIGHTING_MOOD_PRESETS: Record<GenreLightingMoodKey, LightingMoodPre
     angleOffsetY: 0.28,
     scaleX: 0.64,
     scaleY: 0.28,
-    vignetteOpacity: 0.34,
+    vignetteOpacity: 0.30,
     skipBeam: false,
   },
   daylight_soft: {
     keyColor: '#FFFBEB',
-    keyOpacity: 0.12,
+    keyOpacity: 0.13,
     midColor: '#FEF3C7',
-    midOpacity: 0.045,
+    midOpacity: 0.05,
     hazeColor: '#FFF7ED',
-    hazeOpacity: 0.2,
+    hazeOpacity: 0.19,
     rimColor: '#FDE68A',
     angleOffsetX: 0.34,
     angleOffsetY: 0.24,
     scaleX: 0.68,
     scaleY: 0.3,
-    vignetteOpacity: 0.12,
+    vignetteOpacity: 0.14,
     skipBeam: false,
   },
   dramatic_rim: {
     keyColor: '#FFF7ED',
-    keyOpacity: 0.13,
+    keyOpacity: 0.15,
     midColor: '#FB923C',
-    midOpacity: 0.05,
+    midOpacity: 0.055,
     hazeColor: '#F97316',
     hazeOpacity: 0.12,
     rimColor: '#FDBA74',
@@ -98,14 +98,14 @@ export const LIGHTING_MOOD_PRESETS: Record<GenreLightingMoodKey, LightingMoodPre
     angleOffsetY: 0.18,
     scaleX: 0.54,
     scaleY: 0.22,
-    vignetteOpacity: 0.44,
+    vignetteOpacity: 0.36,
     skipBeam: false,
   },
   flat_studio: {
     keyColor: '#FFFFFF',
-    keyOpacity: 0.04,
+    keyOpacity: 0.05,
     midColor: '#E2E8F0',
-    midOpacity: 0.02,
+    midOpacity: 0.025,
     hazeColor: '#F8FAFC',
     hazeOpacity: 0.06,
     rimColor: '#E2E8F0',
@@ -113,7 +113,7 @@ export const LIGHTING_MOOD_PRESETS: Record<GenreLightingMoodKey, LightingMoodPre
     angleOffsetY: 0.2,
     scaleX: 0.5,
     scaleY: 0.25,
-    vignetteOpacity: 0.06,
+    vignetteOpacity: 0.08,
     skipBeam: true,
   },
 };
@@ -228,6 +228,83 @@ export function getCachedMoodLinearGradient(
   }
   ctxCache.set(cacheKey, g);
   return g;
+}
+
+/**
+ * Per-context cached unit radial gradient (`(0,0,r0) -> (0,0,1)`) for zero-alloc 60fps
+ * subject auras, light pools, and soft radial depth separation on mobile MP4 exports.
+ */
+export function getCachedUnitRadialGradient(
+  ctx: CanvasRenderingContext2D,
+  cacheKey: string,
+  innerRadiusRatio: number,
+  stops: ReadonlyArray<[number, string]>,
+): CanvasGradient {
+  let ctxCache = lightingMoodGradientCache.get(ctx);
+  if (!ctxCache) {
+    ctxCache = new Map<string, CanvasGradient>();
+    lightingMoodGradientCache.set(ctx, ctxCache);
+  }
+  const existing = ctxCache.get(cacheKey);
+  if (existing) {
+    ctxCache.delete(cacheKey);
+    ctxCache.set(cacheKey, existing);
+    return existing;
+  }
+  const r0 = Math.max(0, Math.min(0.9, innerRadiusRatio));
+  const g = ctx.createRadialGradient(0, 0, r0, 0, 0, 1);
+  for (let i = 0; i < stops.length; i++) {
+    g.addColorStop(stops[i][0], stops[i][1]);
+  }
+  if (ctxCache.size >= MAX_MOOD_GRAD_CACHE_PER_CTX) {
+    const firstKey = ctxCache.keys().next().value;
+    if (firstKey) ctxCache.delete(firstKey);
+  }
+  ctxCache.set(cacheKey, g);
+  return g;
+}
+
+/**
+ * Subtle subject-centered volumetric radial aura drawn behind a hero character or prop
+ * to separate it cleanly from busy or dark backgrounds. Zero `ctx.filter`, zero strokes,
+ * reuses cached unit radial gradients across frames.
+ */
+export function drawSubjectRadialAura(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    cx: number;
+    cy: number;
+    radiusX: number;
+    radiusY: number;
+    color: string;
+    intensity?: number;
+  },
+): void {
+  const { cx, cy, radiusX, radiusY, color, intensity = 0.16 } = opts;
+  if (radiusX <= 4 || radiusY <= 4) return;
+  const safeHex = normalizeToHex6(color, '#FDE68A');
+  const peak = Math.max(0, Math.min(0.24, Math.round(intensity * 50) / 50));
+  if (peak <= 0.01) return;
+
+  const grad = getCachedUnitRadialGradient(
+    ctx,
+    `aura:${safeHex}:${peak.toFixed(2)}`,
+    0.06,
+    [
+      [0, withAlpha(safeHex, peak)],
+      [0.52, withAlpha(safeHex, peak * 0.36)],
+      [1, 'rgba(0,0,0,0)'],
+    ],
+  );
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  ctx.translate(cx, cy);
+  ctx.scale(radiusX, radiusY);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 export function resolveGenreLightingMoodPreset(
@@ -487,45 +564,75 @@ export function drawPracticalRoomLightPools(
   ctx.globalCompositeOperation = 'screen';
   for (let i = 0; i < lights.length; i++) {
     const l = lights[i];
-    // 1) Soft emitter glow radiating cleanly to 0 on all edges
-    const wallGrad = ctx.createRadialGradient(l.x, l.y, l.radius * 0.04, l.x, l.y, l.radius);
-    wallGrad.addColorStop(0, withAlpha(l.color, l.intensity));
-    wallGrad.addColorStop(0.45, withAlpha(l.color, l.intensity * 0.42));
-    wallGrad.addColorStop(1, withAlpha(l.color, 0));
+    const safeColor = normalizeToHex6(l.color, '#FDE68A');
+    const wallAlphaBucket = Math.round(Math.max(0, Math.min(0.6, l.intensity)) * 50) / 50;
+    // 1) Soft emitter glow radiating cleanly to 0 on all edges (reuses cached unit gradient)
+    const wallGrad = getCachedUnitRadialGradient(
+      ctx,
+      `poolW:${safeColor}:${wallAlphaBucket.toFixed(2)}`,
+      0.04,
+      [
+        [0, withAlpha(safeColor, wallAlphaBucket)],
+        [0.45, withAlpha(safeColor, wallAlphaBucket * 0.42)],
+        [1, 'rgba(0,0,0,0)'],
+      ],
+    );
+    ctx.save();
+    ctx.translate(l.x, l.y);
+    ctx.scale(l.radius, l.radius);
     ctx.fillStyle = wallGrad;
     ctx.beginPath();
-    ctx.arc(l.x, l.y, l.radius, 0, Math.PI * 2);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
     // 1b) Soft downward ambient wash connecting emitter smoothly to the room air/floor (zero hard polygon edges)
     const washCy = (l.y + horizonY) * 0.56;
     const washRx = l.kind === 'lamp' ? width * 0.30 : width * 0.34;
     const washRy = Math.max(48, Math.abs(horizonY - l.y) * 0.85);
-    const washR = Math.max(washRx, washRy);
-    const washAlpha = l.intensity * (l.kind === 'lamp' ? 0.46 : 0.40);
-    const washGrad = ctx.createRadialGradient(l.x, washCy, washR * 0.05, l.x, washCy, washR);
-    washGrad.addColorStop(0, withAlpha(l.color, washAlpha));
-    washGrad.addColorStop(0.6, withAlpha(l.color, washAlpha * 0.28));
-    washGrad.addColorStop(1, withAlpha(l.color, 0));
+    const washAlpha = Math.round(Math.max(0, Math.min(0.5, l.intensity * (l.kind === 'lamp' ? 0.46 : 0.40))) * 50) / 50;
+    const washGrad = getCachedUnitRadialGradient(
+      ctx,
+      `poolWash:${safeColor}:${washAlpha.toFixed(2)}`,
+      0.05,
+      [
+        [0, withAlpha(safeColor, washAlpha)],
+        [0.6, withAlpha(safeColor, washAlpha * 0.28)],
+        [1, 'rgba(0,0,0,0)'],
+      ],
+    );
+    ctx.save();
+    ctx.translate(l.x, washCy);
+    ctx.scale(washRx, washRy);
     ctx.fillStyle = washGrad;
     ctx.beginPath();
-    ctx.ellipse(l.x, washCy, washRx, washRy, 0, 0, Math.PI * 2);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
     // 2) Soft feathered floor bounce pool anchoring light onto the stage floor
     const poolRx = l.kind === 'lamp' ? width * 0.36 : width * 0.40;
     const poolRy = Math.max(24, floorH * (l.kind === 'lamp' ? 0.44 : 0.50));
     const poolY = horizonY + floorH * (l.kind === 'lamp' ? 0.34 : 0.4);
-    const poolR = Math.max(poolRx, poolRy);
-    const poolAlpha = l.intensity * (l.kind === 'lamp' ? 0.92 : 0.84);
-    const poolGrad = ctx.createRadialGradient(l.x, poolY, poolR * 0.06, l.x, poolY, poolR);
-    poolGrad.addColorStop(0, withAlpha(l.color, poolAlpha));
-    poolGrad.addColorStop(0.55, withAlpha(l.color, poolAlpha * 0.35));
-    poolGrad.addColorStop(1, withAlpha(l.color, 0));
+    const poolAlpha = Math.round(Math.max(0, Math.min(0.6, l.intensity * (l.kind === 'lamp' ? 0.92 : 0.84))) * 50) / 50;
+    const poolGrad = getCachedUnitRadialGradient(
+      ctx,
+      `poolF:${safeColor}:${poolAlpha.toFixed(2)}`,
+      0.06,
+      [
+        [0, withAlpha(safeColor, poolAlpha)],
+        [0.55, withAlpha(safeColor, poolAlpha * 0.35)],
+        [1, 'rgba(0,0,0,0)'],
+      ],
+    );
+    ctx.save();
+    ctx.translate(l.x, poolY);
+    ctx.scale(poolRx, poolRy);
     ctx.fillStyle = poolGrad;
     ctx.beginPath();
-    ctx.ellipse(l.x, poolY, poolRx, poolRy, 0, 0, Math.PI * 2);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -595,13 +702,13 @@ export function resolveCharacterPracticalLighting(
   return {
     ...base,
     keyColor: normalizeToHex6(bestPrimary.color, base.keyColor),
-    keyOpacity: Math.max(base.keyOpacity, bestPrimary.isWarm ? 0.2 : 0.17),
+    keyOpacity: Math.min(0.26, Math.max(base.keyOpacity, bestPrimary.isWarm ? 0.2 : 0.17)),
     rimColor: bestOpposite
       ? normalizeToHex6(bestOpposite.color, base.rimColor)
       : bestPrimary.isWarm
         ? '#93C5FD'
         : '#FDE68A',
-    rimOpacity: Math.max(base.rimOpacity, bestOpposite ? 0.28 : 0.22),
+    rimOpacity: Math.min(0.34, Math.max(base.rimOpacity, bestOpposite ? 0.28 : 0.22)),
     lightDir: base.lightDir.hasExplicit ? base.lightDir : lightDir,
   };
 }

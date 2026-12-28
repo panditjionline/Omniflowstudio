@@ -1,5 +1,8 @@
 import { drawBlueprint2dScene } from '../../services/blueprint2dSceneEngine';
-import { validateAndAutoFixBlueprint } from '../../services/blueprintSchemaValidator';
+import {
+  validateAndAutoFixBlueprint,
+  type BlueprintPreflightReport,
+} from '../../services/blueprintSchemaValidator';
 import type { BlueprintShotSpec } from '../../services/mp4DirectorService';
 import {
   listMp4HistoryProjects,
@@ -30,6 +33,7 @@ export interface ParsedJsonSceneResult {
   error?: string;
   blueprintTitle: string;
   scenes: JsonSceneClipData[];
+  preflight?: BlueprintPreflightReport;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -198,8 +202,10 @@ export function parseOmniFlowJsonToSceneClips(
   // Case 1: Standard Master Blueprint (`shots[]`)
   if (Array.isArray(root.shots) && root.shots.length > 0) {
     let fixedBlueprint = root;
+    let preflightReport: BlueprintPreflightReport | undefined;
     try {
       const validation = validateAndAutoFixBlueprint(trimmed);
+      preflightReport = validation.preflight;
       if (
         validation.fixedObject &&
         Array.isArray(validation.fixedObject.shots) &&
@@ -274,7 +280,12 @@ export function parseOmniFlowJsonToSceneClips(
       };
     });
 
-    return { ok: true, blueprintTitle, scenes };
+    return {
+      ok: true,
+      blueprintTitle,
+      scenes,
+      ...(preflightReport ? { preflight: preflightReport } : {}),
+    };
   }
 
   // Case 2: MP4 Studio Storyboard (`scenes[]`)

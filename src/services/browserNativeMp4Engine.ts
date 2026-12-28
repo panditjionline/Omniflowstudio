@@ -2872,6 +2872,20 @@ function collectExplicitShotSfxCues(scenes: CompiledTimelineScene[]): StudioSfxC
   return cues;
 }
 
+/**
+ * Resolves whether SFX cues (both procedural auto-SFX and explicit JSON `shot.sfx` / `shot.sfxCue`)
+ * should play during preview/export. Explicit caller toggle wins; otherwise respects
+ * `storyboard.audio.cinemaSfx`, defaulting to `true` when omitted for legacy parity.
+ */
+export function resolveEffectiveSfxEnabled(
+  enableAutoSfx: boolean | undefined,
+  storyboardAudio?: { cinemaSfx?: boolean } | null,
+): boolean {
+  if (typeof enableAutoSfx === 'boolean') return enableAutoSfx;
+  if (typeof storyboardAudio?.cinemaSfx === 'boolean') return storyboardAudio.cinemaSfx;
+  return true;
+}
+
 // ---------- WebCodecs Codec Picker ----------
 
 interface SelectedVideoCodecConfig {
@@ -3532,7 +3546,7 @@ export async function exportBrowserNativeMp4(
     shotTurnTimingsSec = null,
     bgmMode = 'auto_match',
     bgmBlob = null,
-    enableAutoSfx = true,
+    enableAutoSfx,
     enableOutro = false,
     tickerText = '',
     enableLowerThird = false,
@@ -4180,12 +4194,13 @@ export async function exportBrowserNativeMp4(
     await preloadBlueprintSprites(storyboard);
 
     const totalDurationSec = enableOutro ? mainDurationSec + OUTRO_DURATION_SEC : mainDurationSec;
-    const baseSfxCues = enableAutoSfx
+    const effectiveSfxEnabled = resolveEffectiveSfxEnabled(enableAutoSfx, storyboard.audio);
+    const baseSfxCues = effectiveSfxEnabled
       ? buildAutoSfxCuesForTimeline(scenes, brand.visualPreset === 'vedic_astrology')
       : [];
-    // Include any explicit per-shot SFX cues from Master Blueprint JSON (`shot.sfx` / `shot.sfxCue`) or Chat edits
-    const explicitShotSfx = collectExplicitShotSfxCues(scenes);
-    const sfxCues = [...baseSfxCues, ...explicitShotSfx];
+    // Include explicit per-shot SFX cues from Master Blueprint JSON (`shot.sfx` / `shot.sfxCue`) ONLY when SFX is ON
+    const explicitShotSfx = effectiveSfxEnabled ? collectExplicitShotSfxCues(scenes) : [];
+    const sfxCues = effectiveSfxEnabled ? [...baseSfxCues, ...explicitShotSfx] : [];
 
     // 60Hz Voice Amplitude Envelope + 4-Channel Lip-Sync Viseme Track for Mode E 3D Digital Human
     const voiceEnvelope = extractVoiceAmplitudeEnvelope(
@@ -4245,7 +4260,7 @@ export async function exportBrowserNativeMp4(
       bgmStartSec: storyboard.audio?.bgmStartSec,
       masteringCurve: storyboard.audio?.masteringCurve,
       speechCadence: 1.0,
-      enableAutoSfx: enableAutoSfx || explicitShotSfx.length > 0,
+      enableAutoSfx: effectiveSfxEnabled,
       sfxCues,
       totalDurationSec,
       leadInSec: effectiveLeadInSec,
@@ -4582,6 +4597,7 @@ export async function exportBrowserNativeMp4(
                     activeVisualSkill,
                     customGraphics,
                     customOverlayImages,
+                    isFinalExport: true,
                   });
 
                   // Exact non-overlapping integer microsecond timestamps/durations for crisp CFR MP4 compliance
@@ -5027,6 +5043,7 @@ export async function exportBrowserNativeMp4(
               activeVisualSkill,
               customGraphics,
               customOverlayImages,
+              isFinalExport: true,
             });
             pacedVideoTrack?.requestFrame?.();
 
@@ -5209,7 +5226,7 @@ export async function exportMasterAudioWav(params: {
     shotAudioDurationsSec = null,
     bgmMode = 'auto_match',
     bgmBlob = null,
-    enableAutoSfx = true,
+    enableAutoSfx,
     enableOutro = false,
   } = params;
 
@@ -5281,11 +5298,12 @@ export async function exportMasterAudioWav(params: {
     );
 
   const totalDurationSec = enableOutro ? mainDurationSec + OUTRO_DURATION_SEC : mainDurationSec;
-  const baseSfxCues = enableAutoSfx
+  const effectiveSfxEnabled = resolveEffectiveSfxEnabled(enableAutoSfx, storyboard.audio);
+  const baseSfxCues = effectiveSfxEnabled
     ? buildAutoSfxCuesForTimeline(scenes, brand.visualPreset === 'vedic_astrology')
     : [];
-  const explicitShotSfx = collectExplicitShotSfxCues(scenes);
-  const sfxCues = [...baseSfxCues, ...explicitShotSfx];
+  const explicitShotSfx = effectiveSfxEnabled ? collectExplicitShotSfxCues(scenes) : [];
+  const sfxCues = effectiveSfxEnabled ? [...baseSfxCues, ...explicitShotSfx] : [];
 
   const isBgmExplicitlyOff =
     storyboard.audio?.bgmEnabled === false ||
@@ -5311,7 +5329,7 @@ export async function exportMasterAudioWav(params: {
     bgmBlob: isBgmExplicitlyOff ? null : bgmBlob,
     decodedBgmBuffer: isBgmExplicitlyOff ? null : decodedBgmBuffer,
     bgmStartSec: storyboard.audio?.bgmStartSec,
-    enableAutoSfx: enableAutoSfx || explicitShotSfx.length > 0,
+    enableAutoSfx: effectiveSfxEnabled,
     sfxCues,
     totalDurationSec,
     leadInSec: effectiveLeadInSec,

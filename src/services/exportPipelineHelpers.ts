@@ -164,13 +164,22 @@ export function canCacheBackgroundBandShapes(
   const scan = (list: BackgroundShapeLike[], depth: number): boolean => {
     if (depth > 4) return true;
     for (let i = 0; i < list.length; i++) {
-      const sh = list[i];
+      const sh = list[i] as BackgroundShapeLike & {
+        keyframes?: unknown[];
+        atWord?: string;
+        drawStartT?: number;
+        drawEndT?: number;
+        children?: BackgroundShapeLike[];
+      };
       if (!sh) continue;
       const kind = sh.kind || sh.type;
       if (kind === 'connector' || kind === 'image') return false;
       const shapeBlend = typeof sh.blendMode === 'string' ? sh.blendMode.trim().toLowerCase() : '';
       if (shapeBlend && shapeBlend !== 'source-over' && shapeBlend !== 'normal') return false;
       if (sh.surfaceDeform && sh.surfaceDeform !== 'none') return false;
+      if (Array.isArray(sh.keyframes) && sh.keyframes.length > 0) return false;
+      if (typeof sh.atWord === 'string' && sh.atWord.trim()) return false;
+      if (typeof sh.drawStartT === 'number' || typeof sh.drawEndT === 'number') return false;
       if (sh.motion) {
         const mType = typeof sh.motion === 'string' ? sh.motion : sh.motion.type;
         if (mType && mType !== 'none') return false;
@@ -185,6 +194,9 @@ export function canCacheBackgroundBandShapes(
       }
       if (Array.isArray(sh.clipChildren) && sh.clipChildren.length > 0) {
         if (!scan(sh.clipChildren, depth + 1)) return false;
+      }
+      if (Array.isArray(sh.children) && sh.children.length > 0) {
+        if (!scan(sh.children, depth + 1)) return false;
       }
     }
     return true;
@@ -252,16 +264,22 @@ export function computeScaledSpeechEndSec(
 
 /**
  * Default volumetric light layers for shots that omit `volumetricLayers`,
- * keeping pure white `blank_canvas` stages clean and respecting explicit `0`.
+ * keeping pure white `blank_canvas` stages clean, respecting explicit `0`,
+ * and honoring `style.atmosphere: "volumetric_rays"` when omitted.
  */
 export function resolveCinemaDefaultVolumetricLayers(
   explicitLayers: number | undefined,
   isPureWhiteBlankCanvas: boolean,
+  atmosphere?: string,
 ): number {
   if (typeof explicitLayers === 'number' && Number.isFinite(explicitLayers)) {
     return Math.max(0, Math.min(6, Math.round(explicitLayers)));
   }
-  return isPureWhiteBlankCanvas ? 0 : 2;
+  if (isPureWhiteBlankCanvas) return 0;
+  if (typeof atmosphere === 'string' && atmosphere.trim().toLowerCase() === 'volumetric_rays') {
+    return 3;
+  }
+  return 2;
 }
 
 /**
@@ -465,10 +483,30 @@ export function isAmbientGlowBackdropShape(sh: {
   }
   const grad = sh.fillGradient;
   if (grad && typeof grad === 'object' && !Array.isArray(grad)) {
-    const g = grad as { type?: string; stops?: Array<{ color?: string }> };
+    const g = grad as { type?: string; stops?: Array<{ color?: string; opacity?: number }> };
     if (String(g.type || '').toLowerCase() === 'radial' && Array.isArray(g.stops) && g.stops.length >= 2) {
-      const lastColor = String(g.stops[g.stops.length - 1]?.color || '').trim().toLowerCase();
-      if (lastColor === 'transparent' || /rgba\([^,]+,[^,]+,[^,]+,\s*0(?:\.0+)?\s*\)/.test(lastColor)) {
+      const lastStop = g.stops[g.stops.length - 1];
+      const lastColor = String(lastStop?.color || '').trim().toLowerCase();
+      const lastStopOp =
+        typeof lastStop?.opacity === 'number' && Number.isFinite(lastStop.opacity)
+          ? lastStop.opacity
+          : undefined;
+      if (
+        (lastStopOp !== undefined && lastStopOp <= 0.01) ||
+        lastColor === 'transparent' ||
+        /^#[0-9a-f]{3}[0]$/.test(lastColor) ||
+        /^#[0-9a-f]{6}00$/.test(lastColor) ||
+        /rgba\([^,]+,[^,]+,[^,]+,\s*0(?:\.0+)?\s*\)/.test(lastColor)
+      ) {
+        return true;
+      }
+      if (
+        typeof sh.opacity === 'number' &&
+        Number.isFinite(sh.opacity) &&
+        sh.opacity <= 0.25 &&
+        lastStopOp !== undefined &&
+        lastStopOp <= 0.25
+      ) {
         return true;
       }
     }
@@ -622,13 +660,20 @@ export function isBackgroundTextOrBadgeShape(
  * `text` and `badge` shapes above non-text shapes (`rect`, `rounded_rect`, etc.) when they share
  * the exact same numeric `zIndex` so signboard labels never render behind their backdrop boxes.
  */
+function isBackgroundImageShape(
+  sh?: { kind?: unknown; type?: unknown } | null,
+): boolean {
+  if (!sh) return false;
+  return String(sh.kind ?? sh.type ?? '').trim().toLowerCase() === 'image';
+}
+
 export function sortBackgroundShapesForDraw<
   T extends { zIndex?: unknown; kind?: unknown; type?: unknown; d?: unknown; text?: unknown },
 >(shapes: readonly T[], prioritizeTextOverRectAtSameZ = true): T[] {
   if (!Array.isArray(shapes) || shapes.length <= 1) {
     return Array.isArray(shapes) ? [...shapes] : [];
   }
-  return shapes
+  const sorted = shapes
     .map((sh, idx) => ({ sh, idx }))
     .sort((a, b) => {
       const zDiff = getBackgroundShapeNumericZIndex(a.sh) - getBackgroundShapeNumericZIndex(b.sh);
@@ -641,6 +686,51 @@ export function sortBackgroundShapesForDraw<
       return a.idx - b.idx;
     })
     .map((entry) => entry.sh);
+
+  // Within each same-zIndex run, ensure ambient radial glow circles never paint on top of kind:"image"
+  // while leaving sky rects below glows and border/frame rects above images untouched.
+  const out: T[] = [];
+  let i = 0;
+  while (i < sorted.length) {
+    const curZ = getBackgroundShapeNumericZIndex(sorted[i]);
+    let j = i + 1;
+    while (j < sorted.length && getBackgroundShapeNumericZIndex(sorted[j]) === curZ) {
+      j++;
+    }
+    const run = sorted.slice(i, j);
+    const firstImageIdx = run.findIndex((sh) => isBackgroundImageShape(sh));
+    if (firstImageIdx >= 0) {
+      const trailingGlows: T[] = [];
+      const remaining: T[] = [];
+      for (let k = 0; k < run.length; k++) {
+        const item = run[k];
+        if (
+          k > firstImageIdx &&
+          !isBackgroundTextOrBadgeShape(item) &&
+          !isBackgroundImageShape(item) &&
+          isAmbientGlowBackdropShape(item as Parameters<typeof isAmbientGlowBackdropShape>[0])
+        ) {
+          trailingGlows.push(item);
+        } else {
+          remaining.push(item);
+        }
+      }
+      if (trailingGlows.length > 0) {
+        const targetPos = remaining.findIndex((sh) => isBackgroundImageShape(sh));
+        out.push(
+          ...remaining.slice(0, targetPos),
+          ...trailingGlows,
+          ...remaining.slice(targetPos),
+        );
+      } else {
+        out.push(...run);
+      }
+    } else {
+      out.push(...run);
+    }
+    i = j;
+  }
+  return out;
 }
 
 /**
@@ -746,6 +836,46 @@ export function shouldUseStaticBackgroundBake(params: {
 }
 
 /**
+ * Checks whether non-parallax `back_mid` static `backgroundShapes[]` can be cached onto a
+ * camera-invariant transparent offscreen canvas ONCE per shot even during moving cameras
+ * (`slow_dolly`, `pan_left`, `zoom_in`, `cameraKeyframes`), then blitted via `ctx.drawImage`
+ * inside `applyCinematicCameraTransform` at 60 FPS for Android thermal/perf headroom.
+ */
+export function shouldUseCameraInvariantStaticShapesBake(params: {
+  shapes?: BackgroundShapeLike[] | null;
+  hasExplicitBgParallax: boolean;
+  areBgShapesStatic: boolean;
+  dofBlurBgPx: number;
+  ambientEffect?: string;
+}): boolean {
+  const {
+    shapes,
+    hasExplicitBgParallax,
+    areBgShapesStatic,
+    dofBlurBgPx,
+    ambientEffect,
+  } = params;
+  if (hasExplicitBgParallax || !areBgShapesStatic) return false;
+  if (dofBlurBgPx > 0.45 || ambientEffect === 'lightning') return false;
+  if (!Array.isArray(shapes) || shapes.length < 4) return false;
+
+  const hasNonNormalBlend = (list: BackgroundShapeLike[], depth: number): boolean => {
+    if (depth > 4) return false;
+    for (let i = 0; i < list.length; i++) {
+      const sh = list[i];
+      if (!sh) continue;
+      const b = typeof sh.blendMode === 'string' ? sh.blendMode.trim().toLowerCase() : '';
+      if (b && b !== 'source-over' && b !== 'normal') return true;
+      if (Array.isArray(sh.clipChildren) && sh.clipChildren.length > 0 && hasNonNormalBlend(sh.clipChildren, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return !hasNonNormalBlend(shapes, 0);
+}
+
+/**
  * Smoothly samples a fixed-rate audio envelope (default 60Hz) using linear interpolation
  * so voice glow, mouth modulation, and `beat_pulse` camera scale never step/quantize.
  */
@@ -836,3 +966,101 @@ export function resolveEffectiveGlowIntensityParity(opts: {
     0.88;
   return Math.max(0.2, Math.min(2.0, Number.isFinite(raw) ? raw : 0.88));
 }
+
+function parseColorStringToHex6(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s || /^(none|transparent)$/i.test(s)) return undefined;
+  const h6 = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(s);
+  if (h6) {
+    if (s.length === 9 && s.slice(7, 9).toLowerCase() === '00') return undefined;
+    return `#${h6[1].toUpperCase()}`;
+  }
+  const h3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])([0-9a-f])?$/i.exec(s);
+  if (h3) {
+    if (h3[4] && h3[4].toLowerCase() === '0') return undefined;
+    return `#${h3[1]}${h3[1]}${h3[2]}${h3[2]}${h3[3]}${h3[3]}`.toUpperCase();
+  }
+  const rgbMatch = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(s);
+  if (rgbMatch) {
+    if (rgbMatch[4] !== undefined && Number(rgbMatch[4]) <= 0.01) return undefined;
+    const toHex = (n: string) =>
+      Math.max(0, Math.min(255, Math.round(Number(n) || 0)))
+        .toString(16)
+        .padStart(2, '0')
+        .toUpperCase();
+    return `#${toHex(rgbMatch[1])}${toHex(rgbMatch[2])}${toHex(rgbMatch[3])}`;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts a representative 6-digit `#RRGGBB` color from a shape's solid `fill` or `fillGradient`/`gradient` stops
+ * so `volumetric_25d` rim highlights can accentuate gradient-filled props and architecture without replacing
+ * their authored `fillGradient`.
+ */
+export function extractShapeGradientBaseHex(shape: {
+  fill?: unknown;
+  fillGradient?: unknown;
+  gradient?: unknown;
+}): string | undefined {
+  const direct = parseColorStringToHex6(shape.fill);
+  if (direct) return direct;
+  const gradCandidates = [
+    shape.fillGradient,
+    shape.gradient,
+    shape.fill && typeof shape.fill === 'object' ? shape.fill : undefined,
+  ];
+  for (const g of gradCandidates) {
+    if (!g || typeof g !== 'object') continue;
+    const stops = (g as { stops?: Array<{ color?: unknown }> }).stops;
+    if (!Array.isArray(stops)) continue;
+    for (let i = 0; i < stops.length; i++) {
+      const hex = parseColorStringToHex6(stops[i]?.color);
+      if (hex) return hex;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns `true` when `partRole` identifies an articulated character body/face limb part
+ * (so additive faceless prop/architecture rim highlights never alter character rig shading).
+ */
+export function isCharacterBodyOrFacePartRole(partRole?: string): boolean {
+  if (!partRole) return false;
+  const role = partRole.trim().toLowerCase();
+  if (!role) return false;
+  return /^(?:head|torso|body|neck|chest|waist|hips|pelvis|face|eyes|eyebrows|nose|mouth|jaw|chin|ear|cheek|snout|hair|front_hair|back_hair|left_.*|right_.*|upper_arm|forearm|hand|thigh|shin|foot|shoulder|elbow|wrist|knee|ankle|wing|tail|horn|beak)$/i.test(
+    role,
+  );
+}
+
+/**
+ * Detects polygon light-ray / sun-beam / volumetric-shaft shapes in `backgroundShapes[]` / `props[]`
+ * so the renderer feathers their edges smoothly instead of drawing hard-edged triangles/quads.
+ */
+export function shouldFeatherRayPolygonShape(params: {
+  shapeKind?: string;
+  id?: string;
+  name?: string;
+  partRole?: string;
+  hasStroke?: boolean;
+  blendMode?: string;
+  opacity?: number;
+  hasTranslucentGradient?: boolean;
+}): boolean {
+  if (params.shapeKind !== 'polygon' || params.hasStroke) return false;
+  const ident = `${params.id || ''} ${params.name || ''} ${params.partRole || ''}`.trim();
+  if (!ident) return false;
+  if (!/(?:light_?ray|sun_?ray|god_?ray|moon_?ray|light_?beam|sun_?beam|light_?shaft|sun_?light|moon_?light|\bray\b|\bbeam\b|\bshaft\b)/i.test(ident)) {
+    return false;
+  }
+  if (/(?:shadow|shade|umbra|silhouette|pillar|building|wall|roof|floor|stairs|mountain|hill|rock|tree|body|torso|head|arm|leg|hand|foot)/i.test(ident)) {
+    return false;
+  }
+  const blend = (params.blendMode || '').trim().toLowerCase();
+  const op = typeof params.opacity === 'number' && Number.isFinite(params.opacity) ? params.opacity : 1;
+  return blend === 'screen' || blend === 'lighter' || op < 0.72 || Boolean(params.hasTranslucentGradient);
+}
+

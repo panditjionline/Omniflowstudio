@@ -10,6 +10,7 @@ import {
   sanitizeUniversalBlueprintColor,
 } from './blueprintCinematicFx';
 import { sanitizeExpressionMixSpec } from './blueprintFaceExpressionRig';
+import { sanitizeBlueprintShotLights } from './shotLightsEngine';
 import {
   capEntityShapesPreservingCoreRoles,
   normalizeVoiceProfileAlias,
@@ -545,6 +546,9 @@ export interface OmniFlowSmartPresetFile {
     pillStyle: BrandCaptionPillStyle;
     fontWeight: 'bold' | 'extrabold';
     highlightAccent: string;
+    hideCaption?: boolean;
+    captionY?: number;
+    captionVariant?: BlueprintCaptionVariant;
   };
   animation?: StyleAnimationConfigBlock;
   blueprintConfig?: NormalizedStoryboardDoc['blueprintConfig'];
@@ -2431,6 +2435,25 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     rawCaptionStyle?.fontWeight === 'extrabold' ? 'extrabold' : 'bold';
 
   const parsedHighlightAccent = sanitizeHexColor(rawCaptionStyle?.highlightAccent, accentGlow);
+
+  const parsedRootHideCaption: boolean | undefined =
+    typeof rawCaptionStyle?.hideCaption === 'boolean'
+      ? rawCaptionStyle.hideCaption
+      : typeof rawCaptionStyle?.hide_caption === 'boolean'
+        ? rawCaptionStyle.hide_caption
+        : typeof obj.hideCaption === 'boolean'
+          ? obj.hideCaption
+          : typeof obj.hide_caption === 'boolean'
+            ? obj.hide_caption
+            : undefined;
+  const rawRootCaptionY = rawCaptionStyle?.captionY ?? rawCaptionStyle?.caption_y;
+  const parsedRootCaptionY: number | undefined =
+    typeof rawRootCaptionY === 'number' && Number.isFinite(rawRootCaptionY)
+      ? Number(Math.max(0.10, Math.min(0.94, rawRootCaptionY)).toFixed(3))
+      : undefined;
+  const parsedRootCaptionVariant: BlueprintCaptionVariant | undefined = normalizeBlueprintCaptionVariant(
+    rawCaptionStyle?.captionVariant ?? rawCaptionStyle?.caption_variant,
+  );
 
   // Sanitize optional animation / card / motion directives block (preserving explicit 'auto' / empty arrays for clean replacement on re-upload!)
   let parsedAnimation: StyleAnimationConfigBlock | undefined;
@@ -4721,6 +4744,9 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     const rawPropLockFeet = rec.lockFeetToGround ?? rec.lock_feet_to_ground;
     const propLockFeetToGround =
       typeof rawPropLockFeet === 'boolean' ? rawPropLockFeet : undefined;
+    const rawPropAnchor = String(rec.anchor ?? rec.verticalAnchor ?? rec.vertical_anchor ?? '').trim().toLowerCase();
+    const propAnchor: BlueprintPropSpec['anchor'] =
+      rawPropAnchor === 'bottom' || rawPropAnchor === 'center' ? rawPropAnchor : undefined;
     const rawPropFacing = String(rec.facing ?? '').trim().toLowerCase();
     const propFacing: BlueprintPropSpec['facing'] =
       rawPropFacing === 'front' || rawPropFacing === 'left' || rawPropFacing === 'right' || rawPropFacing === 'back'
@@ -4805,6 +4831,12 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(typeof rec.label === 'string' && rec.label.trim() ? { label: rec.label.trim().slice(0, 40) } : {}),
       position,
       scale,
+      ...(typeof rec.scaleX === 'number' && Number.isFinite(rec.scaleX)
+        ? { scaleX: Number(Math.max(0, Math.min(10, rec.scaleX)).toFixed(4)) }
+        : {}),
+      ...(typeof rec.scaleY === 'number' && Number.isFinite(rec.scaleY)
+        ? { scaleY: Number(Math.max(0, Math.min(10, rec.scaleY)).toFixed(4)) }
+        : {}),
       ...(propX !== undefined ? { x: propX } : {}),
       ...(propY !== undefined ? { y: propY } : {}),
       ...(propWidth !== undefined ? { width: propWidth } : {}),
@@ -4859,6 +4891,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ...(propFloating !== undefined ? { floating: propFloating } : {}),
       ...(propGravity !== undefined ? { gravity: propGravity } : {}),
       ...(propLockFeetToGround !== undefined ? { lockFeetToGround: propLockFeetToGround } : {}),
+      ...(propAnchor ? { anchor: propAnchor } : {}),
       ...(typeof rec.extrudeDepth === 'number' && Number.isFinite(rec.extrudeDepth)
         ? { extrudeDepth: Number(Math.max(0.2, Math.min(2.5, rec.extrudeDepth)).toFixed(3)) }
         : {}),
@@ -6290,6 +6323,10 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         ...(rec.renderMode === 'volumetric_25d' || rec.renderMode === '2d'
           ? { renderMode: rec.renderMode as BlueprintRenderMode }
           : {}),
+        ...(() => {
+          const sanitizedLights = sanitizeBlueprintShotLights(rec.lights);
+          return sanitizedLights ? { lights: sanitizedLights } : {};
+        })(),
         ...(splitScreen ? { splitScreen } : {}),
         ...(shotLighting ? { lighting: shotLighting } : {}),
         ...(ambientEffect ? { ambientEffect } : {}),
@@ -6931,6 +6968,21 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     ...(sh.footerHandleConfig || rootFooterHandleCfg
       ? { footerHandleConfig: sh.footerHandleConfig ?? rootFooterHandleCfg }
       : {}),
+    ...(sh.hideCaption !== undefined
+      ? {}
+      : parsedRootHideCaption !== undefined
+        ? { hideCaption: parsedRootHideCaption }
+        : {}),
+    ...(sh.captionY !== undefined
+      ? {}
+      : parsedRootCaptionY !== undefined
+        ? { captionY: parsedRootCaptionY }
+        : {}),
+    ...(sh.captionVariant !== undefined
+      ? {}
+      : parsedRootCaptionVariant !== undefined
+        ? { captionVariant: parsedRootCaptionVariant }
+        : {}),
   }));
 
   const preset: OmniFlowSmartPresetFile = {
@@ -6966,6 +7018,9 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       pillStyle: parsedPillStyle,
       fontWeight: parsedFontWeight,
       highlightAccent: parsedHighlightAccent,
+      ...(parsedRootHideCaption !== undefined ? { hideCaption: parsedRootHideCaption } : {}),
+      ...(parsedRootCaptionY !== undefined ? { captionY: parsedRootCaptionY } : {}),
+      ...(parsedRootCaptionVariant !== undefined ? { captionVariant: parsedRootCaptionVariant } : {}),
     },
     ...(parsedAnimation ? { animation: parsedAnimation } : {}),
     ...(parsedBlueprintConfig ? { blueprintConfig: parsedBlueprintConfig } : {}),
@@ -8355,8 +8410,10 @@ export function sanitizeBlueprintShapeMotion(raw: unknown): BlueprintShapeMotion
     'slide_up',
     'slide_left',
     'draw_stroke',
+    'scroll_x',
   ];
   if (!validTypes.includes(rawType as BlueprintShapeMotionType)) return undefined;
+  const isScrollX = rawType === 'scroll_x';
   const validEasings: BlueprintMotionEasing[] = [
     'linear',
     'ease_in',
@@ -8382,7 +8439,14 @@ export function sanitizeBlueprintShapeMotion(raw: unknown): BlueprintShapeMotion
       ? { amp: Number(Math.max(0.05, Math.min(20, rec.amp)).toFixed(2)) }
       : {}),
     ...(typeof rec.speed === 'number' && Number.isFinite(rec.speed)
-      ? { speed: Number(Math.max(0.1, Math.min(12, rec.speed)).toFixed(2)) }
+      ? {
+          speed: isScrollX
+            ? Number(Math.max(-500, Math.min(500, rec.speed)).toFixed(2))
+            : Number(Math.max(0.1, Math.min(12, rec.speed)).toFixed(2)),
+        }
+      : {}),
+    ...(typeof rec.period === 'number' && Number.isFinite(rec.period) && rec.period > 0
+      ? { period: Number(Math.max(0.1, Math.min(2000, rec.period)).toFixed(2)) }
       : {}),
     ...(typeof rec.delaySec === 'number' && Number.isFinite(rec.delaySec)
       ? { delaySec: Number(Math.max(0, Math.min(15, rec.delaySec)).toFixed(2)) }
@@ -8462,6 +8526,12 @@ export function sanitizeEntityKeyframes(rawKfs: unknown): BlueprintEntityKeyfram
         : {}),
       ...(typeof kRec.scale === 'number' && Number.isFinite(kRec.scale)
         ? { scale: Number(Math.max(0, Math.min(10, kRec.scale)).toFixed(4)) }
+        : {}),
+      ...(typeof kRec.scaleX === 'number' && Number.isFinite(kRec.scaleX)
+        ? { scaleX: Number(Math.max(0, Math.min(10, kRec.scaleX)).toFixed(4)) }
+        : {}),
+      ...(typeof kRec.scaleY === 'number' && Number.isFinite(kRec.scaleY)
+        ? { scaleY: Number(Math.max(0, Math.min(10, kRec.scaleY)).toFixed(4)) }
         : {}),
       ...(typeof kRec.rotationDeg === 'number' && Number.isFinite(kRec.rotationDeg)
         ? { rotationDeg: Number(Math.max(-3600, Math.min(3600, kRec.rotationDeg)).toFixed(2)) }
@@ -8575,6 +8645,20 @@ export function sanitizeBlueprintCustomShapes(
     if (typeof rec.id === 'string' && rec.id.trim()) {
       shape.id = rec.id.trim().slice(0, 64);
     }
+    const rawAnchor = String(rec.anchor ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (
+      rawAnchor === 'center' ||
+      rawAnchor === 'top_left' ||
+      rawAnchor === 'top_right' ||
+      rawAnchor === 'left' ||
+      rawAnchor === 'right' ||
+      rawAnchor === 'top' ||
+      rawAnchor === 'bottom' ||
+      rawAnchor === 'bottom_left' ||
+      rawAnchor === 'bottom_right'
+    ) {
+      shape.anchor = rawAnchor;
+    }
     const validBlendMode = normalizeBlueprintBlendMode(rec.blendMode);
     if (validBlendMode) {
       shape.blendMode = validBlendMode;
@@ -8664,6 +8748,10 @@ export function sanitizeBlueprintCustomShapes(
       const safePath = rec.d.trim().replace(/[^MmLlHhVvQqCcTtSsAaZz0-9.,\s+-]/g, '').slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxSvgPathChars);
       if (safePath.length >= 4) shape.d = safePath;
     }
+    const rawFillRule = String(rec.fillRule ?? rec.fill_rule ?? '').trim().toLowerCase();
+    if (rawFillRule === 'evenodd' || rawFillRule === 'nonzero') {
+      shape.fillRule = rawFillRule;
+    }
     if (Array.isArray(rec.points) && rec.points.length >= (kind === 'bezier' ? 2 : 3)) {
       const parsedPts = rec.points
         .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxPolygonPoints)
@@ -8712,7 +8800,13 @@ export function sanitizeBlueprintCustomShapes(
       shape.lineCap = rec.lineCap;
     }
     if (typeof rec.opacity === 'number' && Number.isFinite(rec.opacity)) {
-      shape.opacity = Number(Math.max(0.02, Math.min(1, rec.opacity)).toFixed(2));
+      shape.opacity = Number(Math.max(0, Math.min(1, rec.opacity)).toFixed(3));
+    }
+    if (typeof rec.scaleX === 'number' && Number.isFinite(rec.scaleX)) {
+      shape.scaleX = Number(Math.max(0, Math.min(10, rec.scaleX)).toFixed(4));
+    }
+    if (typeof rec.scaleY === 'number' && Number.isFinite(rec.scaleY)) {
+      shape.scaleY = Number(Math.max(0, Math.min(10, rec.scaleY)).toFixed(4));
     }
     const rawShapeRot = rec.rotation ?? rec.rotationDeg;
     if (typeof rawShapeRot === 'number' && Number.isFinite(rawShapeRot)) {

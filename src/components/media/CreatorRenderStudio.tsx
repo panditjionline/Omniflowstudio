@@ -4355,8 +4355,22 @@ export function CreatorRenderStudio({
     if (typeof rawDocAudio?.cinemaSfx === 'boolean') {
       setEnableAutoSfx(rawDocAudio.cinemaSfx);
     }
+    const rawDocMaybeShots = (
+      nextNormalizedDoc as NormalizedStoryboardDoc & {
+        shots?: ReadonlyArray<{ renderMode?: unknown }>;
+      }
+    ).shots;
+    const rawDocShotModes = Array.isArray(rawDocMaybeShots)
+      ? rawDocMaybeShots
+          .map((sh) => sh?.renderMode)
+          .filter((m): m is BlueprintRenderMode => m === 'volumetric_25d' || m === '2d')
+      : [];
+    const rawDocInferredShotMode =
+      rawDocShotModes.length > 0 && rawDocShotModes.every((m) => m === rawDocShotModes[0])
+        ? rawDocShotModes[0]
+        : undefined;
     const rawDocRenderMode: BlueprintRenderMode | undefined =
-      nextNormalizedDoc.renderMode ?? nextNormalizedDoc.blueprintConfig?.renderMode;
+      nextNormalizedDoc.renderMode ?? nextNormalizedDoc.blueprintConfig?.renderMode ?? rawDocInferredShotMode;
     if (rawDocRenderMode === 'volumetric_25d' || rawDocRenderMode === '2d') {
       setVolumetricRenderMode(rawDocRenderMode);
       saveVolumetricRenderMode(rawDocRenderMode);
@@ -6433,8 +6447,17 @@ export function CreatorRenderStudio({
       setRich2dSceneEngineEnabled(nextRich2d);
       saveRich2dSceneEngineEnabled(nextRich2d);
 
+      const importedShotModes = Array.isArray(preset.shots)
+        ? preset.shots
+            .map((sh) => sh.renderMode)
+            .filter((m): m is BlueprintRenderMode => m === 'volumetric_25d' || m === '2d')
+        : [];
+      const importedInferredShotMode =
+        importedShotModes.length > 0 && importedShotModes.every((m) => m === importedShotModes[0])
+          ? importedShotModes[0]
+          : undefined;
       const importedRenderMode: BlueprintRenderMode | undefined =
-        preset.renderMode ?? preset.blueprintConfig?.renderMode;
+        preset.renderMode ?? preset.blueprintConfig?.renderMode ?? importedInferredShotMode;
       if (importedRenderMode === 'volumetric_25d' || importedRenderMode === '2d') {
         setVolumetricRenderMode(importedRenderMode);
         saveVolumetricRenderMode(importedRenderMode);
@@ -8940,19 +8963,33 @@ export function CreatorRenderStudio({
     }
   }, [jsonReport.normalized.audio?.bgmEnabled, jsonReport.normalized.audio?.bgmMode, bgmMode]);
 
+  // Keep JSON audio.cinemaSfx synced whenever user edits JSON manually (omitted keeps current/true legacy parity)
+  useEffect(() => {
+    const jsonCinemaSfx = jsonReport.normalized.audio?.cinemaSfx;
+    if (typeof jsonCinemaSfx === 'boolean' && jsonCinemaSfx !== enableAutoSfx) {
+      setEnableAutoSfx(jsonCinemaSfx);
+    }
+  }, [jsonReport.normalized.audio?.cinemaSfx, enableAutoSfx]);
+
   const syncAudioFieldsIntoJson = useCallback(
     (
       nextBgmEnabled: boolean,
       nextBgmMode: BgmMode,
       extractedSourceMode?: ExtractedAudioMixMode,
+      nextCinemaSfx?: boolean,
     ) => {
       const currentDoc = jsonReport.normalized;
+      const resolvedCinemaSfx =
+        typeof nextCinemaSfx === 'boolean'
+          ? nextCinemaSfx
+          : currentDoc.audio?.cinemaSfx;
       const nextDoc: NormalizedStoryboardDoc = {
         ...currentDoc,
         audio: {
           ...(currentDoc.audio || {}),
           bgmEnabled: nextBgmEnabled,
           bgmMode: nextBgmEnabled ? nextBgmMode : 'none',
+          ...(typeof resolvedCinemaSfx === 'boolean' ? { cinemaSfx: resolvedCinemaSfx } : {}),
           ...(extractedSourceMode ? { extractedSourceMode } : {}),
         },
       };
@@ -9009,6 +9046,19 @@ export function CreatorRenderStudio({
       );
     },
     [bgmBlob, syncAudioFieldsIntoJson],
+  );
+
+  const handleToggleMasterSfx = useCallback(
+    (enabled: boolean) => {
+      setEnableAutoSfx(enabled);
+      syncAudioFieldsIntoJson(bgmMode !== 'none', bgmMode, undefined, enabled);
+      setAudioActionNotice(
+        enabled
+          ? 'SFX / Sound Effects switched ON (audio.cinemaSfx: true — shot & auto SFX enabled).'
+          : 'SFX / Sound Effects switched OFF (audio.cinemaSfx: false — all shot SFX cues muted independently of BGM & voiceover).',
+      );
+    },
+    [bgmMode, syncAudioFieldsIntoJson],
   );
 
   const handleProBlueprintConfigChange = useCallback(
@@ -10192,7 +10242,7 @@ export function CreatorRenderStudio({
         enableOutro={enableOutro}
         onChangeEnableOutro={setEnableOutro}
         enableAutoSfx={enableAutoSfx}
-        onChangeEnableAutoSfx={setEnableAutoSfx}
+        onChangeEnableAutoSfx={handleToggleMasterSfx}
         enableLowerThird={enableLowerThird}
         onChangeEnableLowerThird={setEnableLowerThird}
         tickerText={tickerText}
@@ -10523,13 +10573,13 @@ export function CreatorRenderStudio({
                         : 'bg-zinc-800 text-zinc-400'
                     }`}
                   >
-                    {volumetricRenderMode === 'volumetric_25d' ? 'ON · 3D Shaded' : 'OFF · Classic 2D'}
+                    {volumetricRenderMode === 'volumetric_25d' ? 'ON · 2.5D Depth' : 'OFF · Classic 2D'}
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-zinc-400">
                   {volumetricRenderMode === 'volumetric_25d'
-                    ? 'Active: smooth 3-stop volume shading, foot/wheel contact shadows, subtle prop depth & orbit360 wrap.'
-                    : 'Classic flat 2D rendering. Toggle ON anytime for smooth procedural 3D-like shading & depth.'}
+                    ? 'Active for character & faceless shots: directional rim light, 3-stop volume shading, contact shadows & 2.5D prop depth.'
+                    : 'Classic flat 2D rendering. Toggle ON anytime for 2.5D directional rim lighting & depth on both faceless and character scenes.'}
                 </p>
               </div>
               <div className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
@@ -11663,6 +11713,7 @@ export function CreatorRenderStudio({
                           ? 'Silent Visuals'
                           : 'Free Hindi Voice'}
                   {' · '}BGM: {bgmEnabled ? activeBgmLabel : 'OFF'}
+                  {' · '}SFX: {enableAutoSfx ? 'ON' : 'OFF'}
                 </span>
                 {sharedAudioLabel && (
                   <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
@@ -11705,6 +11756,35 @@ export function CreatorRenderStudio({
                 }`}
               >
                 BGM: OFF
+              </button>
+            </div>
+            <div
+              className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-950 p-0.5"
+              role="group"
+              aria-label="Quick SFX ON/OFF switch"
+              title="Toggle all sound effects (chime, whoosh, sparkle, bell) independently of BGM and voiceover"
+            >
+              <button
+                type="button"
+                onClick={() => handleToggleMasterSfx(true)}
+                className={`min-h-[28px] rounded-md px-2.5 text-[10.5px] font-bold transition-colors ${
+                  enableAutoSfx
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                SFX: ON
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleMasterSfx(false)}
+                className={`min-h-[28px] rounded-md px-2.5 text-[10.5px] font-bold transition-colors ${
+                  !enableAutoSfx
+                    ? 'bg-amber-400 text-zinc-950'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                SFX: OFF
               </button>
             </div>
             <button
@@ -11787,6 +11867,71 @@ export function CreatorRenderStudio({
               }`}
             >
               BGM: OFF
+            </button>
+          </div>
+        </div>
+
+        {/* MASTER SFX / SOUND EFFECTS ON/OFF SWITCH — independent of BGM & voiceover, synced directly to audio.cinemaSfx */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${
+            enableAutoSfx
+              ? 'border-emerald-500/45 bg-emerald-500/10'
+              : 'border-amber-500/45 bg-amber-500/10'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Sparkles
+              className={`h-5 w-5 shrink-0 ${enableAutoSfx ? 'text-emerald-400' : 'text-amber-400'}`}
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-white">
+                  SFX / Sound Effects: {enableAutoSfx ? 'ON' : 'OFF'}
+                </span>
+                <span
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                    enableAutoSfx
+                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                      : 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                  }`}
+                >
+                  audio.cinemaSfx: {enableAutoSfx ? 'true' : 'false'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[10.5px] text-zinc-300">
+                {enableAutoSfx
+                  ? 'Auto & JSON shot SFX cues (chime, whoosh, sparkle, bell, pop) play smoothly with voiceover ducking.'
+                  : 'All auto & JSON shot.sfx cues are strictly muted in both preview audio & MP4 export without affecting BGM or voiceover.'}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className="inline-flex shrink-0 items-center rounded-xl border border-zinc-700 bg-zinc-950 p-1"
+            role="group"
+            aria-label="Master SFX ON/OFF switch"
+          >
+            <button
+              type="button"
+              onClick={() => handleToggleMasterSfx(true)}
+              className={`min-h-[34px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+                enableAutoSfx
+                  ? 'bg-emerald-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              SFX: ON
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleMasterSfx(false)}
+              className={`min-h-[34px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+                !enableAutoSfx
+                  ? 'bg-amber-400 text-zinc-950'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              SFX: OFF
             </button>
           </div>
         </div>
@@ -12626,8 +12771,8 @@ export function CreatorRenderStudio({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setEnableAutoSfx((prev) => !prev)}
-                title="Procedural scene-synced Soft Whoosh, Cosmic Chime & Rising Tone SFX"
+                onClick={() => handleToggleMasterSfx(!enableAutoSfx)}
+                title="Procedural & JSON shot SFX (Soft Whoosh, Cosmic Chime, Sparkle, Bell)"
                 className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg border px-2.5 text-[10.5px] font-semibold transition-colors ${
                   enableAutoSfx
                     ? 'border-emerald-500/55 bg-emerald-500/15 text-emerald-200'

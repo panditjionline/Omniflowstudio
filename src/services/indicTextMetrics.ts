@@ -238,3 +238,63 @@ export function drawCrispTextWithStroke(
     ctx.fillText(safeText, x, y);
   }
 }
+
+const TRAILING_CAPTION_CONNECTORS = new Set<string>([
+  // Hindi postpositions, conjunctions, and pre-noun modifiers that read awkwardly when stranded at chunk/line end
+  'का', 'के', 'की', 'को', 'में', 'पर', 'से', 'ने', 'तक', 'लिए', 'द्वारा',
+  'और', 'या', 'व', 'तथा', 'कि', 'तो', 'भी', 'ही', 'जब', 'जहाँ', 'जैसे',
+  'अगर', 'यदि', 'क्योंकि', 'लेकिन', 'मगर', 'परंतु',
+  'एक', 'इस', 'उस', 'इन', 'उन', 'ये', 'वे', 'हर', 'कुछ', 'कई',
+  'अपना', 'अपनी', 'अपने', 'मेरा', 'मेरी', 'मेरे', 'तेरा', 'तेरी', 'तेरे',
+  'इसका', 'इसकी', 'इसके', 'उसका', 'उसकी', 'उसके', 'उनका', 'उनकी', 'उनके',
+  // Common English dangling articles/prepositions/conjunctions
+  'a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or', 'but', 'with', 'by', 'from',
+]);
+
+export function isTrailingCaptionConnectorToken(rawText: string): boolean {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return false;
+  // Explicit sentence/clause punctuation is an intentional boundary — never override it
+  if (/[।.?!,;—–:]$/.test(trimmed)) return false;
+  const cleaned = trimmed.replace(/^["'“”‘’(\[]+|["'“”‘’)\]]+$/g, '').toLowerCase();
+  return TRAILING_CAPTION_CONNECTORS.has(cleaned);
+}
+
+export function chooseBalancedCaptionLineSplitIndex(
+  items: Array<{ text: string; w: number }>,
+  innerMaxW: number,
+  gapPx: number,
+): number {
+  if (items.length <= 1) return items.length;
+  let bestSplit = Math.ceil(items.length / 2);
+  let bestScore = Infinity;
+  const anyFitsBoth = items.some((_, s) => {
+    if (s <= 0 || s >= items.length) return false;
+    const w1 = items.slice(0, s).reduce((a, b) => a + b.w, 0) + Math.max(0, s - 1) * gapPx;
+    const w2 = items.slice(s).reduce((a, b) => a + b.w, 0) + Math.max(0, items.length - s - 1) * gapPx;
+    return w1 <= innerMaxW && w2 <= innerMaxW;
+  });
+  for (let s = 1; s < items.length; s++) {
+    const l1 = items.slice(0, s);
+    const l2 = items.slice(s);
+    const w1 = l1.reduce((a, b) => a + b.w, 0) + Math.max(0, l1.length - 1) * gapPx;
+    const w2 = l2.reduce((a, b) => a + b.w, 0) + Math.max(0, l2.length - 1) * gapPx;
+    const mx = Math.max(w1, w2);
+    if (anyFitsBoth && mx > innerMaxW) continue;
+    let penalty = 0;
+    const endToken = l1[l1.length - 1]?.text || '';
+    if (isTrailingCaptionConnectorToken(endToken)) {
+      penalty += Math.max(80, innerMaxW * 0.55);
+    }
+    if (items.length >= 4 && (l1.length === 1 || l2.length === 1)) {
+      penalty += Math.max(24, innerMaxW * 0.14);
+    }
+    const score = mx + penalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestSplit = s;
+    }
+  }
+  return bestSplit;
+}
+

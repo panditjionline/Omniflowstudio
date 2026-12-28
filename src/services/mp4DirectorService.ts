@@ -40,6 +40,7 @@ import {
   mapDirectorTransition,
   repairAndParseBlueprintJson,
 } from './parametricSynthesisEngine';
+import { sanitizeBlueprintShotLights } from './shotLightsEngine';
 
 export type { FreeHindiVoiceId };
 
@@ -632,6 +633,30 @@ export interface BlueprintPhysicsConfig {
   bounceFreq?: number;
 }
 
+/** Optional Stage 4 parent-child rig attachment mode. When omitted, legacy independent placement applies. */
+export type BlueprintRigAttachMode = 'rigid' | 'hinge' | 'follow';
+
+/** Optional local offset from a parent node's origin/anchor point to a child attachment pivot. */
+export interface BlueprintPivotOffset {
+  x: number;
+  y: number;
+}
+
+/** Optional rotational angle bounds (degrees) for articulated/constrained rig nodes. */
+export interface BlueprintAngleLimits {
+  minDeg?: number;
+  maxDeg?: number;
+}
+
+/** Optional Stage 4 grouped constraint descriptor for hierarchical props and rigs. */
+export interface BlueprintRigConstraint extends BlueprintAngleLimits {
+  parentId?: string;
+  pivotOffset?: BlueprintPivotOffset;
+  attachMode?: BlueprintRigAttachMode;
+  /** Optional interpolation weight (0..1) when `attachMode` is `"follow"`. */
+  followLag?: number;
+}
+
 export interface BlueprintParticleEmitterSpec {
   id?: string;
   /** Normalized emitter origin X (0..1) */
@@ -708,7 +733,7 @@ export interface BlueprintShapeGradient {
   cx?: number;
   cy?: number;
   r?: number;
-  stops: Array<{ offset: number; color: string }>;
+  stops: Array<{ offset: number; color: string; opacity?: number }>;
 }
 
 export type BlueprintShapeMotionType =
@@ -724,12 +749,15 @@ export type BlueprintShapeMotionType =
   | 'pop_in'
   | 'slide_up'
   | 'slide_left'
-  | 'draw_stroke';
+  | 'draw_stroke'
+  | 'scroll_x';
 
 export interface BlueprintShapeMotion {
   type: BlueprintShapeMotionType;
   amp?: number;
   speed?: number;
+  /** Repeat period in shape coordinate units (used by `scroll_x` for seamless constant-speed looping) */
+  period?: number;
   delaySec?: number;
   durationSec?: number;
   easing?: BlueprintMotionEasing;
@@ -750,8 +778,8 @@ export interface BlueprintCustomShape {
   layer?: 'background' | 'mid' | 'foreground' | 'hud_overlay' | string;
   x?: number;
   y?: number;
-  /** Optional explicit origin anchor for rect/rounded_rect (`"center"` default) */
-  anchor?: 'center' | 'top_left';
+  /** Optional explicit origin anchor (`"center"` default; supports edge/corner scaling & prop grounding anchors) */
+  anchor?: 'center' | 'top_left' | 'top_right' | 'left' | 'right' | 'top' | 'bottom' | 'bottom_left' | 'bottom_right';
   /** Optional center X/Y aliases (for circle, ellipse, arc) */
   cx?: number;
   cy?: number;
@@ -850,6 +878,9 @@ export interface BlueprintCustomShape {
   extrudeDepth?: number;
   /** Optional uniform scale multiplier (used by `kind: "group"` containers) */
   scale?: number;
+  /** Optional independent horizontal/vertical scale multipliers */
+  scaleX?: number;
+  scaleY?: number;
   /** Optional nested child shapes rendered in local coordinates inside `kind: "group"` (max depth 4) */
   children?: BlueprintCustomShape[];
   /** Optional universal per-entity keyframes (0..1 shot progress) for deterministic transform & opacity animation */
@@ -862,6 +893,16 @@ export interface BlueprintCustomShape {
   atWord?: string;
   /** Optional matching arrowhead drawn at the current tip when `p > 0.05` for `line`, `arc`, `path`, and `connector` shapes */
   arrowHead?: boolean;
+  /** Optional Stage 4 local pivot offset relative to `parentId` anchor */
+  pivotOffset?: BlueprintPivotOffset;
+  /** Optional Stage 4 parent-child constraint mode (`rigid` | `hinge` | `follow`) */
+  attachMode?: BlueprintRigAttachMode;
+  /** Optional Stage 4 minimum allowed rotation angle in degrees */
+  minDeg?: number;
+  /** Optional Stage 4 maximum allowed rotation angle in degrees */
+  maxDeg?: number;
+  /** Optional Stage 4 grouped rig constraint descriptor */
+  rigConstraint?: BlueprintRigConstraint;
 }
 
 export type BlueprintBlendMode = 'source-over' | 'screen' | 'lighter' | 'multiply' | 'overlay';
@@ -1091,6 +1132,8 @@ export interface BlueprintEntityKeyframe {
   x?: number;
   y?: number;
   scale?: number;
+  scaleX?: number;
+  scaleY?: number;
   rotationDeg?: number;
   opacity?: number;
   easing?: BlueprintMotionEasing;
@@ -1286,6 +1329,18 @@ export interface BlueprintCharacterSpec {
   $ref?: string;
   /** Optional explicit lip-sync viseme timeline (`X`|`A`|`E`|`O`|`U`|`M`|`F`); defaults to RMS audio lip-sync when omitted */
   visemes?: BlueprintVisemeKeyframe[];
+  /** Optional Stage 4 parent entity/prop ID for hierarchical rig attachment */
+  parentId?: string;
+  /** Optional Stage 4 local pivot offset relative to `parentId` anchor */
+  pivotOffset?: BlueprintPivotOffset;
+  /** Optional Stage 4 parent-child constraint mode (`rigid` | `hinge` | `follow`) */
+  attachMode?: BlueprintRigAttachMode;
+  /** Optional Stage 4 minimum allowed rotation angle in degrees */
+  minDeg?: number;
+  /** Optional Stage 4 maximum allowed rotation angle in degrees */
+  maxDeg?: number;
+  /** Optional Stage 4 grouped rig constraint descriptor */
+  rigConstraint?: BlueprintRigConstraint;
 }
 
 export type BlueprintVisemeShape = 'X' | 'A' | 'E' | 'O' | 'U' | 'M' | 'F';
@@ -1451,6 +1506,11 @@ export interface BlueprintPropSpec {
   gravity?: boolean;
   /** When true, aligns prop bottom-most artwork edge onto footY; when false or omitted, leaves authored Y unclamped */
   lockFeetToGround?: boolean;
+  /** Vertical anchor mode: `'center'` (default) or `'bottom'` (positions prop bottom edge at `prop.y` when `lockFeetToGround !== true`) */
+  anchor?: 'center' | 'bottom';
+  /** Optional independent horizontal/vertical scale multipliers */
+  scaleX?: number;
+  scaleY?: number;
   /** Set true to carry recurring data prop state forward; set false to explicitly reset state on this shot */
   carryState?: boolean;
   customShapes?: BlueprintCustomShape[];
@@ -1462,6 +1522,18 @@ export interface BlueprintPropSpec {
   assetRef?: string;
   /** Standard JSON-ref alias for `assetRef` (accepts plain key, `props/<key>`, or `#/assetLibrary/props/<key>`) */
   $ref?: string;
+  /** Optional Stage 4 parent prop/character ID for hierarchical rig attachment */
+  parentId?: string;
+  /** Optional Stage 4 local pivot offset relative to `parentId` anchor */
+  pivotOffset?: BlueprintPivotOffset;
+  /** Optional Stage 4 parent-child constraint mode (`rigid` | `hinge` | `follow`) */
+  attachMode?: BlueprintRigAttachMode;
+  /** Optional Stage 4 minimum allowed rotation angle in degrees */
+  minDeg?: number;
+  /** Optional Stage 4 maximum allowed rotation angle in degrees */
+  maxDeg?: number;
+  /** Optional Stage 4 grouped rig constraint descriptor */
+  rigConstraint?: BlueprintRigConstraint;
 }
 
 export type BlueprintShotSfxCue =
@@ -1793,6 +1865,61 @@ export interface BlueprintHudBadgePositionConfig {
   y?: number;
 }
 
+export type BlueprintLightType = 'radial' | 'cone' | 'directional';
+export type BlueprintLightLayer = 'behind_all' | 'behind_target' | 'overlay';
+export type BlueprintLightBlendMode = 'screen' | 'soft-light' | 'lighter';
+
+export interface BlueprintLightKeyframe {
+  /** Normalized shot progress 0..1 */
+  t: number;
+  x?: number;
+  y?: number;
+  offsetX?: number;
+  offsetY?: number;
+  angleDeg?: number;
+  spreadDeg?: number;
+  radius?: number;
+  opacity?: number;
+  /** Strictly 6-digit #RRGGBB */
+  color?: string;
+  easing?: BlueprintMotionEasing;
+}
+
+export interface BlueprintLightMotionSpec {
+  type: 'pulse' | 'flicker' | 'sweep' | 'drift';
+  amp?: number;
+  speedHz?: number;
+  phase?: number;
+}
+
+export interface BlueprintShotLightSpec {
+  id?: string;
+  enabled?: boolean;
+  type: BlueprintLightType;
+  /** Strictly 6-digit #RRGGBB (default '#FFD88A') */
+  color?: string;
+  /** Peak opacity 0..1 (clamped <= 0.85) */
+  opacity?: number;
+  /** Normalized 0..1 or 0..100 stage position when unattached */
+  x?: number;
+  y?: number;
+  /** Optional target characterId, prop id/type, or backgroundShape id */
+  attachTo?: string;
+  /** Optional offset in % of frame width/height (-100..100) */
+  offsetX?: number;
+  offsetY?: number;
+  /** Radius in % of max(width, height) for radial/cone */
+  radius?: number;
+  /** Beam/wash angle in degrees (0=right, 90=down, 180=left, 270=up) */
+  angleDeg?: number;
+  /** Full cone spread angle in degrees (5..140, default 42) */
+  spreadDeg?: number;
+  layer?: BlueprintLightLayer;
+  blendMode?: BlueprintLightBlendMode;
+  keyframes?: BlueprintLightKeyframe[];
+  motion?: BlueprintLightMotionSpec;
+}
+
 export interface BlueprintShotSpec {
   narration: string;
   /** Optional per-word audio timing entries used by `atWord` element triggers (falls back to word-index proportion) */
@@ -1862,6 +1989,8 @@ export interface BlueprintShotSpec {
   lightDirectionDeg?: number;
   /** Optional rendering engine mode: '2d' (default classic flat/illustrated) or 'volumetric_25d' (procedural 3D-look shading, rim light & pseudo-3D extrusion) */
   renderMode?: BlueprintRenderMode;
+  /** Optional additive dynamic lights array (when omitted, baseline lightDirectionDeg + canvasGradient behavior is untouched) */
+  lights?: BlueprintShotLightSpec[];
   /** Optional split-screen composition layout with panel clipping and dividers */
   splitScreen?: {
     layout: 'vertical' | 'horizontal' | 'grid';
@@ -6347,6 +6476,7 @@ export function validateAndRepairStoryboardJson(
           rawShotRenderModeToken === 'volumetric_25d' || rawShotRenderModeToken === '2d'
             ? rawShotRenderModeToken
             : undefined;
+        const rawShotLights = sanitizeBlueprintShotLights(flatBpSource.lights ?? rec.lights);
         const rawShotAudioMood =
           typeof (flatBpSource.audioMood ?? rec.audioMood) === 'string' &&
           String(flatBpSource.audioMood ?? rec.audioMood).trim()
@@ -6364,6 +6494,7 @@ export function validateAndRepairStoryboardJson(
           (bpPropsRaw && bpPropsRaw.length > 0) ||
           (rawBgShapes && rawBgShapes.length > 0) ||
           (rawLayers && rawLayers.length > 0) ||
+          (rawShotLights && rawShotLights.length > 0) ||
           rawBgAssetRef ||
           rawSplitScreen ||
           hasAtmoBgFields ||
@@ -6438,6 +6569,7 @@ export function validateAndRepairStoryboardJson(
             ...(rawLightDirection !== undefined ? { lightDirection: rawLightDirection } : {}),
             ...(rawLightDirectionDeg !== undefined ? { lightDirectionDeg: rawLightDirectionDeg } : {}),
             ...(rawShotRenderMode !== undefined ? { renderMode: rawShotRenderMode } : {}),
+            ...(rawShotLights && rawShotLights.length > 0 ? { lights: rawShotLights } : {}),
             ...(flatBpSource.camera !== undefined
               ? { camera: flatBpSource.camera as BlueprintShotSpec['camera'] }
               : rec.camera !== undefined

@@ -284,12 +284,17 @@ let pooledStaticBgBakeCanvas: HTMLCanvasElement | null = null;
 let pooledStaticBgBakeCtx: CanvasRenderingContext2D | null = null;
 let lastStaticBgBakeMeta: StaticBgBakeMeta<unknown> | null = null;
 
+let pooledStaticShapesBakeCanvas: HTMLCanvasElement | null = null;
+let pooledStaticShapesBakeCtx: CanvasRenderingContext2D | null = null;
+let lastStaticShapesBakeMeta: { key: string; width: number; height: number } | null = null;
+
 /**
  * Releases the pooled static background + DoF offscreen bake canvas
  * (called on blueprint import and after MP4 export to free GPU backing store).
  */
 export function clearStaticBackgroundBakeCache(): void {
   lastStaticBgBakeMeta = null;
+  lastStaticShapesBakeMeta = null;
   if (pooledStaticBgBakeCanvas) {
     try {
       pooledStaticBgBakeCanvas.width = 0;
@@ -300,6 +305,66 @@ export function clearStaticBackgroundBakeCache(): void {
     pooledStaticBgBakeCanvas = null;
     pooledStaticBgBakeCtx = null;
   }
+  if (pooledStaticShapesBakeCanvas) {
+    try {
+      pooledStaticShapesBakeCanvas.width = 0;
+      pooledStaticShapesBakeCanvas.height = 0;
+    } catch {
+      // ignore detached canvas errors
+    }
+    pooledStaticShapesBakeCanvas = null;
+    pooledStaticShapesBakeCtx = null;
+  }
+}
+
+/**
+ * Renders non-parallax static `backgroundShapes[]` once onto a pooled transparent
+ * camera-invariant offscreen canvas so moving cameras (`slow_dolly`, `pan`, `zoom`)
+ * blit via a single transformed `drawImage` at 60 FPS without per-frame gradient/shadow re-rasterization.
+ */
+export function renderCameraInvariantStaticShapesStage(
+  targetCtx: CanvasRenderingContext2D,
+  opts: {
+    key: string;
+    width: number;
+    height: number;
+    drawShapes: (offCtx: CanvasRenderingContext2D) => void;
+  },
+): boolean {
+  const { key, width, height, drawShapes } = opts;
+  const rw = Math.max(1, Math.round(width));
+  const rh = Math.max(1, Math.round(height));
+  if (typeof document === 'undefined' || rw <= 8 || rh <= 8) return false;
+
+  const needsRebake =
+    !pooledStaticShapesBakeCanvas ||
+    !pooledStaticShapesBakeCtx ||
+    !lastStaticShapesBakeMeta ||
+    lastStaticShapesBakeMeta.key !== key ||
+    lastStaticShapesBakeMeta.width !== rw ||
+    lastStaticShapesBakeMeta.height !== rh;
+
+  if (needsRebake) {
+    if (!pooledStaticShapesBakeCanvas) {
+      pooledStaticShapesBakeCanvas = document.createElement('canvas');
+      pooledStaticShapesBakeCtx = pooledStaticShapesBakeCanvas.getContext('2d');
+    }
+    if (!pooledStaticShapesBakeCanvas || !pooledStaticShapesBakeCtx) return false;
+    if (pooledStaticShapesBakeCanvas.width !== rw || pooledStaticShapesBakeCanvas.height !== rh) {
+      pooledStaticShapesBakeCanvas.width = rw;
+      pooledStaticShapesBakeCanvas.height = rh;
+    }
+    const bakeCtx = pooledStaticShapesBakeCtx;
+    bakeCtx.save();
+    bakeCtx.setTransform(1, 0, 0, 1, 0, 0);
+    bakeCtx.clearRect(0, 0, rw, rh);
+    drawShapes(bakeCtx);
+    bakeCtx.restore();
+    lastStaticShapesBakeMeta = { key, width: rw, height: rh };
+  }
+
+  targetCtx.drawImage(pooledStaticShapesBakeCanvas!, 0, 0, rw, rh, 0, 0, width, height);
+  return true;
 }
 
 export function shouldRebakeStaticBackground(
@@ -644,7 +709,7 @@ export function normalizeUniversalBlueprintGradient(raw: unknown): BlueprintShap
     }
   }
   if (!rawStops || rawStops.length < 2) return undefined;
-  const stops: Array<{ offset: number; color: string }> = [];
+  const stops: Array<{ offset: number; color: string; opacity?: number }> = [];
   rawStops.slice(0, 6).forEach((entry, idx) => {
     if (typeof entry === 'string') {
       const col = sanitizeUniversalBlueprintColor(entry, false);
@@ -670,7 +735,16 @@ export function normalizeUniversalBlueprintGradient(raw: unknown): BlueprintShap
         parsedOff !== undefined
           ? Math.max(0, Math.min(1, parsedOff))
           : idx / Math.max(1, Math.min(rawStops!.length, 6) - 1);
-      stops.push({ offset: Number(off.toFixed(3)), color: col });
+      const rawOpacity = sObj.opacity;
+      const stopOpacity =
+        typeof rawOpacity === 'number' && Number.isFinite(rawOpacity)
+          ? Number(Math.max(0, Math.min(1, rawOpacity)).toFixed(3))
+          : undefined;
+      stops.push({
+        offset: Number(off.toFixed(3)),
+        color: col,
+        ...(stopOpacity !== undefined ? { opacity: stopOpacity } : {}),
+      });
     }
   });
   if (stops.length < 2) return undefined;
@@ -1674,12 +1748,25 @@ export function computeCinematicCameraFrame(params: {
             : typeof kf.rotationDeg === 'number' && Number.isFinite(kf.rotationDeg)
               ? clamp(kf.rotationDeg, -18, 18)
               : baseShotRollDeg;
+        const kfExt = kf as typeof kf & { fromOrbitDeg?: number; toOrbitDeg?: number };
+        const hasKfFromOrbit = typeof kfExt.fromOrbitDeg === 'number' && Number.isFinite(kfExt.fromOrbitDeg);
+        const hasKfToOrbit = typeof kfExt.toOrbitDeg === 'number' && Number.isFinite(kfExt.toOrbitDeg);
+        const kfFromOrbit = hasKfFromOrbit ? clamp(kfExt.fromOrbitDeg!, -360, 360) : undefined;
+        const kfToOrbit = hasKfToOrbit ? clamp(kfExt.toOrbitDeg!, -360, 360) : undefined;
+        const hasExplicitKfOrbitField =
+          (typeof kf.orbitDeg === 'number' && Number.isFinite(kf.orbitDeg)) ||
+          hasKfFromOrbit ||
+          hasKfToOrbit;
         const kfOrbit =
           typeof kf.orbitDeg === 'number' && Number.isFinite(kf.orbitDeg)
             ? clamp(kf.orbitDeg, -360, 360)
-            : hasOrbitSweep
-              ? resolvedFromOrbitDeg + (resolvedToOrbitDeg - resolvedFromOrbitDeg) * normT
-              : baseShotOrbitDeg;
+            : kfFromOrbit !== undefined
+              ? kfFromOrbit
+              : kfToOrbit !== undefined
+                ? kfToOrbit
+                : hasOrbitSweep
+                  ? resolvedFromOrbitDeg + (resolvedToOrbitDeg - resolvedFromOrbitDeg) * normT
+                  : baseShotOrbitDeg;
         const kfTilt =
           typeof kf.tiltDeg === 'number' && Number.isFinite(kf.tiltDeg)
             ? clamp(kf.tiltDeg, -30, 30)
@@ -1694,6 +1781,9 @@ export function computeCinematicCameraFrame(params: {
           rotationDeg: kfRoll,
           pitchDeg: kfPitch,
           orbitDeg: kfOrbit,
+          fromOrbitDeg: kfFromOrbit,
+          toOrbitDeg: kfToOrbit,
+          hasExplicitKfOrbitField,
           tiltDeg: kfTilt,
           easing: kf.easing || effectiveEasing,
         };
@@ -1702,13 +1792,27 @@ export function computeCinematicCameraFrame(params: {
       .sort((a, b) => a.t - b.t);
 
     if (sortedKfs.length > 0) {
+      let carriedOrbitEnd: number | undefined;
+      for (let k = 0; k < sortedKfs.length; k++) {
+        const curK = sortedKfs[k];
+        if (!curK.hasExplicitKfOrbitField && carriedOrbitEnd !== undefined) {
+          curK.orbitDeg = carriedOrbitEnd;
+        }
+        if (curK.toOrbitDeg !== undefined) {
+          carriedOrbitEnd = curK.toOrbitDeg;
+        } else if (curK.hasExplicitKfOrbitField) {
+          carriedOrbitEnd = curK.orbitDeg;
+        }
+      }
       const pNorm = clamp(sceneProgress, 0, 1);
       let kfA = sortedKfs[0];
       let kfB = sortedKfs[sortedKfs.length - 1];
+      let isAtEndBoundary = false;
       if (pNorm <= kfA.t) {
         kfB = kfA;
       } else if (pNorm >= kfB.t) {
         kfA = kfB;
+        isAtEndBoundary = true;
       } else {
         for (let k = 0; k < sortedKfs.length - 1; k++) {
           if (pNorm >= sortedKfs[k].t && pNorm <= sortedKfs[k + 1].t) {
@@ -1726,14 +1830,29 @@ export function computeCinematicCameraFrame(params: {
       const stageScale = clamp(kfA.zoom + (kfB.zoom - kfA.zoom) * segEased, 0.6, 3.5);
       const rotDeg = kfA.rotationDeg + (kfB.rotationDeg - kfA.rotationDeg) * segEased;
       const curPitchDeg = kfA.pitchDeg + (kfB.pitchDeg - kfA.pitchDeg) * segEased;
-      const curOrbitDeg = kfA.orbitDeg + (kfB.orbitDeg - kfA.orbitDeg) * segEased;
+      const segStartOrbit =
+        isAtEndBoundary && kfB.toOrbitDeg !== undefined
+          ? kfB.toOrbitDeg
+          : (kfA.fromOrbitDeg ?? kfA.orbitDeg);
+      const segEndOrbit =
+        kfB.toOrbitDeg ??
+        (!kfB.hasExplicitKfOrbitField && kfA.toOrbitDeg !== undefined ? kfA.toOrbitDeg : undefined) ??
+        (kfA.toOrbitDeg !== undefined && kfA === kfB ? kfA.toOrbitDeg : undefined) ??
+        (kfA.fromOrbitDeg !== undefined && !kfB.hasExplicitKfOrbitField && kfB.toOrbitDeg === undefined
+          ? kfA.fromOrbitDeg + 360
+          : kfB.orbitDeg);
+      const curOrbitDeg = segStartOrbit + (segEndOrbit - segStartOrbit) * segEased;
       const curTiltDeg = kfA.tiltDeg + (kfB.tiltDeg - kfA.tiltDeg) * segEased;
-      const velDx = (kfA.x - kfB.x) * 0.04 + (kfB.orbitDeg - kfA.orbitDeg) * 0.03;
+      const velDx = (kfA.x - kfB.x) * 0.04 + (segEndOrbit - segStartOrbit) * 0.03;
       const velDy = (kfA.y - kfB.y) * 0.04 + (kfB.tiltDeg - kfA.tiltDeg) * 0.03;
       const velMag = Math.min(1, Math.hypot(velDx, velDy) + Math.abs(kfB.zoom - kfA.zoom) * 0.85);
       const fx25d = build25dCameraFx(curOrbitDeg, curTiltDeg, curPitchDeg, rotDeg, velDx || 1, velDy, velMag);
 
-      const rotationRad = (rotDeg * Math.PI) / 180 + (Math.abs(rotDeg) > 0.01 ? 0 : driftRollRad);
+      const hasExplicitMove = Boolean(shot.cameraMove || camObj?.cameraMove || camObj?.move);
+      const kfDriftX = hasExplicitMove ? driftX : 0;
+      const kfDriftY = hasExplicitMove ? driftY : 0;
+      const kfDriftRollRad = hasExplicitMove ? driftRollRad : 0;
+      const rotationRad = (rotDeg * Math.PI) / 180 + (Math.abs(rotDeg) > 0.01 ? 0 : kfDriftRollRad);
       const rotBgPad = computeRotationSafeBgPad(width, height, rotationRad);
       const upperFocusBlend =
         stageScale >= 1.25 && curY <= 48 && shot.hideHud !== true
@@ -1752,11 +1871,11 @@ export function computeCinematicCameraFrame(params: {
       const pivotY = hasDutchZoomTilt ? height * 0.68 : height * 0.5;
       const maxPanX = width * Math.max(0.45, 0.58 * stageScale);
       const maxPanY = height * Math.max(0.45, 0.62 * stageScale);
-      const offsetX = clamp(focusShiftX + driftX + strikeShakeX, -maxPanX, maxPanX);
+      const offsetX = clamp(focusShiftX + kfDriftX + strikeShakeX, -maxPanX, maxPanX);
       const dutchCaptionSafeLiftY = hasDutchZoomTilt
         ? -Math.min(height * 0.11, height * (stageScale - 1.0) * 0.28 + Math.abs(rotDeg) * 1.1)
         : 0;
-      const offsetY = clamp(focusShiftY + driftY + dutchCaptionSafeLiftY + strikeShakeY, -maxPanY, maxPanY);
+      const offsetY = clamp(focusShiftY + kfDriftY + dutchCaptionSafeLiftY + strikeShakeY, -maxPanY, maxPanY);
       const panMarginPad = 1 + Math.max(Math.abs(offsetX) / Math.max(1, width), Math.abs(offsetY) / Math.max(1, height)) * 1.15;
       const bgScale = Math.max(1.04 * rotBgPad * fx25d.orbitBgPad, stageScale * rotBgPad * fx25d.orbitBgPad, panMarginPad);
 
@@ -2607,15 +2726,15 @@ export function drawPostStageLightingMoodWash(params: {
   } else if (mood === 'dramatic_night') {
     const vig = ctx.createRadialGradient(
       width * 0.5,
-      height * 0.46,
-      Math.min(width, height) * 0.24,
+      height * 0.44,
+      Math.min(width, height) * 0.28,
       width * 0.5,
-      height * 0.46,
-      Math.max(width, height) * 0.72,
+      height * 0.44,
+      Math.max(width, height) * 0.78,
     );
-    vig.addColorStop(0, 'rgba(30, 58, 138, 0.04)');
-    vig.addColorStop(0.64, `rgba(15, 23, 42, ${Math.min(0.34, 0.20 * gMul).toFixed(3)})`);
-    vig.addColorStop(1, `rgba(2, 6, 23, ${Math.min(0.52, 0.38 * gMul).toFixed(3)})`);
+    vig.addColorStop(0, 'rgba(30, 58, 138, 0.03)');
+    vig.addColorStop(0.68, `rgba(15, 23, 42, ${Math.min(0.28, 0.16 * gMul).toFixed(3)})`);
+    vig.addColorStop(1, `rgba(2, 6, 23, ${Math.min(0.40, 0.30 * gMul).toFixed(3)})`);
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
   } else if (mood === 'neon') {
@@ -2649,15 +2768,15 @@ export function drawPostStageLightingMoodWash(params: {
   } else if (mood === 'dramatic_rim') {
     const vig = ctx.createRadialGradient(
       width * 0.5,
-      height * 0.44,
-      Math.min(width, height) * 0.22,
+      height * 0.43,
+      Math.min(width, height) * 0.26,
       width * 0.5,
-      height * 0.44,
-      Math.max(width, height) * 0.72,
+      height * 0.43,
+      Math.max(width, height) * 0.78,
     );
-    vig.addColorStop(0, 'rgba(253, 186, 116, 0.05)');
-    vig.addColorStop(0.62, `rgba(15, 23, 42, ${Math.min(0.28, 0.16 * gMul).toFixed(3)})`);
-    vig.addColorStop(1, `rgba(2, 6, 23, ${Math.min(0.46, 0.32 * gMul).toFixed(3)})`);
+    vig.addColorStop(0, 'rgba(253, 186, 116, 0.04)');
+    vig.addColorStop(0.66, `rgba(15, 23, 42, ${Math.min(0.24, 0.14 * gMul).toFixed(3)})`);
+    vig.addColorStop(1, `rgba(2, 6, 23, ${Math.min(0.36, 0.26 * gMul).toFixed(3)})`);
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
   }
@@ -3575,8 +3694,28 @@ function buildLayerShapeFillStyle(
       let validStops = 0;
       for (let idx = 0; idx < rawGrad.stops.length; idx++) {
         const stop = rawGrad.stops[idx];
-        const safeStopCol = sanitizeUniversalBlueprintColor(stop?.color, false);
-        if (!safeStopCol) continue;
+        const rawStopCol = sanitizeUniversalBlueprintColor(stop?.color, false);
+        if (!rawStopCol) continue;
+        let safeStopCol = rawStopCol;
+        if (typeof stop?.opacity === 'number' && Number.isFinite(stop.opacity)) {
+          const op = Math.max(0, Math.min(1, stop.opacity));
+          const hex6 = /^#([0-9a-f]{6})$/i.exec(rawStopCol.trim());
+          const hex3 = !hex6 ? /^#([0-9a-f]{3})$/i.exec(rawStopCol.trim()) : null;
+          if (hex6) {
+            const h = hex6[1];
+            safeStopCol = `rgba(${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)}, ${Number(op.toFixed(3))})`;
+          } else if (hex3) {
+            const h = hex3[1];
+            safeStopCol = `rgba(${parseInt(h[0] + h[0], 16)}, ${parseInt(h[1] + h[1], 16)}, ${parseInt(h[2] + h[2], 16)}, ${Number(op.toFixed(3))})`;
+          } else {
+            const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/i.exec(rawStopCol.trim());
+            if (rgb) {
+              const baseA = rgb[4] !== undefined ? Number(rgb[4]) : 1;
+              const effA = Number.isFinite(baseA) ? Math.max(0, Math.min(1, baseA * op)) : op;
+              safeStopCol = `rgba(${Math.round(Number(rgb[1]))}, ${Math.round(Number(rgb[2]))}, ${Math.round(Number(rgb[3]))}, ${Number(effA.toFixed(3))})`;
+            }
+          }
+        }
         const off = parseLayerStopOffset(stop.offset, idx, rawGrad.stops.length);
         try {
           grad.addColorStop(off, safeStopCol);
@@ -4912,12 +5051,25 @@ function drawArbitraryLayerShapes(
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
       let hasMaskPath = false;
+      let clippedPath2d = false;
       if (shapeKind === 'rect' || shapeKind === 'rounded_rect' || shapeKind === 'circle' || shapeKind === 'ellipse' || shapeKind === 'polygon' || shapeKind === 'star' || shapeKind === 'wedge' || shapeKind === 'ring') {
         hasMaskPath = true;
+      } else if (shapeKind === 'path' && sh.d) {
+        const maskP2d = getCachedLayerPath2D(sh.d);
+        if (maskP2d) {
+          const safeScaleX = Math.abs(scaleX) > 1e-4 ? scaleX : 1;
+          const safeScaleY = Math.abs(scaleY) > 1e-4 ? scaleY : 1;
+          ctx.scale(safeScaleX, safeScaleY);
+          ctx.clip(maskP2d);
+          ctx.scale(1 / safeScaleX, 1 / safeScaleY);
+          clippedPath2d = true;
+        }
       }
-      if (hasMaskPath) {
-        if (shapeKind === 'ring') ctx.clip('evenodd');
-        else ctx.clip();
+      if (hasMaskPath || clippedPath2d) {
+        if (hasMaskPath) {
+          if (shapeKind === 'ring') ctx.clip('evenodd');
+          else ctx.clip();
+        }
         let avgDistOrigin = 0;
         let avgDistParent = 0;
         for (const ch of sh.clipChildren) {
@@ -5469,6 +5621,34 @@ export function resolveLightDirectionVector(shot?: {
  * planted flush on `footY`, softening and shrinking cleanly with airborne altitude,
  * and subtly skewing/shifting opposite `lightDirectionDeg` when directional light is authored.
  */
+const fxGradientCache = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+const MAX_FX_GRAD_CACHE_PER_CTX = 40;
+
+function getOrCacheFxGradient(
+  ctx: CanvasRenderingContext2D,
+  key: string,
+  build: () => CanvasGradient,
+): CanvasGradient {
+  let map = fxGradientCache.get(ctx);
+  if (!map) {
+    map = new Map<string, CanvasGradient>();
+    fxGradientCache.set(ctx, map);
+  }
+  const hit = map.get(key);
+  if (hit) {
+    map.delete(key);
+    map.set(key, hit);
+    return hit;
+  }
+  const created = build();
+  if (map.size >= MAX_FX_GRAD_CACHE_PER_CTX) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, created);
+  return created;
+}
+
 export function drawStudioGroundContactShadow(
   ctx: CanvasRenderingContext2D,
   opts: {
@@ -5480,6 +5660,8 @@ export function drawStudioGroundContactShadow(
     altitudeRatio?: number;
     isDaylight?: boolean;
     lightDir?: ResolvedLightDirectionVector;
+    /** Optional warm/cool grounding tint (defaults to cool slate at night, neutral in daylight) */
+    shadowTint?: 'neutral' | 'cool' | 'warm';
   },
 ): void {
   const {
@@ -5491,6 +5673,7 @@ export function drawStudioGroundContactShadow(
     altitudeRatio = 0,
     isDaylight = true,
     lightDir,
+    shadowTint,
   } = opts;
   const alt = clamp(altitudeRatio, 0, 1);
   const alphaBase = clamp(opacityMultiplier, 0, 1.35) * (1 - alt * 0.72);
@@ -5501,23 +5684,31 @@ export function drawStudioGroundContactShadow(
   const shiftX = lightDir?.hasExplicit ? rx * lightDir.shadowOffsetXRatio : 0;
   const skewX = lightDir?.hasExplicit ? lightDir.shadowSkewX * 0.55 : 0;
 
+  const resolvedTint = shadowTint ?? (isDaylight ? 'neutral' : 'cool');
+  const shadowRgb =
+    resolvedTint === 'cool' ? '6, 10, 22' : resolvedTint === 'warm' ? '18, 10, 4' : '0, 0, 0';
+  const peakRaw = clamp((isDaylight ? 0.44 : 0.56) * alphaBase, 0, 0.68);
+  const peakAlpha = Math.max(0.02, Math.round(peakRaw * 50) / 50);
+
+  const grad = getOrCacheFxGradient(ctx, `cshad:${shadowRgb}:${peakAlpha.toFixed(2)}`, () => {
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, `rgba(${shadowRgb}, ${peakAlpha.toFixed(3)})`);
+    g.addColorStop(0.42, `rgba(${shadowRgb}, ${(peakAlpha * 0.76).toFixed(3)})`);
+    g.addColorStop(0.76, `rgba(${shadowRgb}, ${(peakAlpha * 0.28).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${shadowRgb}, 0)`);
+    return g;
+  });
+
   ctx.save();
-  // Single unified soft feathered contact shadow (zero double-ring oval stacking)
+  // Single unified soft feathered contact shadow scaled from cached unit gradient (zero per-frame allocations)
   ctx.translate(x + shiftX, footY);
   if (Math.abs(skewX) > 0.005) {
     ctx.transform(1, 0, skewX, 1, 0, 0);
   }
-  ctx.scale(1, ry / rx);
-  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
-  const shadowRgb = '0, 0, 0';
-  const peakAlpha = clamp((isDaylight ? 0.42 : 0.54) * alphaBase, 0, 0.68);
-  grad.addColorStop(0, `rgba(${shadowRgb}, ${peakAlpha.toFixed(3)})`);
-  grad.addColorStop(0.42, `rgba(${shadowRgb}, ${(peakAlpha * 0.76).toFixed(3)})`);
-  grad.addColorStop(0.76, `rgba(${shadowRgb}, ${(peakAlpha * 0.28).toFixed(3)})`);
-  grad.addColorStop(1, `rgba(${shadowRgb}, 0)`);
+  ctx.scale(rx, ry);
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(0, 0, rx, 0, Math.PI * 2);
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -5859,6 +6050,45 @@ export function drawStudioAtmosphericDepthHaze(
  * when `lighting.volumetricLayers > 0`. Automatically scales gently when an explicit lightingMood
  * already draws shafts so scenes never wash out.
  */
+/**
+ * Resolves volumetric light shaft origin & diagonal travel vector from `shot.lightDirectionDeg`
+ * (`lightDir`) when explicitly authored, preserving legacy warm/cool sky defaults otherwise.
+ */
+export function resolveVolumetricShaftOrigin(
+  width: number,
+  height: number,
+  isWarmSky: boolean,
+  lightDir?: ResolvedLightDirectionVector,
+): {
+  sourceX: number;
+  sourceY: number;
+  slantDir: number;
+  slantSpanScale: number;
+  topStartFrac: number;
+} {
+  if (lightDir?.hasExplicit) {
+    const lx = clamp(lightDir.lx, -1, 1);
+    const ly = clamp(lightDir.ly, -1, 1);
+    const sourceX = clamp(width * (0.5 + lx * 0.42), width * 0.06, width * 0.94);
+    const sourceY = clamp(
+      height * (ly > 0.25 ? 0.14 + ly * 0.18 : 0.04 + Math.max(0, ly + 1) * 0.05),
+      height * 0.03,
+      height * 0.34,
+    );
+    const slantDir = lx >= 0 ? -1 : 1;
+    const slantSpanScale = Math.max(0.08, Math.abs(lx) * 0.36);
+    const topStartFrac = clamp(sourceX / Math.max(1, width) - 0.30, 0.02, 0.68);
+    return { sourceX, sourceY, slantDir, slantSpanScale, topStartFrac };
+  }
+  return {
+    sourceX: isWarmSky ? width * 0.78 : width * 0.24,
+    sourceY: height * 0.04,
+    slantDir: isWarmSky ? -1 : 1,
+    slantSpanScale: 0.28,
+    topStartFrac: isWarmSky ? 0.32 : 0.04,
+  };
+}
+
 export function drawVolumetricLightShafts(
   ctx: CanvasRenderingContext2D,
   opts: {
@@ -5870,6 +6100,7 @@ export function drawVolumetricLightShafts(
     isWarmSky: boolean;
     hasExplicitMoodShafts?: boolean;
     glowIntensity?: number;
+    lightDir?: ResolvedLightDirectionVector;
   },
 ): void {
   const layers = Math.max(0, Math.min(6, Math.round(opts.volumetricLayers)));
@@ -5883,18 +6114,20 @@ export function drawVolumetricLightShafts(
     isWarmSky,
     hasExplicitMoodShafts = false,
     glowIntensity = 1.0,
+    lightDir,
   } = opts;
   const rgb = parseFxColorRgb(lightColor) || (isWarmSky ? [255, 224, 158] : [186, 224, 255]);
   const rgbStr = `${rgb[0]}, ${rgb[1]}, ${rgb[2]}`;
   const glowMul = clamp(Number.isFinite(glowIntensity) ? glowIntensity : 1.0, 0.35, 1.85);
   const intensityScale = (hasExplicitMoodShafts ? 0.72 : 1.0) * glowMul;
 
+  const shaftOrigin = resolveVolumetricShaftOrigin(width, height, isWarmSky, lightDir);
+
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Soft upper-sky source bloom anchoring the diagonal shafts
-  const sourceX = isWarmSky ? width * 0.78 : width * 0.24;
-  const sourceY = height * 0.04;
+  // Soft upper-sky source bloom anchoring the directional shafts
+  const { sourceX, sourceY, slantDir, slantSpanScale, topStartFrac } = shaftOrigin;
   const sourceBloom = ctx.createRadialGradient(
     sourceX,
     sourceY,
@@ -5910,13 +6143,12 @@ export function drawVolumetricLightShafts(
   ctx.fillRect(0, 0, width, height);
 
   // Feathered elliptical light shafts that fade smoothly to 0 on all sides (no hard diagonal polygon edges)
-  const slantDir = isWarmSky ? -1 : 1;
   for (let i = 0; i < layers; i++) {
     const frac = layers === 1 ? 0.5 : i / (layers - 1);
     const drift = Math.sin(globalSec * (0.34 + i * 0.07) + i * 1.45) * width * 0.028;
     const breath = 0.78 + 0.22 * Math.sin(globalSec * 0.55 + i * 1.9);
-    const topX = (isWarmSky ? width * (0.32 + frac * 0.64) : width * (0.04 + frac * 0.64)) + drift;
-    const botX = topX + slantDir * width * (0.28 + frac * 0.14);
+    const topX = width * (topStartFrac + frac * 0.64) + drift;
+    const botX = topX + slantDir * width * (slantSpanScale + frac * 0.14);
     const shaftH = height * (0.76 + (i % 2) * 0.14);
     const midX = (topX + botX) * 0.5;
     const midY = shaftH * 0.36;
@@ -6231,19 +6463,30 @@ export function drawStudioOpticalVignette(
   },
 ): void {
   const { width, height, isDaylight, isLightBlankCanvas } = opts;
-  ctx.save();
-  const outerAlpha = isLightBlankCanvas ? 0.08 : isDaylight ? 0.26 : 0.42;
-  const vig = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.46,
-    Math.min(width, height) * 0.27,
-    width * 0.5,
-    height * 0.46,
-    Math.max(width, height) * 0.73,
+  const rw = Math.max(1, Math.round(width));
+  const rh = Math.max(1, Math.round(height));
+  // Soften dark outer edge & shift center slightly upward so bottom captions & brand pills stay crisp
+  const outerAlpha = isLightBlankCanvas ? 0.06 : isDaylight ? 0.21 : 0.34;
+  const midAlpha = isLightBlankCanvas ? 0.015 : isDaylight ? 0.06 : 0.09;
+  const vig = getOrCacheFxGradient(
+    ctx,
+    `vig:${rw}x${rh}:${isLightBlankCanvas ? 'L' : isDaylight ? 'D' : 'N'}`,
+    () => {
+      const g = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.43,
+        Math.min(width, height) * 0.29,
+        width * 0.5,
+        height * 0.44,
+        Math.max(width, height) * 0.78,
+      );
+      g.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      g.addColorStop(0.70, `rgba(4, 8, 20, ${midAlpha.toFixed(3)})`);
+      g.addColorStop(1, `rgba(4, 8, 20, ${outerAlpha.toFixed(3)})`);
+      return g;
+    },
   );
-  vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vig.addColorStop(0.66, isLightBlankCanvas ? 'rgba(4, 8, 20, 0.02)' : 'rgba(4, 8, 20, 0.11)');
-  vig.addColorStop(1, `rgba(4, 8, 20, ${outerAlpha.toFixed(3)})`);
+  ctx.save();
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
   ctx.restore();
@@ -7530,8 +7773,8 @@ export function resolveThreePointLighting(opts: {
   const defaultRimHex = moodRimColor || (isDaylight ? '#FFFBEB' : '#BAE6FD');
   const defaultTwoToneHex = isDaylight ? '#1E293B' : '#0B1120';
 
-  const defaultKeyOpacity = isVol ? (isDaylight ? 0.19 : 0.25) : 0.08;
-  const defaultRimOpacity = isVol ? (isDaylight ? 0.36 : 0.54) : 0.16;
+  const defaultKeyOpacity = isVol ? (isDaylight ? 0.20 : 0.24) : 0.08;
+  const defaultRimOpacity = isVol ? (isDaylight ? 0.34 : 0.48) : 0.16;
   const defaultTwoToneOpacity = isVol ? (isDaylight ? 0.17 : 0.24) : 0.07;
 
   const keyNorm = normalizeSixDigitHexAndOpacity(
@@ -7720,20 +7963,45 @@ export function drawSoftHeroRimHalo(
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // Soft feathered directional rim ambient bloom ONLY — zero unclipped stroked arcs!
+  // 1) Gentle subject-centered radial separation aura (reuses cached unit gradient; zero strokes)
+  const auraPeak = Math.round(clamp(rimAlpha * 0.18, 0.02, 0.14) * 50) / 50;
+  const auraGrad = getOrCacheFxGradient(ctx, `auraS:${lighting.rimColor}:${auraPeak.toFixed(2)}`, () => {
+    const g = ctx.createRadialGradient(0, 0, 0.12, 0, 0, 1);
+    g.addColorStop(0, sixDigitHexToRgba(lighting.rimColor, auraPeak));
+    g.addColorStop(0.36, sixDigitHexToRgba(lighting.rimColor, auraPeak * 0.56));
+    g.addColorStop(0.68, sixDigitHexToRgba(lighting.rimColor, auraPeak * 0.2));
+    g.addColorStop(1, sixDigitHexToRgba(lighting.rimColor, 0));
+    return g;
+  });
+  ctx.save();
+  ctx.translate(cx, cy - radiusY * 0.06);
+  ctx.scale(radiusX * 1.12, radiusY * 1.04);
+  ctx.fillStyle = auraGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 2) Soft feathered directional rim ambient bloom ONLY — zero unclipped stroked arcs!
   // Crisp silhouette-edge rim highlights are drawn strictly inside ctx.clip() via drawClippedTwoToneShade.
   const bloomRx = radiusX * 0.88;
   const bloomRy = radiusY * 0.88;
-  const bloomR = Math.max(bloomRx, bloomRy);
   const bx = cx + rimDirX * radiusX * 0.34;
   const by = cy + rimDirY * radiusY * 0.2;
-  const bloomGrad = ctx.createRadialGradient(bx, by, bloomR * 0.14, bx, by, bloomR);
-  bloomGrad.addColorStop(0, sixDigitHexToRgba(lighting.rimColor, rimAlpha * 0.28));
-  bloomGrad.addColorStop(0.55, sixDigitHexToRgba(lighting.rimColor, rimAlpha * 0.1));
-  bloomGrad.addColorStop(1, sixDigitHexToRgba(lighting.rimColor, 0));
+  const bloomPeak = Math.round(clamp(rimAlpha * 0.28, 0.02, 0.20) * 50) / 50;
+  const bloomGrad = getOrCacheFxGradient(ctx, `rimB:${lighting.rimColor}:${bloomPeak.toFixed(2)}`, () => {
+    const g = ctx.createRadialGradient(0, 0, 0.14, 0, 0, 1);
+    g.addColorStop(0, sixDigitHexToRgba(lighting.rimColor, bloomPeak));
+    g.addColorStop(0.36, sixDigitHexToRgba(lighting.rimColor, bloomPeak * 0.54));
+    g.addColorStop(0.68, sixDigitHexToRgba(lighting.rimColor, bloomPeak * 0.2));
+    g.addColorStop(1, sixDigitHexToRgba(lighting.rimColor, 0));
+    return g;
+  });
+  ctx.translate(bx, by);
+  ctx.scale(bloomRx, bloomRy);
   ctx.fillStyle = bloomGrad;
   ctx.beginPath();
-  ctx.ellipse(bx, by, bloomRx, bloomRy, 0, 0, Math.PI * 2);
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore();

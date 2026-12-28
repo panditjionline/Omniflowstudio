@@ -102,7 +102,24 @@ export function InChatMp4RenderCard({
   const [voiceOnlyNoBgm, setVoiceOnlyNoBgm] = useState<boolean>(
     () => !routedBgmBlob && loadPersistedBgmMode() === 'none',
   );
-  const [enableCinemaSfx, setEnableCinemaSfx] = useState<boolean>(true);
+  const [enableCinemaSfx, setEnableCinemaSfx] = useState<boolean>(() => {
+    try {
+      const parsed = JSON.parse(config.storyboardJson || '{}') as { audio?: { cinemaSfx?: boolean } };
+      return typeof parsed?.audio?.cinemaSfx === 'boolean' ? parsed.audio.cinemaSfx : true;
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      const parsed = JSON.parse(config.storyboardJson || '{}') as { audio?: { cinemaSfx?: boolean } };
+      if (typeof parsed?.audio?.cinemaSfx === 'boolean') {
+        setEnableCinemaSfx(parsed.audio.cinemaSfx);
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }, [config.storyboardJson]);
   const [renderResolution, setRenderResolution] = useState<BrowserExportResolution>('1080p');
   const badgeFps: 30 | 60 = /"fps"\s*:\s*30\b/.test(config.storyboardJson || '') ? 30 : 60;
   const [persistedCustomBgmName, setPersistedCustomBgmName] = useState<string | null>(null);
@@ -447,10 +464,7 @@ export function InChatMp4RenderCard({
           : renderResolution;
       const effectiveFps: 30 | 60 =
         storyboard.format?.fps === 30 ? 30 : 60;
-      const effectiveAutoSfx =
-        typeof storyboard.audio?.cinemaSfx === 'boolean'
-          ? storyboard.audio.cinemaSfx
-          : enableCinemaSfx;
+      const effectiveAutoSfx = enableCinemaSfx;
       const result = await exportBrowserNativeMp4({
         storyboard: exportStoryboard,
         brand,

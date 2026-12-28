@@ -411,7 +411,7 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       'ACCURACY & ANTI-TEMPLATE ORIGINALITY: Every visual, symbol, colour, and fact must logically match the script (verify facts or mark unverified; never present beliefs as guaranteed claims). Rotate narrative arc, hook style, visual mood, and colour palette every video so two videos never feel like copies of the same template.',
       'HIGH-CTR THUMBNAIL (shot_1): Rotate between Layout A (Classic Poster), Layout B (Split Contrast), Layout C (Action Close-up), and Layout D (Minimal Editorial). Keep 6–8% clearance between text and hero head (zero overlap), include soft rim halo (opacity 0.18–0.25) + 2–3 relevant props, and hold camera zoom: 1.0 for 0–0.15s before a gentle push-in (1.05–1.07).',
       'RETENTION PACING & SFX: Meaningful visual change every 1.5–2.2s, re-hook at 40–60%, no frame frozen >1s, natural ending (seamless loop only if story fits). Use SFX only on big hits with sfxVolume 0.20–0.30. Keep safe zones x 0.15–0.85, y 0.18–0.76 and bottom captions clear of faces/props.',
-      'DETAILED CHARACTERS & PROPS: Avoid flat 1–2 shape props or stick-like limbs. Build multi-layer props (4–6 shapes: base silhouette, frame/bevel, highlight/shadow, functional detail, radial halo opacity 0.18–0.28 for glowing props). Follow our verified single-hierarchy limb rig and exact coordinate origin cleanly with expressive eyes (white sclera + pupil + catchlight), layered hair, clothing details (collar/zipper/belt/dupatta), and consistent skin/shadow shades.',
+      'DETAILED CHARACTERS & PROPS: Avoid flat 1–2 shape props or stick-like limbs. Build 6–12 layered hero props (contact shadow, silhouette base, mid-tone fill, directional bevel/highlight, specular dot, soft outer halo opacity 0.14–0.24, strictly 6-digit #RRGGBB + numeric opacity). Prefer root renderMode:"volumetric_25d", lighting.lightDirectionDeg (0..360), parallaxSpeed (0.0 sky -> 1.2 fg) on backgroundShapes[], and 2–3 ascending cameraKeyframes[] with gentle zoom (1.0 -> 1.07) and subtle orbitDeg/pitchDeg (zero duplicate/unsorted t). Follow our verified single-hierarchy limb rig and exact coordinate origin cleanly with expressive eyes (white sclera + pupil + catchlight), layered hair, clothing details (collar/zipper/belt/dupatta), and consistent skin/shadow shades.',
       'WINDOW & FOREGROUND Z-ORDER: Setting y/lockFeetToGround:false/floating:true only stops ground snapping; to place a character behind a wall/window frame, set character.zIndex (e.g. 5) lower than the wall/frame zIndex (e.g. 15) and mark the wall/frame with layer:"mid" or fillRule:"evenodd" (outer wall + inner window cutout path).',
     ],
     workflow: {
@@ -665,6 +665,21 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       splitScreen: 'shot.splitScreen:{layout:"vertical"|"horizontal"|"grid",dividerColor?,dividerWidth?,panels:[...]} (vertical auto-maps left x<0.5 & right x>=0.5 stage halves)',
       particleEmitters: '[{id?,x,y,width?,height?,shape:"circle"|"ellipse"|"star"|"leaf"|"petal"|"spark"|"bubble"|"polygon"|"flower"|"confetti"|"ember"|"snowflake"|"heart",count|rate,vx?,vy?,wind?,gravity?,spinDegPerSec?,size?,color?,secondaryColor?,opacity?,lifeSec?,layer?:"behind_characters"|"foreground"}]',
       waterlineGrounding: 'inWater:true|action:"swimming" clips under water; walkOnWater:true|floating:true overrides shore-snap; lockFeetToGround:true (default) anchors planted feet to footY',
+      optionalRigConstraints: 'Optional on props/characters/shapes: parentId?, pivotOffset?:{x,y}, attachMode?:"rigid"|"hinge"|"follow", minDeg?, maxDeg?, followLag?:0..1, rigConstraint?:{parentId?,pivotOffset?,attachMode?,minDeg?,maxDeg?,followLag?}',
+      optionalSurfaceMaterial: 'Optional on shapes/props: material?:{enabled:true,preset:"matte"|"gloss"|"metallic"|"cosmic_glass"|"velvet",baseColor?:"#RRGGBB",intensity?:0..1.5}',
+      optionalAvianLocomotion: 'Optional on bird props/entities: avianLocomotion?: { enabled: true, mode: "hover"|"flap"|"glide"|"takeoff", flapSpeed?: number, amplitude?: number }',
+      optionalQuadrupedLocomotion: 'Optional on animal props/entities: quadrupedLocomotion?: { enabled: true, gait: "idle"|"walk"|"trot"|"gallop", speed?: number, phaseOffset?: number }',
+      optionalPlantWind: 'Optional on tree/plant/grass/leaf props: plantWind?: { enabled: true, mode: "calm"|"breeze"|"gust", strength?: number, swaySpeed?: number, phaseOffset?: number, growthReveal?: boolean }',
+      optionalVehicleRig: 'Optional on car/bike/chariot/vehicle props: vehicleRig?: { enabled: true, wheelSpeed?: number, suspensionAmp?: number, doorOpenT?: number }',
+      optionalLights: 'Optional per-shot lights[]: [{ id?, enabled?:true, type:"radial"|"cone"|"directional", color:"#RRGGBB", opacity?:0..0.85, x?, y?, attachTo?, offsetX?, offsetY? (entity-relative px scaled with entity scale @1080px short edge when attachTo is set; % of frame when unattached), radius?, angleDeg?, spreadDeg?, layer?:"behind_all"|"behind_target"|"overlay", blendMode?:"screen"|"soft-light"|"lighter", keyframes?:[{t,x?,y?,offsetX?,offsetY?,angleDeg?,radius?,opacity?,color?,easing?}], motion?:{type:"pulse"|"flicker"|"sweep"|"drift",amp?,speedHz?,phase?} }] — 3-layer rule: global mood (type:"directional", layer:"overlay", opacity:0.18..0.35, blendMode:"screen" on dark canvases for visible glow/pulse or "soft-light" for subtle tint on light canvases); hero focus sun/moon/spotlight (type:"radial", layer:"behind_target"|"behind_all", radius:45..75, opacity:0.45..0.75, or type:"cone" with y:0 for top-edge spotlights or attachTo with prop-local offsetX/offsetY); keep 1–3 lights/shot and max opacity<=0.85 (zero change when omitted)',
+    } as AiBuilderContractSpec['extremeFeatures'] & {
+      optionalRigConstraints: string;
+      optionalSurfaceMaterial: string;
+      optionalAvianLocomotion: string;
+      optionalQuadrupedLocomotion: string;
+      optionalPlantWind: string;
+      optionalVehicleRig: string;
+      optionalLights: string;
     },
     minimalExample: {
       shotId: 'shot_1',
@@ -1635,6 +1650,25 @@ export interface StaleTemplateMismatchInfo {
   message: string;
 }
 
+export type BlueprintPreflightSeverity = 'error' | 'warning' | 'quality_score';
+
+export interface BlueprintPreflightFinding {
+  severity: BlueprintPreflightSeverity;
+  code: string;
+  path: string;
+  message: string;
+  penalty?: number;
+}
+
+export interface BlueprintPreflightReport {
+  blocking: false;
+  qualityScore: number;
+  errorCount: number;
+  warningCount: number;
+  qualityHintCount: number;
+  findings: BlueprintPreflightFinding[];
+}
+
 export interface BlueprintValidationReport {
   ok: boolean;
   syntaxError?: string;
@@ -1643,8 +1677,572 @@ export interface BlueprintValidationReport {
   autoFixes: BlueprintDiagnosticItem[];
   stats: BlueprintValidationStats;
   staleTemplateMismatch?: StaleTemplateMismatchInfo;
+  preflight?: BlueprintPreflightReport;
+  qualityScore?: number;
   fixedObject: Record<string, unknown> | null;
   fixedJsonText: string;
+}
+
+const PREFLIGHT_CONTRACT_KEYS = new Set([
+  '_aiBuilderContract',
+  '_aiStrictContract',
+  '_aiBuilderInstructions',
+]);
+const PREFLIGHT_HEX8_EXACT_RE = /^#[0-9a-fA-F]{8}$/;
+const PREFLIGHT_HEX8_EMBED_RE = /#[0-9a-fA-F]{8}\b/;
+const PREFLIGHT_MEDIA_REF_RE = /^#\/assetLibrary\/media\/([^/\s#]+)/;
+const PREFLIGHT_MAX_FINDINGS_PER_CODE = 12;
+
+function preflightCountShapeTree(shapes: unknown, depth = 0): number {
+  if (!Array.isArray(shapes) || depth > 4) return 0;
+  let total = 0;
+  for (const item of shapes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    total += 1;
+    const rec = item as Record<string, unknown>;
+    if (Array.isArray(rec.children)) {
+      total += preflightCountShapeTree(rec.children, depth + 1);
+    }
+    if (Array.isArray(rec.clipChildren)) {
+      total += preflightCountShapeTree(rec.clipChildren, depth + 1);
+    }
+  }
+  return total;
+}
+
+function preflightExtractColorCandidates(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 240) return null;
+  if (trimmed.startsWith('data:')) return null;
+  if (PREFLIGHT_HEX8_EXACT_RE.test(trimmed) || PREFLIGHT_HEX8_EMBED_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function preflightScanHex8Colors(
+  node: unknown,
+  path: string,
+  pushFinding: (f: BlueprintPreflightFinding) => void,
+  depth = 0,
+): void {
+  if (!node || depth > 12) return;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      preflightScanHex8Colors(node[i], `${path}[${i}]`, pushFinding, depth + 1);
+    }
+    return;
+  }
+  if (typeof node !== 'object') return;
+  const rec = node as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (depth === 0 && PREFLIGHT_CONTRACT_KEYS.has(key)) continue;
+    if (key === 'src' || key === 'imageUrl' || key === 'd' || key === 'narration' || key === 'captionText') {
+      continue;
+    }
+    const val = rec[key];
+    const nextPath = `${path}.${key}`;
+    if (typeof val === 'string') {
+      const hit = preflightExtractColorCandidates(val);
+      if (hit) {
+        pushFinding({
+          severity: 'warning',
+          code: 'HEX8_ALPHA_COLOR',
+          path: nextPath,
+          message: `8-digit hex color "${hit}" detected. Prefer 6-digit #RRGGBB plus numeric "opacity" (0..1).`,
+        });
+      }
+    } else if (val && typeof val === 'object') {
+      preflightScanHex8Colors(val, nextPath, pushFinding, depth + 1);
+    }
+  }
+}
+
+function preflightCheckKeyframeOrder(
+  keyframes: unknown,
+  path: string,
+  pushFinding: (f: BlueprintPreflightFinding) => void,
+  groupByPartRole = false,
+): void {
+  if (!Array.isArray(keyframes) || keyframes.length < 2) return;
+
+  const buckets = new Map<string, Array<{ t: number; idx: number }>>();
+  for (let i = 0; i < keyframes.length; i++) {
+    const kf = keyframes[i];
+    if (!kf || typeof kf !== 'object' || Array.isArray(kf)) continue;
+    const rec = kf as Record<string, unknown>;
+    const tRaw = rec.t;
+    if (typeof tRaw !== 'number' || !Number.isFinite(tRaw)) continue;
+    const bucketKey = groupByPartRole ? String(rec.partRole ?? '__default__') : '__all__';
+    const arr = buckets.get(bucketKey) || [];
+    arr.push({ t: tRaw, idx: i });
+    buckets.set(bucketKey, arr);
+  }
+
+  for (const [bucketKey, entries] of buckets.entries()) {
+    if (entries.length < 2) continue;
+    const labelSuffix = groupByPartRole && bucketKey !== '__default__' ? ` (partRole "${bucketKey}")` : '';
+    const seen = new Set<string>();
+    let reportedDup = false;
+    let reportedUnsorted = false;
+    for (let i = 0; i < entries.length; i++) {
+      const curr = entries[i];
+      const quantized = curr.t.toFixed(6);
+      if (!reportedDup && seen.has(quantized)) {
+        reportedDup = true;
+        pushFinding({
+          severity: 'warning',
+          code: 'KEYFRAMES_DUPLICATE_T',
+          path: `${path}[${curr.idx}].t`,
+          message: `Duplicate keyframe timestamp t=${curr.t}${labelSuffix}. Keep each keyframe t unique for deterministic easing.`,
+        });
+      }
+      seen.add(quantized);
+      if (!reportedUnsorted && i > 0 && curr.t < entries[i - 1].t - 1e-6) {
+        reportedUnsorted = true;
+        pushFinding({
+          severity: 'warning',
+          code: 'KEYFRAMES_UNSORTED_T',
+          path: `${path}[${curr.idx}].t`,
+          message: `Unsorted keyframes.t (${entries[i - 1].t} → ${curr.t})${labelSuffix}. Sort keyframes ascending from 0 to 1.`,
+        });
+      }
+    }
+  }
+}
+
+function preflightCheckAtWordKeyframeClash(
+  el: Record<string, unknown>,
+  path: string,
+  pushFinding: (f: BlueprintPreflightFinding) => void,
+): void {
+  const hasAtWord = typeof el.atWord === 'string' && el.atWord.trim().length > 0;
+  const hasKeyframes = Array.isArray(el.keyframes) && el.keyframes.length > 0;
+  if (hasAtWord && hasKeyframes) {
+    pushFinding({
+      severity: 'warning',
+      code: 'ATWORD_KEYFRAMES_CLASH',
+      path,
+      message: `Element combines atWord ("${String(el.atWord).trim()}") with keyframes[]. Both control opacity/timing and may conflict.`,
+    });
+  }
+}
+
+function preflightCheckBackgroundNegativeY(
+  shape: Record<string, unknown>,
+  path: string,
+  pushFinding: (f: BlueprintPreflightFinding) => void,
+): void {
+  for (const coordKey of ['y', 'cy', 'y1', 'y2'] as const) {
+    const val = shape[coordKey];
+    if (typeof val === 'number' && Number.isFinite(val) && val < 0) {
+      pushFinding({
+        severity: 'warning',
+        code: 'BACKGROUND_NEGATIVE_Y',
+        path: `${path}.${coordKey}`,
+        message: `backgroundShapes coordinate ${coordKey}=${val} is negative (< 0). Keep background geometry strictly inside y >= 0.`,
+      });
+      return;
+    }
+  }
+  if (Array.isArray(shape.points)) {
+    for (let i = 0; i < shape.points.length; i++) {
+      const pt = shape.points[i];
+      let py: unknown;
+      if (Array.isArray(pt) && pt.length >= 2) {
+        py = pt[1];
+      } else if (pt && typeof pt === 'object') {
+        py = (pt as Record<string, unknown>).y;
+      }
+      if (typeof py === 'number' && Number.isFinite(py) && py < 0) {
+        pushFinding({
+          severity: 'warning',
+          code: 'BACKGROUND_NEGATIVE_Y',
+          path: `${path}.points[${i}]`,
+          message: `backgroundShapes polygon point has negative y=${py} (< 0). Keep polygon points strictly inside y >= 0.`,
+        });
+        return;
+      }
+    }
+  }
+}
+
+function preflightCheckMediaRef(
+  rawUrl: unknown,
+  path: string,
+  mediaSet: Set<string>,
+  pushFinding: (f: BlueprintPreflightFinding) => void,
+): void {
+  if (typeof rawUrl !== 'string') return;
+  const match = PREFLIGHT_MEDIA_REF_RE.exec(rawUrl.trim());
+  if (!match) return;
+  const key = match[1];
+  if (!mediaSet.has(key)) {
+    pushFinding({
+      severity: 'error',
+      code: 'MISSING_ASSET_REF',
+      path,
+      message: `Media pointer "${rawUrl}" references missing assetLibrary.media["${key}"].`,
+    });
+  }
+}
+
+/**
+ * Stage 3 non-blocking, warning-only import preflight checker.
+ * Never hard-rejects valid, minimal, or legacy v4/v5 JSON blueprints — always returns
+ * `blocking: false` with structured findings (`error` | `warning` | `quality_score`)
+ * and a 0–100 `qualityScore`.
+ */
+export function runBlueprintImportPreflight(rawInput: string | object): BlueprintPreflightReport {
+  let root: Record<string, unknown> | null = null;
+  if (typeof rawInput === 'string') {
+    const parsed = tryParseJsonLenient(rawInput);
+    if (!parsed.parsed || typeof parsed.parsed !== 'object' || Array.isArray(parsed.parsed)) {
+      return {
+        blocking: false,
+        qualityScore: 0,
+        errorCount: 1,
+        warningCount: 0,
+        qualityHintCount: 0,
+        findings: [
+          {
+            severity: 'error',
+            code: 'PREFLIGHT_JSON_SYNTAX',
+            path: '$',
+            message: parsed.syntaxError || 'JSON could not be parsed as an object blueprint.',
+          },
+        ],
+      };
+    }
+    root = parsed.parsed as Record<string, unknown>;
+  } else if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    root = rawInput as Record<string, unknown>;
+  } else {
+    return {
+      blocking: false,
+      qualityScore: 0,
+      errorCount: 1,
+      warningCount: 0,
+      qualityHintCount: 0,
+      findings: [
+        {
+          severity: 'error',
+          code: 'PREFLIGHT_INVALID_ROOT',
+          path: '$',
+          message: 'Blueprint root must be a JSON object.',
+        },
+      ],
+    };
+  }
+
+  const findings: BlueprintPreflightFinding[] = [];
+  const countByCode = new Map<string, number>();
+  let errorCount = 0;
+  let warningCount = 0;
+  let qualityHintCount = 0;
+
+  const pushFinding = (finding: BlueprintPreflightFinding) => {
+    if (finding.severity === 'error') errorCount += 1;
+    else if (finding.severity === 'warning') warningCount += 1;
+    else qualityHintCount += 1;
+
+    const current = countByCode.get(finding.code) ?? 0;
+    if (current < PREFLIGHT_MAX_FINDINGS_PER_CODE) {
+      findings.push(finding);
+      countByCode.set(finding.code, current + 1);
+    }
+  };
+
+  // Build lookup sets from assetLibrary
+  const assetLib =
+    root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+      ? (root.assetLibrary as Record<string, unknown>)
+      : {};
+  const asRecord = (val: unknown): Record<string, unknown> =>
+    val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
+  const libChars = asRecord(assetLib.characters);
+  const libProps = asRecord(assetLib.props);
+  const libBgs = asRecord(assetLib.backgrounds);
+  const libMedia = asRecord(assetLib.media);
+  const charRefSet = new Set(Object.keys(libChars));
+  const propRefSet = new Set(Object.keys(libProps));
+  const bgRefSet = new Set(Object.keys(libBgs));
+  const mediaRefSet = new Set(Object.keys(libMedia));
+
+  // 1. Scan 8-digit hex codes (#RRGGBBAA)
+  preflightScanHex8Colors(root, '$', pushFinding, 0);
+
+  // Quality tracking flags
+  const rootStyle = asRecord(root.style);
+  const rootLighting = asRecord(root.lighting);
+  let hasVolumetric25d =
+    root.renderMode === 'volumetric_25d' || rootStyle.renderMode === 'volumetric_25d';
+  let hasLightDirectionDeg =
+    (typeof root.lightDirectionDeg === 'number' && Number.isFinite(root.lightDirectionDeg)) ||
+    (typeof rootLighting.lightDirectionDeg === 'number' && Number.isFinite(rootLighting.lightDirectionDeg));
+  let hasParallaxSpeed = false;
+  let totalBgShapesWithScene = 0;
+  let flatPropCount = 0;
+
+  const inspectShapeArray = (
+    shapes: unknown,
+    basePath: string,
+    isBackgroundLayer: boolean,
+    depth = 0,
+  ) => {
+    if (!Array.isArray(shapes) || depth > 4) return;
+    for (let i = 0; i < shapes.length; i++) {
+      const raw = shapes[i];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const sh = raw as Record<string, unknown>;
+      const sPath = `${basePath}[${i}]`;
+
+      if (typeof sh.parallaxSpeed === 'number' && Number.isFinite(sh.parallaxSpeed)) {
+        hasParallaxSpeed = true;
+      }
+
+      preflightCheckKeyframeOrder(sh.keyframes, `${sPath}.keyframes`, pushFinding, false);
+      preflightCheckAtWordKeyframeClash(sh, sPath, pushFinding);
+      preflightCheckMediaRef(sh.src, `${sPath}.src`, mediaRefSet, pushFinding);
+      preflightCheckMediaRef(sh.imageUrl, `${sPath}.imageUrl`, mediaRefSet, pushFinding);
+
+      if (isBackgroundLayer && depth === 0) {
+        preflightCheckBackgroundNegativeY(sh, sPath, pushFinding);
+        const kind = typeof sh.kind === 'string' ? sh.kind.toLowerCase() : '';
+        const isHudOverlay = sh.layer === 'hud_overlay';
+        if (!isHudOverlay && (kind === 'text' || kind === 'badge')) {
+          const yVal = sh.y;
+          if (typeof yVal === 'number' && Number.isFinite(yVal) && (yVal < 15 || yVal > 76)) {
+            pushFinding({
+              severity: 'warning',
+              code: 'SAFE_ZONE_VIOLATION',
+              path: `${sPath}.y`,
+              message: `Background ${kind} sits at y=${yVal} (outside recommended safe zone 15..76).`,
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(sh.children)) {
+        inspectShapeArray(sh.children, `${sPath}.children`, isBackgroundLayer, depth + 1);
+      }
+      if (Array.isArray(sh.clipChildren)) {
+        inspectShapeArray(sh.clipChildren, `${sPath}.clipChildren`, isBackgroundLayer, depth + 1);
+      }
+    }
+  };
+
+  // Inspect reusable assetLibrary.props shapes for flat props (< 6 layered shapes) & keyframes/clashes
+  const checkedFlatPropRefs = new Set<string>();
+  for (const [pKey, rawDef] of Object.entries(libProps)) {
+    const def = asRecord(rawDef);
+    if (Array.isArray(def.customShapes)) {
+      const shapeCount = preflightCountShapeTree(def.customShapes);
+      if (shapeCount > 0 && shapeCount < 6) {
+        flatPropCount += 1;
+        checkedFlatPropRefs.add(pKey);
+        pushFinding({
+          severity: 'quality_score',
+          code: 'QUALITY_FLAT_PROP',
+          path: `$.assetLibrary.props.${pKey}`,
+          penalty: 6,
+          message: `Prop "${pKey}" uses only ${shapeCount} layered shape(s) (< 6). Add bevel/highlight/shadow/detail layers for richer depth.`,
+        });
+      }
+      inspectShapeArray(def.customShapes, `$.assetLibrary.props.${pKey}.customShapes`, false, 0);
+    }
+  }
+
+  for (const [cKey, rawDef] of Object.entries(libChars)) {
+    const def = asRecord(rawDef);
+    if (Array.isArray(def.customShapes)) {
+      inspectShapeArray(def.customShapes, `$.assetLibrary.characters.${cKey}.customShapes`, false, 0);
+    }
+  }
+
+  for (const [bKey, rawDef] of Object.entries(libBgs)) {
+    const def = asRecord(rawDef);
+    const bgShapes = Array.isArray(def.customShapes)
+      ? def.customShapes
+      : Array.isArray(def.backgroundShapes)
+        ? def.backgroundShapes
+        : Array.isArray(def.shapes)
+          ? def.shapes
+          : null;
+    if (bgShapes) {
+      totalBgShapesWithScene += bgShapes.length;
+      inspectShapeArray(bgShapes, `$.assetLibrary.backgrounds.${bKey}`, true, 0);
+    }
+  }
+
+  // Inspect shots[]
+  const shots = Array.isArray(root.shots) ? root.shots : [];
+  for (let sIdx = 0; sIdx < shots.length; sIdx++) {
+    const rawShot = shots[sIdx];
+    if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) continue;
+    const shot = rawShot as Record<string, unknown>;
+    const sPath = `$.shots[${sIdx}]`;
+
+    if (shot.renderMode === 'volumetric_25d') {
+      hasVolumetric25d = true;
+    }
+    if (typeof shot.lightDirectionDeg === 'number' && Number.isFinite(shot.lightDirectionDeg)) {
+      hasLightDirectionDeg = true;
+    }
+
+    if (typeof shot.backgroundAssetRef === 'string' && shot.backgroundAssetRef.trim()) {
+      const ref = shot.backgroundAssetRef.trim();
+      if (!bgRefSet.has(ref)) {
+        pushFinding({
+          severity: 'error',
+          code: 'MISSING_ASSET_REF',
+          path: `${sPath}.backgroundAssetRef`,
+          message: `Shot #${sIdx + 1} backgroundAssetRef "${ref}" not found in assetLibrary.backgrounds.`,
+        });
+      }
+    }
+
+    preflightCheckKeyframeOrder(shot.cameraKeyframes, `${sPath}.cameraKeyframes`, pushFinding, false);
+
+    if (Array.isArray(shot.backgroundShapes)) {
+      totalBgShapesWithScene += shot.backgroundShapes.length;
+      inspectShapeArray(shot.backgroundShapes, `${sPath}.backgroundShapes`, true, 0);
+    }
+
+    if (Array.isArray(shot.layers)) {
+      for (let lIdx = 0; lIdx < shot.layers.length; lIdx++) {
+        const layer = asRecord(shot.layers[lIdx]);
+        const lPath = `${sPath}.layers[${lIdx}]`;
+        if (typeof layer.parallaxSpeed === 'number' && Number.isFinite(layer.parallaxSpeed)) {
+          hasParallaxSpeed = true;
+        }
+        preflightCheckMediaRef(layer.imageUrl, `${lPath}.imageUrl`, mediaRefSet, pushFinding);
+        if (Array.isArray(layer.shapes)) {
+          totalBgShapesWithScene += layer.shapes.length;
+          inspectShapeArray(layer.shapes, `${lPath}.shapes`, layer.layer !== 'hud_overlay', 0);
+        }
+      }
+    }
+
+    if (Array.isArray(shot.characters)) {
+      for (let cIdx = 0; cIdx < shot.characters.length; cIdx++) {
+        const ch = asRecord(shot.characters[cIdx]);
+        const cPath = `${sPath}.characters[${cIdx}]`;
+        const rawRef = ch.assetRef ?? ch.$ref;
+        if (typeof rawRef === 'string' && rawRef.trim()) {
+          const refKey = rawRef.trim().replace(/^#\/assetLibrary\/characters\//, '');
+          if (!charRefSet.has(refKey)) {
+            pushFinding({
+              severity: 'error',
+              code: 'MISSING_ASSET_REF',
+              path: `${cPath}.assetRef`,
+              message: `Shot #${sIdx + 1} character assetRef "${rawRef}" not found in assetLibrary.characters.`,
+            });
+          }
+        }
+        preflightCheckKeyframeOrder(ch.keyframes, `${cPath}.keyframes`, pushFinding, false);
+        preflightCheckKeyframeOrder(ch.partKeyframes, `${cPath}.partKeyframes`, pushFinding, true);
+        preflightCheckAtWordKeyframeClash(ch, cPath, pushFinding);
+        if (Array.isArray(ch.customShapes)) {
+          inspectShapeArray(ch.customShapes, `${cPath}.customShapes`, false, 0);
+        }
+      }
+    }
+
+    if (Array.isArray(shot.props)) {
+      for (let pIdx = 0; pIdx < shot.props.length; pIdx++) {
+        const pr = asRecord(shot.props[pIdx]);
+        const pPath = `${sPath}.props[${pIdx}]`;
+        const rawRef = pr.assetRef ?? pr.$ref;
+        let resolvedRefKey = '';
+        if (typeof rawRef === 'string' && rawRef.trim()) {
+          resolvedRefKey = rawRef.trim().replace(/^#\/assetLibrary\/props\//, '');
+          if (!propRefSet.has(resolvedRefKey)) {
+            pushFinding({
+              severity: 'error',
+              code: 'MISSING_ASSET_REF',
+              path: `${pPath}.assetRef`,
+              message: `Shot #${sIdx + 1} prop assetRef "${rawRef}" not found in assetLibrary.props.`,
+            });
+          }
+        }
+        preflightCheckKeyframeOrder(pr.keyframes, `${pPath}.keyframes`, pushFinding, false);
+        preflightCheckKeyframeOrder(pr.partKeyframes, `${pPath}.partKeyframes`, pushFinding, true);
+        preflightCheckAtWordKeyframeClash(pr, pPath, pushFinding);
+
+        if (!isGroundAnchoredPropRecord(pr) && typeof pr.y === 'number' && Number.isFinite(pr.y)) {
+          const yPct = pr.y >= 0 && pr.y <= 1.2 ? pr.y * 100 : pr.y;
+          if (yPct < 15 || yPct > 76) {
+            pushFinding({
+              severity: 'warning',
+              code: 'SAFE_ZONE_VIOLATION',
+              path: `${pPath}.y`,
+              message: `Non-ground prop sits at y=${Number(yPct.toFixed(1))}% (outside safe zone 15..76).`,
+            });
+          }
+        }
+
+        if (Array.isArray(pr.customShapes)) {
+          const count = preflightCountShapeTree(pr.customShapes);
+          if (count > 0 && count < 6 && (!resolvedRefKey || !checkedFlatPropRefs.has(resolvedRefKey))) {
+            flatPropCount += 1;
+            pushFinding({
+              severity: 'quality_score',
+              code: 'QUALITY_FLAT_PROP',
+              path: pPath,
+              penalty: 6,
+              message: `Shot #${sIdx + 1} prop #${pIdx + 1} uses only ${count} layered shape(s) (< 6). Add highlight/shadow/bevel layers for richer depth.`,
+            });
+          }
+          inspectShapeArray(pr.customShapes, `${pPath}.customShapes`, false, 0);
+        }
+      }
+    }
+  }
+
+  // Quality Score calculation (0..100)
+  let score = 100;
+  score -= Math.min(24, flatPropCount * 6);
+  if (!hasVolumetric25d) {
+    score -= 15;
+    pushFinding({
+      severity: 'quality_score',
+      code: 'QUALITY_MISSING_VOLUMETRIC_25D',
+      path: '$.renderMode',
+      penalty: 15,
+      message: 'Missing renderMode: "volumetric_25d" — enabling it adds procedural 2.5D shading, rim lighting, and depth.',
+    });
+  }
+  if (!hasLightDirectionDeg) {
+    score -= 10;
+    pushFinding({
+      severity: 'quality_score',
+      code: 'QUALITY_MISSING_LIGHT_DIRECTION',
+      path: '$.lighting.lightDirectionDeg',
+      penalty: 10,
+      message: 'Missing lightDirectionDeg (0..360) — set a scene light angle for consistent shadows and rim highlights.',
+    });
+  }
+  if (totalBgShapesWithScene >= 3 && !hasParallaxSpeed) {
+    score -= 10;
+    pushFinding({
+      severity: 'quality_score',
+      code: 'QUALITY_MISSING_PARALLAX_SPEED',
+      path: '$.shots',
+      penalty: 10,
+      message: 'Missing parallaxSpeed on backgroundShapes — adding depth speeds (0.0 sky → 1.2 fg) improves camera depth.',
+    });
+  }
+
+  return {
+    blocking: false,
+    qualityScore: Math.max(0, Math.min(100, Math.round(score))),
+    errorCount,
+    warningCount,
+    qualityHintCount,
+    findings,
+  };
 }
 
 function toAsciiDigits(text: string): string {
@@ -1744,7 +2342,7 @@ const KNOWN_SHOT_KEYS = new Set([
   'emotion', 'audioMood', 'horses', 'crowd',
   'camera', 'cameraMove', 'camera_move', 'cameraAngle', 'cameraZoom', 'cameraKeyframes', 'focusTarget',
   'pitchDeg', 'rollDeg', 'orbitDeg', 'fromOrbitDeg', 'toOrbitDeg', 'targetX', 'orbitTargetX', 'targetY', 'orbitTargetY',
-  'tiltDeg', 'depthOfField', 'motionBlur', 'lightDirection', 'lightDirectionDeg', 'renderMode', 'splitScreen',
+  'tiltDeg', 'depthOfField', 'motionBlur', 'lightDirection', 'lightDirectionDeg', 'renderMode', 'lights', 'splitScreen',
   'depthPreset', 'easing', 'parallaxSpeed', 'lighting', 'lightingMood', 'rimLightIntensity', 'shadowOpacity',
   'depthHaze', 'ambientEffect', 'particleEmitters', 'transition', 'sfx', 'sfxCue', 'sfxVolume',
   'hideHud', 'hideTitle', 'hideCaption', 'brandBadge', 'footerHandleConfig',
@@ -2658,9 +3256,11 @@ export function validateAndAutoFixBlueprint(
   };
 
   let root: Record<string, unknown> | null = null;
+  let preflight: BlueprintPreflightReport | undefined;
   if (typeof rawInput === 'string') {
     const res = tryParseJsonLenient(rawInput);
     if (!res.parsed) {
+      preflight = runBlueprintImportPreflight(rawInput);
       return {
         ok: false,
         syntaxError: res.syntaxError || 'Invalid JSON syntax.',
@@ -2675,10 +3275,13 @@ export function validateAndAutoFixBlueprint(
         warnings,
         autoFixes,
         stats,
+        preflight,
+        qualityScore: preflight.qualityScore,
         fixedObject: null,
         fixedJsonText: rawInput,
       };
     }
+    preflight = runBlueprintImportPreflight(res.parsed as object);
     root = normalizeBlueprint(res.parsed, { skipNegativeYPolygonStrip: true }) as Record<string, unknown>;
     if (res.repairedSyntax) {
       autoFixes.push({
@@ -2692,6 +3295,7 @@ export function validateAndAutoFixBlueprint(
       });
     }
   } else if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    preflight = runBlueprintImportPreflight(rawInput);
     root = normalizeBlueprint(rawInput, { skipNegativeYPolygonStrip: true }) as Record<string, unknown>;
   } else {
     return {
@@ -5356,6 +5960,7 @@ export function validateAndAutoFixBlueprint(
     autoFixes: compactedAutoFixes,
     stats,
     ...(staleTemplateMismatch ? { staleTemplateMismatch } : {}),
+    ...(preflight ? { preflight, qualityScore: preflight.qualityScore } : {}),
     fixedObject: root,
     fixedJsonText,
   };
@@ -5533,6 +6138,7 @@ export function buildCompactContractPromptBlock(): string {
     `- STRICT 8 GUARDRAILS: ${c.strictAiGuardrails.join(' | ')}`,
     `- CLEAN BEATS & AUDIO: Keep title:"" and badge:"" empty on clean visual/story beats unless a beat specifically needs a script-derived headline or badge (NEVER emit generic/filler labels like "बड़ा सवाल"/"भ्रम बनाम सत्य"/"प्रगति के 4 चरण"/"KEY INSIGHT"/"SCENE FOCUS"/"Shot 1"). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + voiceProfile instead of duplicating top-level shot.speaker. Place custom pill+text pairs in open space for 9:16|16:9|1:1|4:5 (clear of top headers, dialogue bubbles y>=headerBottom+14px, above captions y<=78 & bottom HUD y<88); keep narration concise (~2.4-2.8 wps).`,
     `- RULES: Define reusable characters once in assetLibrary.characters and keep per-shot characters minimal via assetRef | Prefer offline-safe media (#/assetLibrary/media/... or compact data:image/...) over external URLs | characters:[] valid for faceless videos | ALWAYS regenerate presetName, description, language, format.aspectRatio, visualPreset, style, seo & audio.bgmMode fresh for the user's topic (ZERO copied sample wording/hashtags) | ZERO tone/region restrictions (default unspecified human skin to bright fair/warm-peach #F5C7A5/#FFF0E2/#D49A74) | STRICTLY preserve user-specified silhouettes, outfits, proportions & exact color shades.`,
+    `- OPTIONAL STAGE 4 POLISH (100% additive, zero breaking changes): Build 6–12 layered hero props (contact shadow, silhouette base, mid-tone fill, directional bevel/highlight, specular dot, soft outer halo opacity 0.14–0.24, strictly 6-digit #RRGGBB + numeric opacity) | Set root renderMode:"volumetric_25d", lighting.lightDirectionDeg (0..360), parallaxSpeed (0.0 sky -> 1.2 fg) on backgroundShapes[], and 2–3 ascending cameraKeyframes[] with gentle zoom (1.0 -> 1.07) + subtle orbitDeg/pitchDeg (no duplicate/unsorted t) | Optional rig constraints: parentId, pivotOffset:{x,y}, attachMode:"rigid"|"hinge"|"follow", minDeg, maxDeg, rigConstraint, followLag (0..1) | Optional surface material: material:{enabled:true,preset:"matte"|"gloss"|"metallic"|"cosmic_glass"|"velvet",baseColor?,intensity?} | Optional avian locomotion: avianLocomotion:{enabled:true,mode:"hover"|"flap"|"glide"|"takeoff",flapSpeed?,amplitude?} | Optional quadruped locomotion: quadrupedLocomotion:{enabled:true,gait:"idle"|"walk"|"trot"|"gallop",speed?,phaseOffset?} | Optional plant wind: plantWind:{enabled:true,mode:"calm"|"breeze"|"gust",strength?,swaySpeed?,phaseOffset?,growthReveal?} | Optional vehicle rig: vehicleRig:{enabled:true,wheelSpeed?,suspensionAmp?,doorOpenT?} | Optional per-shot lights[] (1–3/shot, max opacity<=0.85): global mood {type:"directional",layer:"overlay",opacity:0.18..0.35,blendMode:"screen" (dark) | "soft-light" (light)}; hero focus {type:"radial",layer:"behind_target"|"behind_all",radius:45..75,opacity:0.45..0.75} or {type:"cone",y:0 (top spotlight) or attachTo with prop-local offsetX/offsetY scaled with entity @1080p}.`,
   ].join('\n');
 }
 

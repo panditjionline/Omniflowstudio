@@ -94,10 +94,15 @@ export function BlueprintJsonHealthSummary({
           ? `Ready with ${totalWarningCount} Warning${totalWarningCount > 1 ? 's' : ''}`
           : 'Healthy · Ready to Export';
 
+  const preflight = schemaReport.preflight;
+  const preflightFindings = preflight?.findings ?? [];
+  const preflightScore = preflight?.qualityScore;
+
   const hasDiagnosticLines =
     schemaReport.errors.length > 0 ||
     schemaReport.autoFixes.length > 0 ||
     nonStaleWarnings.length > 0 ||
+    preflightFindings.length > 0 ||
     extraRepairs.length > 0 ||
     extraWarnings.length > 0;
 
@@ -124,6 +129,21 @@ export function BlueprintJsonHealthSummary({
           {schemaReport.stats.estimatedJsonKB > 0 && (
             <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 tabular-nums">
               {schemaReport.stats.estimatedJsonKB} KB
+            </span>
+          )}
+          {typeof preflightScore === 'number' && (
+            <span
+              data-testid="blueprint-preflight-quality-score"
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                preflightScore >= 85
+                  ? 'bg-emerald-500/20 text-emerald-200'
+                  : preflightScore >= 65
+                    ? 'bg-amber-500/20 text-amber-200'
+                    : 'bg-sky-500/20 text-sky-200'
+              }`}
+              title="Non-blocking preflight quality score (0–100)"
+            >
+              Quality {preflightScore}/100
             </span>
           )}
         </div>
@@ -343,6 +363,20 @@ export function BlueprintJsonHealthSummary({
                       • Warning ({w.path}): {w.message}
                     </li>
                   ))}
+                  {preflightFindings.slice(0, 6).map((pf, i) => (
+                    <li
+                      key={`pf_${i}`}
+                      className={
+                        pf.severity === 'error'
+                          ? 'text-rose-200'
+                          : pf.severity === 'warning'
+                            ? 'text-amber-200'
+                            : 'text-violet-200'
+                      }
+                    >
+                      • Preflight [{pf.severity}] ({pf.path}): {pf.message}
+                    </li>
+                  ))}
                   {extraWarnings.slice(0, 4).map((w, i) => (
                     <li key={`warn_${i}`}>• Note: {w}</li>
                   ))}
@@ -367,6 +401,20 @@ export function BlueprintJsonHealthSummary({
               {nonStaleWarnings.slice(0, 6).map((w, i) => (
                 <li key={`swarn_${i}`} className="text-sky-200">
                   • Warning ({w.path}): {w.message}
+                </li>
+              ))}
+              {preflightFindings.slice(0, 6).map((pf, i) => (
+                <li
+                  key={`pf_inline_${i}`}
+                  className={
+                    pf.severity === 'error'
+                      ? 'text-rose-200'
+                      : pf.severity === 'warning'
+                        ? 'text-amber-200'
+                        : 'text-violet-200'
+                  }
+                >
+                  • Preflight [{pf.severity}] ({pf.path}): {pf.message}
                 </li>
               ))}
               {extraWarnings.slice(0, 4).map((w, i) => (

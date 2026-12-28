@@ -867,13 +867,13 @@ export function SimpleStudioModeView({
                           : 'bg-zinc-800 text-zinc-400'
                       }`}
                     >
-                      {volumetricRenderMode === 'volumetric_25d' ? 'ON · 3D Shaded' : 'OFF · Classic 2D'}
+                      {volumetricRenderMode === 'volumetric_25d' ? 'ON · 2.5D Depth' : 'OFF · Classic 2D'}
                     </span>
                   </div>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
                     {volumetricRenderMode === 'volumetric_25d'
-                      ? 'Active: smooth 3-stop volume shading, foot/wheel contact shadows, subtle prop depth & seamless orbit360 wrap.'
-                      : 'Classic flat 2D rendering. Switch ON anytime for smooth procedural 3D-like shading & depth.'}
+                      ? 'Active for character & faceless shots: directional rim light, 3-stop volume shading, contact shadows & 2.5D prop depth.'
+                      : 'Classic flat 2D rendering. Switch ON anytime for 2.5D directional rim lighting & depth on both faceless and character scenes.'}
                   </p>
                 </div>
                 <div className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">

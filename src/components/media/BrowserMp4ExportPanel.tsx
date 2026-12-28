@@ -2133,7 +2133,7 @@ export function BrowserMp4ExportPanel({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-zinc-200">
-                      Optional 3D Mode &amp; Per-Shot Filmstrip Inspector
+                      Optional 3D Avatar &amp; Per-Shot Filmstrip Inspector
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -2142,7 +2142,7 @@ export function BrowserMp4ExportPanel({
                           : 'bg-zinc-800 text-zinc-400'
                       }`}
                     >
-                      {enable3dCharacter ? '3D Character: ON' : '3D: OFF (2D/2.5D Primary)'}
+                      {enable3dCharacter ? '3D Avatar: ON' : '3D Avatar: OFF (2D/2.5D Scene Active)'}
                     </span>
                   </div>
                   {optional3dInspectorOpen ? (

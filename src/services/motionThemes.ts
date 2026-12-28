@@ -13,17 +13,21 @@ import {
   resolveEffectiveGlowIntensityParity,
   resolveEffectiveRenderModeParity,
 } from './exportPipelineHelpers';
+import { computeSafeFooterCenterY } from './blueprintGuardrails';
 import {
   applyCinematicCameraTransform,
   computeCinematicCameraFrame,
   withAlpha,
 } from './blueprintCinematicFx';
 import {
+  chooseBalancedCaptionLineSplitIndex,
   computeIndicVerticalMetrics,
   drawCrispTextWithStroke,
   hasIndicScript,
+  isTrailingCaptionConnectorToken,
   resolveTextStrokeSpec,
 } from './indicTextMetrics';
+export { chooseBalancedCaptionLineSplitIndex, isTrailingCaptionConnectorToken };
 import {
   drawArticulatedCharacter2DStage,
   resolveCharacterRigForShot,
@@ -3376,8 +3380,22 @@ export function buildRichClauseCaptionChunks(
 
     if (breakLen < 0) {
       // No punctuation inside window — pick a balanced chunk length so the remainder isn't a tiny orphan
+      // and avoid ending a chunk on a dangling Hindi postposition/connector (e.g. "के", "का", "की", "में").
       const chunksLeft = Math.ceil(remaining / maxWords);
-      breakLen = Math.max(minWords, Math.min(maxWords, Math.ceil(remaining / chunksLeft)));
+      const targetLen = Math.max(minWords, Math.min(maxWords, Math.ceil(remaining / chunksLeft)));
+      const minCand = Math.max(3, minWords - 1);
+      const maxCand = Math.min(maxWords + 1, remaining - 3);
+      breakLen = targetLen;
+      if (isTrailingCaptionConnectorToken(words[start + targetLen - 1]?.text || '')) {
+        for (const delta of [-1, 1, -2, 2]) {
+          const cand = targetLen + delta;
+          if (cand < minCand || cand > maxCand) continue;
+          if (!isTrailingCaptionConnectorToken(words[start + cand - 1]?.text || '')) {
+            breakLen = cand;
+            break;
+          }
+        }
+      }
     }
 
     chunks.push({
@@ -3396,7 +3414,16 @@ export function buildRichClauseCaptionChunks(
       chunks.pop();
     } else if (last.words.length < 3 && prev.words.length > 3) {
       const combined = [...prev.words, ...last.words];
-      const splitAt = Math.ceil(combined.length / 2);
+      let splitAt = Math.ceil(combined.length / 2);
+      if (isTrailingCaptionConnectorToken(combined[splitAt - 1]?.text || '')) {
+        for (const delta of [-1, 1]) {
+          const cand = splitAt + delta;
+          if (cand >= 2 && combined.length - cand >= 2 && !isTrailingCaptionConnectorToken(combined[cand - 1]?.text || '')) {
+            splitAt = cand;
+            break;
+          }
+        }
+      }
       prev.words = combined.slice(0, splitAt);
       last.startIndex = prev.startIndex + splitAt;
       last.words = combined.slice(splitAt);
@@ -3728,20 +3755,12 @@ function drawKineticKaraokeCaptions(
     if (singleW <= innerMaxW || items.length <= 1) {
       return [{ items, totalW: singleW }];
     }
-    // Split into 2 visually balanced lines minimizing the wider line
-    let bestSplit = Math.ceil(items.length / 2);
-    let bestMax = Infinity;
-    for (let s = 1; s < items.length; s++) {
-      const l1 = items.slice(0, s);
-      const l2 = items.slice(s);
-      const w1 = l1.reduce((a, b) => a + b.w, 0) + Math.max(0, l1.length - 1) * gapPx;
-      const w2 = l2.reduce((a, b) => a + b.w, 0) + Math.max(0, l2.length - 1) * gapPx;
-      const mx = Math.max(w1, w2);
-      if (mx < bestMax) {
-        bestMax = mx;
-        bestSplit = s;
-      }
-    }
+    // Split into 2 visually balanced lines minimizing the wider line while avoiding dangling Hindi connectors
+    const bestSplit = chooseBalancedCaptionLineSplitIndex(
+      items.map((it) => ({ text: it.word.text || '', w: it.w })),
+      innerMaxW,
+      gapPx,
+    );
     const line1 = items.slice(0, bestSplit);
     const line2 = items.slice(bestSplit);
     return [
@@ -5643,6 +5662,8 @@ function drawSingleSceneLayer(opts: {
   captionClearanceText?: string;
   hasVisibleFooterHandle?: boolean;
   reservedBottomFooterTopY?: number;
+  isFinalExport?: boolean;
+  allowDebugPills?: boolean;
 }): ThemeVisualStyle {
   const {
     ctx,
@@ -5685,6 +5706,8 @@ function drawSingleSceneLayer(opts: {
     captionClearanceText,
     hasVisibleFooterHandle,
     reservedBottomFooterTopY,
+    isFinalExport = false,
+    allowDebugPills = false,
   } = opts;
   const isSquare = Math.abs(width - height) < 40;
   const isPortrait = height > width * 1.1;
@@ -6072,9 +6095,10 @@ function drawSingleSceneLayer(opts: {
       }),
       volumetricLayers:
         blueprintShot.lighting?.volumetricLayers ??
-        (customAnim?.cinemaStyleId
-          ? getCinemaStyleById(customAnim.cinemaStyleId)?.volumetricLayers
-          : undefined),
+        (() => {
+          const cs = customAnim?.cinemaStyleId ? getCinemaStyleById(customAnim.cinemaStyleId) : undefined;
+          return cs?.volumetricLayers ?? (cs?.atmosphere === 'volumetric_rays' ? 3 : undefined);
+        })(),
       characterOpacity,
       foregroundOpacity,
       hudOverlayOpacity,
@@ -6097,6 +6121,8 @@ function drawSingleSceneLayer(opts: {
       captionClearanceText: captionClearanceText ?? (scene.cleanCaption || scene.scene.caption || scene.scene.narration || ''),
       hasVisibleFooterHandle,
       reservedBottomFooterTopY,
+      isFinalExport,
+      allowDebugPills,
     });
   } else if (shotHeroEngine === 'digital_human_3d') {
     const avatarSettings = inferAvatarRigSettingsForShot({
@@ -6963,6 +6989,8 @@ export interface DrawBrowserFrameParams {
   rich2dSceneEngineEnabled?: boolean;
   renderMode?: BlueprintRenderMode;
   glowIntensityOverride?: number;
+  isFinalExport?: boolean;
+  allowDebugPills?: boolean;
 }
 
 export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
@@ -6994,6 +7022,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     rich2dSceneEngineEnabled = true,
     renderMode,
     glowIntensityOverride,
+    isFinalExport = false,
+    allowDebugPills = false,
   } = params;
 
   const frameSafeLayout = resolveMultiFormatSafeZoneLayout(width, height);
@@ -7160,7 +7190,16 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       typeof fCfg?.y === 'number' && Number.isFinite(fCfg.y)
         ? Math.max(minSafeFY, Math.min(maxSafeFY, (Math.abs(fCfg.y) > 1.5 ? fCfg.y / 100 : fCfg.y) * height))
         : null;
-    const cCenterY = expFY !== null ? expFY : Math.max(minSafeFY, Math.min(maxSafeFY, height * frameSafeLayout.footerCtaYNorm));
+    const preferredFooterY =
+      expFY !== null ? expFY : height * frameSafeLayout.footerCtaYNorm;
+    const cCenterY = computeSafeFooterCenterY({
+      height,
+      pillHeight: cEstPillH,
+      preferredCenterY: preferredFooterY,
+      captionBottomY: height * (isPortrait ? 0.875 : 0.875),
+      minGapPx: Math.max(8, Math.round(height * 0.008)),
+      bottomEdgeMarginPx: willTicker ? tBandH + 8 : bEdgePad,
+    });
     const footerTopY = willCta ? Math.round(cCenterY - cEstPillH * 0.5) : willTicker ? Math.round(height - tBandH) : 0;
     return {
       hasVisibleFooterHandle: willTicker || willCta,
@@ -7191,6 +7230,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     captionClearanceText: activeSceneCaptionClearanceText,
     hasVisibleFooterHandle: preSceneFooterMetrics.hasVisibleFooterHandle,
     reservedBottomFooterTopY: preSceneFooterMetrics.reservedBottomFooterTopY,
+    isFinalExport,
+    allowDebugPills,
   };
 
   let activeStyle: ThemeVisualStyle;

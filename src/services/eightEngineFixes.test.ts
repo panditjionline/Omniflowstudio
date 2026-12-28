@@ -40,7 +40,9 @@ import { synthesizeParametricCharacterViews } from './parametricSynthesisEngine'
 import { createCompactAiBuilderContract } from './blueprintSchemaValidator';
 import {
   createSampleMasterBlueprintFile,
+  parseAndValidatePresetJson,
   sanitizeBlueprintCustomShapes,
+  sanitizeBlueprintShapeMotion,
   sanitizeEntityKeyframes,
   sanitizeBlueprintVisemes,
 } from './cinemaStyleStore';
@@ -49,7 +51,13 @@ import {
   classifyRmsMouthOpenness,
 } from './lipSyncVisemeAnalyzer';
 import { DEFAULT_BRAND_PROFILE } from '../data/creatorPresets';
-import { drawBrowserMotionFrame } from './motionThemes';
+import {
+  buildRichClauseCaptionChunks,
+  chooseBalancedCaptionLineSplitIndex,
+  drawBrowserMotionFrame,
+  isTrailingCaptionConnectorToken,
+} from './motionThemes';
+import { canCacheBackgroundBandShapes } from './exportPipelineHelpers';
 import type { DriverFrameOutput } from './animationDriverRegistry';
 
 const NEUTRAL_DRIVER: DriverFrameOutput = {
@@ -3410,9 +3418,1018 @@ test('Phase 3-3: animated clipMask evaluates keyframes before ctx.clip() and kee
   assert.ok(irisScaleAfter.some((o) => Math.abs(Number(o.args[0]) - 2.0) < 0.08), 'Expected inverse scale ~2.0 after clip()');
 });
 
+test('sanitizeBlueprintCustomShapes preserves fillRule (evenodd/nonzero) so cutout walls reach ctx.fill with evenodd', () => {
+  const sanitized = sanitizeBlueprintCustomShapes(
+    [
+      {
+        kind: 'path',
+        x: 0,
+        y: 0,
+        zIndex: 15,
+        layer: 'mid',
+        fill: '#334155',
+        fillRule: 'evenodd',
+        d: 'M 0 0 L 100 0 L 100 100 L 0 100 Z M 28 30 L 72 30 L 72 68 L 28 68 Z',
+      },
+      {
+        kind: 'path',
+        x: 0,
+        y: 0,
+        fill: '#1E293B',
+        fill_rule: 'NONZERO',
+        d: 'M 0 0 L 50 0 L 50 50 Z',
+      },
+      {
+        kind: 'path',
+        x: 0,
+        y: 0,
+        fill: '#1E293B',
+        fillRule: 'invalid_rule',
+        d: 'M 0 0 L 50 0 L 50 50 Z',
+      },
+    ],
+    'background',
+  );
+  assert.ok(sanitized && sanitized.length === 3);
+  assert.equal(sanitized[0].fillRule, 'evenodd');
+  assert.equal(sanitized[1].fillRule, 'nonzero');
+  assert.equal(sanitized[2].fillRule, undefined);
 
+  const rec = makeRecordingCtx();
+  const fillCalls: unknown[][] = [];
+  const origFill = rec.ctx.fill.bind(rec.ctx);
+  rec.ctx.fill = (...args: unknown[]) => {
+    fillCalls.push(args);
+    return origFill(...(args as [any]));
+  };
 
+  drawBlueprint2dScene({
+    ctx: rec.ctx as unknown as CanvasRenderingContext2D,
+    width: 1080,
+    height: 1920,
+    shot: {
+      id: 'cutout-wall-check',
+      durationSec: 4,
+      background: 'blank_canvas',
+      canvasBaseColor: '#0F172A',
+      hideHud: true,
+      hideCaption: true,
+      narration: 'Window wall test',
+      backgroundShapes: [sanitized[0] as any],
+    } as any,
+    driverState: NEUTRAL_DRIVER,
+    localSec: 0.5,
+    globalSec: 0.5,
+    sceneProgress: 0.5,
+    primaryBg: '#0F172A',
+    secondaryBg: '#1E293B',
+    brandName: 'Test',
+    accentColor: '#38BDF8',
+    metallicAccent: '#FBBF24',
+  });
 
+  assert.ok(
+    fillCalls.some((args) => args.includes('evenodd')),
+    `Expected ctx.fill to receive 'evenodd', saw ${JSON.stringify(fillCalls)}`,
+  );
+});
 
+test('backgroundShapes kind:"group" uses non-isotropic stage scaleY and children-centered zoomAnchor on 1080x1920', () => {
+  const renderAndMeasureBottomY = (zoomEnd: number, tSec: number, progress: number): number[] => {
+    const rec = makeRecordingCtx();
+    // Lightweight 2D affine matrix tracker to compute transformed polygon vertex Y coords in pixels
+    let mat = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    const stack: Array<typeof mat> = [];
+    let currentPathYs: number[] = [];
+    const polygonGroups: Array<{ fillStyle: unknown; ys: number[] }> = [];
+    const origSave = rec.ctx.save;
+    const origRestore = rec.ctx.restore;
+    const origBeginPath = rec.ctx.beginPath;
+    const origTranslate = rec.ctx.translate;
+    const origFill = rec.ctx.fill;
+    rec.ctx.save = () => {
+      stack.push({ ...mat });
+      origSave();
+    };
+    rec.ctx.restore = () => {
+      mat = stack.pop() || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      origRestore();
+    };
+    rec.ctx.beginPath = () => {
+      currentPathYs = [];
+      origBeginPath();
+    };
+    rec.ctx.translate = (tx: number, ty: number) => {
+      mat = {
+        ...mat,
+        e: mat.a * tx + mat.c * ty + mat.e,
+        f: mat.b * tx + mat.d * ty + mat.f,
+      };
+      origTranslate(tx, ty);
+    };
+    rec.ctx.scale = (sx: number, sy: number) => {
+      mat = {
+        ...mat,
+        a: mat.a * sx,
+        b: mat.b * sx,
+        c: mat.c * sy,
+        d: mat.d * sy,
+      };
+    };
+    rec.ctx.rotate = (rad: number) => {
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      mat = {
+        a: mat.a * cos + mat.c * sin,
+        b: mat.b * cos + mat.d * sin,
+        c: mat.a * -sin + mat.c * cos,
+        d: mat.b * -sin + mat.d * cos,
+        e: mat.e,
+        f: mat.f,
+      };
+    };
+    rec.ctx.transform = (a: number, b: number, c: number, d: number, e: number, f: number) => {
+      mat = {
+        a: mat.a * a + mat.c * b,
+        b: mat.b * a + mat.d * b,
+        c: mat.a * c + mat.c * d,
+        d: mat.b * c + mat.d * d,
+        e: mat.a * e + mat.c * f + mat.e,
+        f: mat.b * e + mat.d * f + mat.f,
+      };
+    };
+    (rec.ctx as any).setTransform = (a: number | DOMMatrix2DInit = 1, b = 0, c = 0, d = 1, e = 0, f = 0) => {
+      if (typeof a === 'object' && a !== null) {
+        mat = { a: a.a ?? 1, b: a.b ?? 0, c: a.c ?? 0, d: a.d ?? 1, e: a.e ?? 0, f: a.f ?? 0 };
+      } else {
+        mat = { a, b, c, d, e, f };
+      }
+    };
+    const recordPt = (lx: number, ly: number) => {
+      const wy = mat.b * lx + mat.d * ly + mat.f;
+      currentPathYs.push(wy);
+    };
+    rec.ctx.moveTo = recordPt;
+    rec.ctx.lineTo = recordPt;
+    (rec.ctx as any).fill = (...args: [CanvasFillRule?]) => {
+      if (currentPathYs.length > 0) {
+        polygonGroups.push({ fillStyle: rec.ctx.fillStyle, ys: [...currentPathYs] });
+      }
+      return origFill(...args);
+    };
 
+    drawBlueprint2dScene({
+      ctx: rec.ctx as unknown as CanvasRenderingContext2D,
+      width: 1080,
+      height: 1920,
+      shot: {
+        id: 'bg-group-scale-y-check',
+        durationSec: 4,
+        background: 'blank_canvas',
+        canvasBaseColor: '#0F172A',
+        hideHud: true,
+        hideCaption: true,
+        narration: 'Mountain horizon check',
+        camera: {
+          mode: 'static',
+          zoom: { from: 1.0, to: zoomEnd },
+        },
+        backgroundShapes: [
+          {
+            kind: 'rect',
+            anchor: 'top_left',
+            x: 0,
+            y: 50,
+            w: 100,
+            h: 12,
+            fill: '#0284C7',
+            zIndex: 3,
+          },
+          {
+            kind: 'group',
+            x: 0,
+            y: 0,
+            parallaxSpeed: 0.4,
+            zIndex: 4,
+            children: [
+              {
+                kind: 'polygon',
+                fill: '#1E293B',
+                points: [
+                  { x: 0, y: 50 },
+                  { x: 50, y: 24 },
+                  { x: 100, y: 50 },
+                ],
+              },
+            ],
+          },
+        ],
+      } as any,
+      driverState: NEUTRAL_DRIVER,
+      localSec: tSec,
+      globalSec: tSec,
+      sceneProgress: progress,
+      primaryBg: '#0F172A',
+      secondaryBg: '#1E293B',
+      brandName: 'Test',
+      accentColor: '#38BDF8',
+      metallicAccent: '#FBBF24',
+    });
+    const mtn = polygonGroups.find((g) => String(g.fillStyle).toLowerCase() === '#1e293b' && g.ys.length === 3);
+    assert.ok(mtn, `Expected 3-vertex #1E293B mountain polygon fill, saw ${JSON.stringify(polygonGroups)}`);
+    return mtn.ys;
+  };
+
+  // Static zoom at t=0: bottom y=50 must land flush at 960px (50% of 1920), NOT 540px (dimScale=10.8)
+  const staticYs = renderAndMeasureBottomY(1.0, 0, 0);
+  const staticPeakY = Math.min(...staticYs);
+  const staticBaseY = Math.max(...staticYs);
+  assert.ok(
+    Math.abs(staticBaseY - 960) < 4,
+    `Expected mountain group base y=50 to map to 960px on 1080x1920, got ${staticBaseY}`,
+  );
+  assert.ok(
+    Math.abs(staticPeakY - 24 * 19.2) < 4,
+    `Expected mountain group peak y=24 to map to ${24 * 19.2}px, got ${staticPeakY}`,
+  );
+
+  // Zoomed camera at t=4 (progress=1): group children bbox midpoint (cy=37) should keep the mountain zooming near its visual center
+  // rather than anchoring at (0, 0) and pulling the base far upward above 960px.
+  const zoomedYs = renderAndMeasureBottomY(1.4, 4, 1);
+  const zoomedBaseY = Math.max(...zoomedYs);
+  assert.ok(
+    zoomedBaseY > 920 && zoomedBaseY < 1120,
+    `Expected mountain group base under parallax zoom to stay anchored near horizon (920..1120px), got ${zoomedBaseY}`,
+  );
+});
+
+test('prop anchor: "bottom" positions custom prop bottom flush on prop.y while omitted anchor stays centered', () => {
+  const propShapes = [
+    {
+      kind: 'rect' as const,
+      x: 0,
+      y: 0,
+      w: 24,
+      h: 80,
+      fill: '#15803D',
+    },
+  ];
+  const measureDrawnBottomY = (anchor?: 'bottom' | 'center'): number => {
+    const rectsYBounds: number[] = [];
+    const ctx = createTransformAwareMockCtx((tr, x, y, w, h) => {
+      const topLeftY = tr.b * x + tr.d * y + tr.f;
+      const botRightY = tr.b * (x + w) + tr.d * (y + h) + tr.f;
+      rectsYBounds.push(topLeftY, botRightY);
+    });
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    try {
+      (globalThis as { window?: unknown }).window = undefined;
+      (globalThis as { document?: unknown }).document = undefined;
+      drawBlueprint2dScene({
+        ctx,
+        width: 1080,
+        height: 1920,
+        shot: {
+          sceneType: 'cartoon_story',
+          background: 'blank_canvas',
+          canvasBaseColor: '#0F172A',
+          hideHud: true,
+          hideCaption: true,
+          narration: 'Anchor check',
+          props: [
+            {
+              type: 'custom',
+              propId: 'roadside_tree',
+              x: 0.5,
+              y: 0.58,
+              scale: 1,
+              ...(anchor ? { anchor } : {}),
+              customShapes: propShapes,
+            },
+          ],
+        } as any,
+        driverState: NEUTRAL_DRIVER,
+        localSec: 0,
+        globalSec: 0,
+        sceneProgress: 0,
+        primaryBg: '#0F172A',
+        secondaryBg: '#1E293B',
+        brandName: 'Test',
+        accentColor: '#38BDF8',
+        metallicAccent: '#FBBF24',
+      });
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWin;
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+    assert.ok(rectsYBounds.length >= 2, 'Expected prop rect to render');
+    return Math.max(...rectsYBounds);
+  };
+
+  function createTransformAwareMockCtx(onRect: (tr: { a: number; b: number; c: number; d: number; e: number; f: number }, x: number, y: number, w: number, h: number) => void) {
+    let tr = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    const stack: typeof tr[] = [];
+    let pendingRect: { x: number; y: number; w: number; h: number } | null = null;
+    const noop = () => {};
+    const mockCtxObj = {
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '#000' as string | CanvasGradient | CanvasPattern,
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      font: '16px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      save() { stack.push({ ...tr }); },
+      restore() { tr = stack.pop() || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; },
+      translate(tx: number, ty: number) {
+        tr = { ...tr, e: tr.a * tx + tr.c * ty + tr.e, f: tr.b * tx + tr.d * ty + tr.f };
+      },
+      scale(sx: number, sy: number) {
+        tr = { a: tr.a * sx, b: tr.b * sx, c: tr.c * sy, d: tr.d * sy, e: tr.e, f: tr.f };
+      },
+      rotate(rad: number) {
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        tr = {
+          a: tr.a * cos + tr.c * sin,
+          b: tr.b * cos + tr.d * sin,
+          c: tr.c * cos - tr.a * sin,
+          d: tr.d * cos - tr.b * sin,
+          e: tr.e,
+          f: tr.f,
+        };
+      },
+      transform(a: number, b: number, c: number, d: number, e: number, f: number) {
+        tr = {
+          a: tr.a * a + tr.c * b,
+          b: tr.b * a + tr.d * b,
+          c: tr.a * c + tr.c * d,
+          d: tr.b * c + tr.d * d,
+          e: tr.a * e + tr.c * f + tr.e,
+          f: tr.b * e + tr.d * f + tr.f,
+        };
+      },
+      setTransform(a: number, b?: number, c?: number, d?: number, e?: number, f?: number) {
+        if (typeof a === 'number' && typeof b === 'number') {
+          tr = { a, b, c: c ?? 0, d: d ?? 1, e: e ?? 0, f: f ?? 0 };
+        }
+      },
+      beginPath() { pendingRect = null; },
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      bezierCurveTo: noop,
+      quadraticCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect(x: number, y: number, w: number, h: number) { pendingRect = { x, y, w, h }; },
+      fill() {
+        if (pendingRect && String(mockCtxObj.fillStyle).toLowerCase() === '#15803d') {
+          onRect({ ...tr }, pendingRect.x, pendingRect.y, pendingRect.w, pendingRect.h);
+        }
+      },
+      stroke: noop,
+      clip: noop,
+      fillRect(x: number, y: number, w: number, h: number) {
+        if (String(mockCtxObj.fillStyle).toLowerCase() === '#15803d') {
+          onRect({ ...tr }, x, y, w, h);
+        }
+      },
+      strokeRect: noop,
+      clearRect: noop,
+      fillText: noop,
+      strokeText: noop,
+      setLineDash: noop,
+      getLineDash: () => [],
+      measureText: (txt: string) => ({ width: (txt || '').length * 10 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      drawImage: noop,
+    };
+    return mockCtxObj as unknown as CanvasRenderingContext2D;
+  }
+
+  const targetShoulderY = 0.58 * 1920; // 1113.6px
+  const centeredBottomY = measureDrawnBottomY(undefined);
+  const bottomAnchoredY = measureDrawnBottomY('bottom');
+
+  assert.ok(
+    centeredBottomY > targetShoulderY + 40,
+    `Expected default centered prop bottom (${centeredBottomY}) to extend significantly below y=0.58 (${targetShoulderY})`,
+  );
+  assert.ok(
+    Math.abs(bottomAnchoredY - targetShoulderY) < 4,
+    `Expected anchor:"bottom" prop bottom (${bottomAnchoredY}) to sit flush on y=0.58 (${targetShoulderY})`,
+  );
+});
+
+test('motion.type: "scroll_x" sanitizes signed speed + period and loops seamlessly modulo period', () => {
+  const sanitized = sanitizeBlueprintShapeMotion({ type: 'scroll_x', speed: -30, period: 20 });
+  assert.ok(sanitized, 'Expected scroll_x motion to survive sanitization');
+  assert.equal(sanitized?.type, 'scroll_x');
+  assert.equal(sanitized?.speed, -30);
+  assert.equal(sanitized?.period, 20);
+
+  const shape = { kind: 'group' as const, motion: sanitized, children: [] };
+  const scaleX = 10.8; // 1080 / 100
+  const m0 = evaluateCustomShapeMotion(shape as any, 0, 0, scaleX, false, 'group', scaleX);
+  const mHalf = evaluateCustomShapeMotion(shape as any, 0.333333, 0.333333, scaleX, false, 'group', scaleX);
+  const mCycle = evaluateCustomShapeMotion(shape as any, 2 / 3, 2 / 3, scaleX, false, 'group', scaleX);
+  const mAfter = evaluateCustomShapeMotion(shape as any, 1.0, 1.0, scaleX, false, 'group', scaleX);
+
+  assert.equal(m0.dx, 0);
+  assert.ok(Math.abs(mHalf.dx - -10 * scaleX) < 0.05, `Expected dx at half-period to be -108px, got ${mHalf.dx}`);
+  assert.ok(Math.abs(mCycle.dx) < 0.05, `Expected dx at full period (20/30s) to wrap cleanly back to ~0, got ${mCycle.dx}`);
+  assert.ok(Math.abs(mAfter.dx - -10 * scaleX) < 0.05, `Expected dx at t=1.0s to equal -10*scaleX again, got ${mAfter.dx}`);
+});
+
+test('root captionStyle.{hideCaption,captionY,captionVariant} propagates defaults onto shots while per-shot overrides win', () => {
+  const rawJson = JSON.stringify({
+    schemaVersion: 'omniflow-master-blueprint-v5',
+    presetName: 'Root Caption Defaults Test',
+    captionStyle: {
+      pillStyle: 'glass_cinema',
+      fontWeight: 'extrabold',
+      highlightAccent: '#F59E0B',
+      hideCaption: true,
+      captionY: 0.24,
+      captionVariant: 'clean_subtitle',
+    },
+    shots: [
+      {
+        narration: 'पहला शॉट जिसमें ग्लोबल कैप्शन डिफ़ॉल्ट लागू होंगे।',
+        durationSec: 4,
+        background: 'blank_canvas',
+      },
+      {
+        narration: 'दूसरा शॉट जिसमें प्रति-शॉट कैप्शन ओवरराइड जीतता है।',
+        durationSec: 4,
+        background: 'blank_canvas',
+        hideCaption: false,
+        captionY: 0.85,
+        captionVariant: 'neon_pill',
+      },
+    ],
+  });
+  const parsed = parseAndValidatePresetJson(rawJson);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.preset?.captionStyle?.hideCaption, true);
+  assert.equal(parsed.preset?.captionStyle?.captionY, 0.24);
+  assert.equal(parsed.preset?.captionStyle?.captionVariant, 'clean_subtitle');
+
+  const s0 = parsed.preset?.shots?.[0];
+  const s1 = parsed.preset?.shots?.[1];
+  assert.ok(s0 && s1);
+  assert.equal(s0.hideCaption, true);
+  assert.equal(s0.captionY, 0.24);
+  assert.equal(s0.captionVariant, 'clean_subtitle');
+  assert.ok(s0.narration && s0.narration.length > 0, 'Narration must stay active even when hideCaption is true');
+
+  // Per-shot explicit values must override root defaults
+  assert.equal(s1.hideCaption, false);
+  assert.equal(s1.captionY, 0.85);
+  assert.equal(s1.captionVariant, 'neon_pill');
+
+  // Verify drawBrowserMotionFrame draws zero caption text when hideCaption is true
+  const drawnTexts: string[] = [];
+  const noop = () => {};
+  const mockCtx = {
+    canvas: { width: 1080, height: 1920 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    font: '16px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    save: noop,
+    restore: noop,
+    translate: noop,
+    scale: noop,
+    rotate: noop,
+    transform: noop,
+    setTransform: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arcTo: noop,
+    bezierCurveTo: noop,
+    quadraticCurveTo: noop,
+    arc: noop,
+    ellipse: noop,
+    rect: noop,
+    fill: noop,
+    stroke: noop,
+    clip: noop,
+    fillRect: noop,
+    strokeRect: noop,
+    clearRect: noop,
+    fillText: (t: string) => { drawnTexts.push(String(t)); },
+    strokeText: noop,
+    setLineDash: noop,
+    getLineDash: () => [],
+    measureText: (txt: string) => ({ width: (txt || '').length * 14 }),
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+    drawImage: noop,
+  } as unknown as CanvasRenderingContext2D;
+
+  const prevWin = (globalThis as { window?: unknown }).window;
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  try {
+    (globalThis as { window?: unknown }).window = undefined;
+    (globalThis as { document?: unknown }).document = undefined;
+    const rawWords = (s0.narration || '').split(/\s+/).filter(Boolean);
+    const compiled = compileTimedStoryboard({
+      ...createStarterStoryboard(DEFAULT_BRAND_PROFILE, 'Root Caption Test'),
+      title: 'Root Caption Test',
+      scenes: [
+        {
+          scene_type: 'concept',
+          camera_move: 'zoom_in',
+          duration_sec: 4,
+          kicker: '',
+          caption: s0.narration || '',
+          narration: s0.narration || '',
+          title: '',
+          visual: 'blank_canvas',
+          houses: [],
+          accent_keyword: 'gold',
+          customAnim: { blueprintShot: s0 },
+        } as any,
+      ],
+    });
+    assert.ok(rawWords.length > 0);
+    drawBrowserMotionFrame({
+      ctx: mockCtx,
+      width: 1080,
+      height: 1920,
+      timeSec: 1.0,
+      totalDurationSec: compiled.totalDurationSec,
+      scenes: compiled.scenes,
+      theme: 'stick-story',
+      brand: DEFAULT_BRAND_PROFILE,
+      logoImage: null,
+      globalBgImage: null,
+      audioPulse: 0,
+    });
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWin;
+    (globalThis as { document?: unknown }).document = prevDoc;
+  }
+  assert.equal(
+    drawnTexts.some((t) => /पहला|शॉट|ग्लोबल/.test(t)),
+    false,
+    `Expected hideCaption:true to suppress caption text rendering, but drew: ${JSON.stringify(drawnTexts)}`,
+  );
+});
+
+test('Hindi caption chunking & 2-line wrapping avoid stranding trailing postpositions like "के"', () => {
+  assert.equal(isTrailingCaptionConnectorToken('के'), true);
+  assert.equal(isTrailingCaptionConnectorToken('के।'), false);
+
+  // Without guard, 11 words with maxWords=10 splits at length=6 where word[5] is "के"
+  const rawTokens = ['सड़क', 'पर', 'लाल', 'कार', 'रात', 'के', 'समय', 'बहुत', 'तेज़ी', 'से', 'चली'];
+  const rawWords = rawTokens.map((text, idx) => ({
+    text,
+    startSec: idx * 0.4,
+    endSec: (idx + 1) * 0.4,
+    startNorm: idx / rawTokens.length,
+    endNorm: (idx + 1) / rawTokens.length,
+  }));
+  const chunks = buildRichClauseCaptionChunks(rawWords, 5, 10);
+  assert.equal(chunks.length, 2);
+  const firstChunkEnd = chunks[0].words[chunks[0].words.length - 1]?.text;
+  assert.notEqual(firstChunkEnd, 'के', `Expected chunk 1 not to strand trailing "के", got ${JSON.stringify(chunks[0].words.map((w) => w.text))}`);
+
+  // 2-line balanced split: 6 equal-width words where word[2] (index 2, split=3) is "के"
+  const items = ['गाड़ी', 'झील', 'के', 'पास', 'धीमे', 'रुकी'].map((text) => ({ text, w: 120 }));
+  const splitIdx = chooseBalancedCaptionLineSplitIndex(items, 540, 12);
+  assert.notEqual(items[splitIdx - 1].text, 'के', `Expected line 1 not to end with orphan "के" at splitIdx=${splitIdx}`);
+});
+
+test('independent scaleX/scaleY in keyframes[] pivots from shape anchor (left/bottom/center) and skips <= 0.01 zero-render', () => {
+  const sanitized = sanitizeBlueprintCustomShapes(
+    [
+      {
+        kind: 'rect',
+        x: 50,
+        y: 50,
+        w: 40,
+        h: 10,
+        anchor: 'left',
+        fill: '#38BDF8',
+        keyframes: [
+          { t: 0, scaleX: 0, scaleY: 1, opacity: 0.9, easing: 'linear' },
+          { t: 1, scaleX: 1, scaleY: 2, opacity: 0.9, easing: 'linear' },
+        ],
+      },
+      {
+        kind: 'rect',
+        x: 50,
+        y: 70,
+        w: 20,
+        h: 20,
+        anchor: 'bottom',
+        fill: '#22C55E',
+        keyframes: [
+          { t: 0, scaleY: 0.5, scaleX: 1, easing: 'linear' },
+          { t: 1, scaleY: 2.0, scaleX: 1, easing: 'linear' },
+        ],
+      },
+      {
+        kind: 'path',
+        x: 10,
+        y: 20,
+        d: 'M 0 0 L 40 0',
+        stroke: '#F97316',
+        strokeWidth: 4,
+        drawEndT: 0.005,
+      },
+      {
+        kind: 'circle',
+        x: 30,
+        y: 30,
+        r: 10,
+        fill: '#EF4444',
+        opacity: 0.008,
+      },
+    ],
+    'background',
+  )!;
+
+  assert.equal(sanitized[0].anchor, 'left');
+  assert.equal(sanitized[0].keyframes?.[0]?.scaleX, 0);
+  assert.equal(sanitized[0].keyframes?.[1]?.scaleY, 2);
+
+  const sampleTransformedRects = (progress: number) => {
+    const rects = new Map<string, { minX: number; maxX: number; minY: number; maxY: number }>();
+    let orangeStrokes = 0;
+    let redFills = 0;
+    let tr = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    const stack: Array<typeof tr> = [];
+    let pendingRect: { x: number; y: number; w: number; h: number } | null = null;
+    const noop = () => {};
+    const ctxObj: any = {
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      font: '16px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      save() { stack.push({ ...tr }); },
+      restore() { tr = stack.pop() || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; },
+      translate(dx: number, dy: number) {
+        tr = { ...tr, e: tr.a * dx + tr.c * dy + tr.e, f: tr.b * dx + tr.d * dy + tr.f };
+      },
+      scale(sx: number, sy: number) {
+        tr = { ...tr, a: tr.a * sx, b: tr.b * sx, c: tr.c * sy, d: tr.d * sy };
+      },
+      rotate(rad: number) {
+        const c = Math.cos(rad), s = Math.sin(rad);
+        tr = { a: tr.a * c + tr.c * s, b: tr.b * c + tr.d * s, c: tr.c * c - tr.a * s, d: tr.d * c - tr.b * s, e: tr.e, f: tr.f };
+      },
+      transform: noop,
+      setTransform(a: number = 1, b = 0, c = 0, d = 1, e = 0, f = 0) { tr = { a, b, c, d, e, f }; },
+      beginPath() { pendingRect = null; },
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arcTo: noop,
+      bezierCurveTo: noop,
+      quadraticCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect(x: number, y: number, w: number, h: number) { pendingRect = { x, y, w, h }; },
+      fill() {
+        const col = String(ctxObj.fillStyle).toLowerCase();
+        if (col === '#ef4444') redFills++;
+        if (pendingRect && (col === '#38bdf8' || col === '#22c55e')) {
+          const corners = [
+            [pendingRect.x, pendingRect.y],
+            [pendingRect.x + pendingRect.w, pendingRect.y + pendingRect.h],
+          ].map(([lx, ly]) => ({
+            px: tr.a * lx + tr.c * ly + tr.e,
+            py: tr.b * lx + tr.d * ly + tr.f,
+          }));
+          rects.set(col, {
+            minX: Math.min(corners[0].px, corners[1].px),
+            maxX: Math.max(corners[0].px, corners[1].px),
+            minY: Math.min(corners[0].py, corners[1].py),
+            maxY: Math.max(corners[0].py, corners[1].py),
+          });
+        }
+      },
+      stroke() {
+        if (String(ctxObj.strokeStyle).toLowerCase() === '#f97316') orangeStrokes++;
+      },
+      clip: noop,
+      fillRect(x: number, y: number, w: number, h: number) {
+        const col = String(ctxObj.fillStyle).toLowerCase();
+        if (col === '#ef4444') redFills++;
+        if (col === '#38bdf8' || col === '#22c55e') {
+          const corners = [
+            [x, y],
+            [x + w, y + h],
+          ].map(([lx, ly]) => ({
+            px: tr.a * lx + tr.c * ly + tr.e,
+            py: tr.b * lx + tr.d * ly + tr.f,
+          }));
+          rects.set(col, {
+            minX: Math.min(corners[0].px, corners[1].px),
+            maxX: Math.max(corners[0].px, corners[1].px),
+            minY: Math.min(corners[0].py, corners[1].py),
+            maxY: Math.max(corners[0].py, corners[1].py),
+          });
+        }
+      },
+      strokeRect: noop,
+      clearRect: noop,
+      fillText: noop,
+      strokeText: noop,
+      setLineDash: noop,
+      getLineDash: () => [],
+      measureText: () => ({ width: 40 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      drawImage: noop,
+    };
+
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    try {
+      (globalThis as { window?: unknown }).window = undefined;
+      (globalThis as { document?: unknown }).document = undefined;
+      drawBlueprint2dScene({
+        ctx: ctxObj as CanvasRenderingContext2D,
+        width: 1000,
+        height: 1000,
+        shot: {
+          sceneType: 'cartoon_story',
+          renderMode: 'flat_2d',
+          cameraMove: 'static',
+          background: 'blank_canvas',
+          canvasBaseColor: '#0F172A',
+          hideHud: true,
+          hideCaption: true,
+          narration: 'ScaleX/Y and zero-render QA',
+          backgroundShapes: sanitized,
+          props: [
+            {
+              type: 'custom',
+              propId: 'hidden_prop',
+              x: 0.5,
+              y: 0.6,
+              scale: 1,
+              keyframes: [
+                { t: 0, scaleX: 0, scaleY: 1, easing: 'linear' },
+                { t: 1, scaleX: 1, scaleY: 1, easing: 'linear' },
+              ],
+              customShapes: [{ kind: 'rect', x: 0, y: 0, w: 40, h: 40, fill: '#EF4444' }],
+            },
+          ],
+        } as any,
+        driverState: NEUTRAL_DRIVER,
+        localSec: progress * 2,
+        globalSec: progress * 2,
+        sceneProgress: progress,
+        primaryBg: '#0F172A',
+        secondaryBg: '#1E293B',
+        brandName: 'Test',
+        accentColor: '#38BDF8',
+        metallicAccent: '#FBBF24',
+      });
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWin;
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+    return { rects, orangeStrokes, redFills };
+  };
+
+  // At t=0: scaleX=0 shapes/props, drawEndT<=0.01 path, opacity<=0.01 circle must emit zero draws
+  const at0 = sampleTransformedRects(0);
+  assert.equal(at0.rects.has('#38bdf8'), false, 'scaleX=0 shape must be completely skipped');
+  assert.equal(at0.orangeStrokes, 0, 'drawEndT<=0.01 path must be completely skipped');
+  assert.equal(at0.redFills, 0, 'opacity<=0.01 shape and scaleX=0 prop must emit zero draws');
+
+  const atMid = sampleTransformedRects(0.5);
+  const atEnd = sampleTransformedRects(1);
+  const beamMid = atMid.rects.get('#38bdf8')!;
+  const beamEnd = atEnd.rects.get('#38bdf8')!;
+  assert.ok(beamMid && beamEnd);
+  assert.ok(Math.abs(beamMid.minX - 300) < 0.5 && Math.abs(beamEnd.minX - 300) < 0.5, 'anchor:"left" must keep left edge pinned at x=300');
+  assert.ok(Math.abs(beamMid.maxX - 500) < 1 && Math.abs(beamEnd.maxX - 700) < 1, 'beam must extend rightward from left anchor');
+
+  const bar0 = at0.rects.get('#22c55e')!;
+  const barEnd = atEnd.rects.get('#22c55e')!;
+  assert.ok(Math.abs(bar0.maxY - 800) < 0.5 && Math.abs(barEnd.maxY - 800) < 0.5, 'anchor:"bottom" must keep bottom edge pinned at y=800 while scaleY grows 0.5 -> 2.0');
+  assert.ok(bar0.maxY - bar0.minY < barEnd.maxY - barEnd.minY, 'scaleY keyframe must grow height upward');
+});
+
+test('scroll_x caches safely disabled, bottom-anchored props sit flush with scaleY keyframes, and group parallax+keyframes+cameraKeyframes stay jitter-free', () => {
+  // 1. Background cache must return false when group children use scroll_x or keyframes
+  assert.equal(
+    canCacheBackgroundBandShapes(
+      [
+        {
+          kind: 'group',
+          children: [{ kind: 'rect', x: 0, y: 80, w: 12, h: 2, motion: { type: 'scroll_x', speed: 40, period: 0.5 } }],
+        } as any,
+      ],
+      0,
+      0,
+      0,
+      1,
+    ),
+    false,
+  );
+  assert.equal(
+    canCacheBackgroundBandShapes(
+      [
+        {
+          kind: 'group',
+          keyframes: [{ t: 0, x: 0 }, { t: 1, x: 20 }],
+          children: [{ kind: 'rect', x: 10, y: 50, w: 10, h: 10 }],
+        } as any,
+      ],
+      0,
+      0,
+      0,
+      1,
+    ),
+    false,
+  );
+
+  // 2. cameraKeyframes without explicit cameraMove does NOT inject handheld sinusoidal jitter
+  const camShot = {
+    sceneType: 'cartoon_story',
+    durationSec: 10,
+    cameraKeyframes: [
+      { t: 0, x: 0.5, y: 0.5, zoom: 1.0, easing: 'linear' as const },
+      { t: 1, x: 0.6, y: 0.5, zoom: 1.2, easing: 'linear' as const },
+    ],
+  } as any;
+  const c0 = computeCinematicCameraFrame({ width: 1080, height: 1920, shot: camShot, sceneProgress: 0.5, pulse: 0, globalSec: 5.0 });
+  const c1 = computeCinematicCameraFrame({ width: 1080, height: 1920, shot: camShot, sceneProgress: 0.5, pulse: 0, globalSec: 5.27 });
+  assert.equal(c0.offsetX, c1.offsetX, 'cameraKeyframes without handheld move must have zero time-based jitter');
+  assert.equal(c0.rotationRad, 0, 'cameraKeyframes without explicit roll must have zero roll wobble');
+
+  // 3. Traveling bottom-anchored prop (scaleY: 0.5 -> 1.5, y: 0.58) stays flush at 0.58*height even near open water
+  const rectsMaxYAt = (progress: number) => {
+    const rectsY: number[] = [];
+    let tr = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    const stack: Array<typeof tr> = [];
+    let pendingRect: { x: number; y: number; w: number; h: number } | null = null;
+    const noop = () => {};
+    const ctxObj: any = {
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      font: '16px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      save() { stack.push({ ...tr }); },
+      restore() { tr = stack.pop() || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; },
+      translate(dx: number, dy: number) {
+        tr = { ...tr, e: tr.a * dx + tr.c * dy + tr.e, f: tr.b * dx + tr.d * dy + tr.f };
+      },
+      scale(sx: number, sy: number) {
+        tr = { ...tr, a: tr.a * sx, b: tr.b * sx, c: tr.c * sy, d: tr.d * sy };
+      },
+      rotate(rad: number) {
+        const c = Math.cos(rad), s = Math.sin(rad);
+        tr = { a: tr.a * c + tr.c * s, b: tr.b * c + tr.d * s, c: tr.c * c - tr.a * s, d: tr.d * c - tr.b * s, e: tr.e, f: tr.f };
+      },
+      transform: noop,
+      setTransform(a: number = 1, b = 0, c = 0, d = 1, e = 0, f = 0) { tr = { a, b, c, d, e, f }; },
+      beginPath() { pendingRect = null; },
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arcTo: noop,
+      bezierCurveTo: noop,
+      quadraticCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect(x: number, y: number, w: number, h: number) { pendingRect = { x, y, w, h }; },
+      fill() {
+        if (pendingRect && String(ctxObj.fillStyle).toLowerCase() === '#15803d') {
+          const y1 = tr.b * pendingRect.x + tr.d * pendingRect.y + tr.f;
+          const y2 = tr.b * (pendingRect.x + pendingRect.w) + tr.d * (pendingRect.y + pendingRect.h) + tr.f;
+          rectsY.push(Math.max(y1, y2));
+        }
+      },
+      stroke: noop,
+      clip: noop,
+      fillRect(x: number, y: number, w: number, h: number) {
+        if (String(ctxObj.fillStyle).toLowerCase() === '#15803d') {
+          const y1 = tr.b * x + tr.d * y + tr.f;
+          const y2 = tr.b * (x + w) + tr.d * (y + h) + tr.f;
+          rectsY.push(Math.max(y1, y2));
+        }
+      },
+      strokeRect: noop,
+      clearRect: noop,
+      fillText: noop,
+      strokeText: noop,
+      setLineDash: noop,
+      getLineDash: () => [],
+      measureText: () => ({ width: 40 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      drawImage: noop,
+    };
+
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    try {
+      (globalThis as { window?: unknown }).window = undefined;
+      (globalThis as { document?: unknown }).document = undefined;
+      drawBlueprint2dScene({
+        ctx: ctxObj as CanvasRenderingContext2D,
+        width: 1000,
+        height: 1000,
+        shot: {
+          sceneType: 'cartoon_story',
+          renderMode: 'flat_2d',
+          cameraMove: 'static',
+          background: 'blank_canvas',
+          canvasBaseColor: '#0F172A',
+          hideHud: true,
+          hideCaption: true,
+          narration: 'Anchor bottom prop with scaleY keyframes',
+          props: [
+            {
+              type: 'custom',
+              propId: 'shoulder_lamp',
+              x: 0.5,
+              y: 0.58,
+              anchor: 'bottom',
+              scale: 1,
+              keyframes: [
+                { t: 0, x: 0.2, y: 0.58, scaleY: 0.5, easing: 'linear' },
+                { t: 1, x: 0.8, y: 0.58, scaleY: 1.5, easing: 'linear' },
+              ],
+              customShapes: [{ kind: 'rect', x: 0, y: 0, w: 20, h: 60, fill: '#15803D' }],
+            },
+          ],
+        } as any,
+        driverState: NEUTRAL_DRIVER,
+        localSec: progress * 4,
+        globalSec: progress * 4,
+        sceneProgress: progress,
+        primaryBg: '#0F172A',
+        secondaryBg: '#1E293B',
+        brandName: 'Test',
+        accentColor: '#38BDF8',
+        metallicAccent: '#FBBF24',
+      });
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWin;
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+    return rectsY;
+  };
+
+  const botStart = rectsMaxYAt(0)[0];
+  const botEnd = rectsMaxYAt(1)[0];
+  assert.ok(Math.abs(botStart - 580) < 1.5, `Expected scaleY=0.5 bottom prop flush at y=580, got ${botStart}`);
+  assert.ok(Math.abs(botEnd - 580) < 1.5, `Expected scaleY=1.5 bottom prop flush at y=580, got ${botEnd}`);
+});
 

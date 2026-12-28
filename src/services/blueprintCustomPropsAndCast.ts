@@ -392,7 +392,12 @@ export function drawLargeScaleProp2D(
     isMoving = false,
     volumetricOpts,
   } = params;
-  const clampedScale = Math.max(0.3, Math.min(3.5, prop.scale ?? 1.0));
+  const clampedScale = Math.max(0, Math.min(3.5, prop.scale ?? 1.0));
+  const scaleXMul =
+    typeof prop.scaleX === 'number' && Number.isFinite(prop.scaleX) ? Math.max(0, Math.min(10, prop.scaleX)) : 1;
+  const scaleYMul =
+    typeof prop.scaleY === 'number' && Number.isFinite(prop.scaleY) ? Math.max(0, Math.min(10, prop.scaleY)) : 1;
+  if (clampedScale * scaleXMul <= 0.01 || clampedScale * scaleYMul <= 0.01) return;
   const bodyColor = prop.accentColor || accent || '#2563EB';
   const trimColor = prop.secondaryColor || metallic || '#E2E8F0';
   const s = (unitSize * clampedScale) / 130; // normalized unit where 1.0 ~ 130px base
@@ -407,7 +412,7 @@ export function drawLargeScaleProp2D(
   if (Math.abs(rotDeg) > 0.01) {
     ctx.rotate((rotDeg * Math.PI) / 180);
   }
-  ctx.scale(isVehicle ? s * travelDir : s, s);
+  ctx.scale((isVehicle ? s * travelDir : s) * scaleXMul, s * scaleYMul);
 
   switch (prop.type) {
     case 'car':

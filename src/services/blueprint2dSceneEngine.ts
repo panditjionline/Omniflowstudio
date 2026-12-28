@@ -24,10 +24,12 @@ import {
   canCacheBackgroundBandShapes,
   computeCalmedAmbientMotionDelta,
   computeProportionalBgStrokeScale,
+  extractShapeGradientBaseHex,
   getBackgroundShapeNumericZIndex,
   hasExplicitAuthoredShapeCoords,
   isAmbientGlowBackdropShape,
   isBackgroundTextOrBadgeShape,
+  isCharacterBodyOrFacePartRole,
   isPairableLabelBackdropKind,
   resolveCinemaDefaultLightingMood,
   resolveCinemaDefaultVolumetricLayers,
@@ -37,12 +39,49 @@ import {
   resolvePropTrajectoryRotationDeg,
   resolveUprightTextTransformCorrection,
   shouldClampPropVerticalSafeZone,
+  shouldFeatherRayPolygonShape,
   shouldLockTextLabelToWorldParent,
   shouldPreserveBgArrayOrderForBands,
   shouldPromoteTextShapeToHudOverlay,
+  shouldUseCameraInvariantStaticShapesBake,
   shouldUseStaticBackgroundBake,
   sortBackgroundShapesForDraw,
 } from './exportPipelineHelpers';
+import {
+  clampLimbAngleDeg,
+  clampRectAwayFromBoxes,
+  classifyLowDetailPropFallback,
+  computeSafeFooterCenterY,
+  isRawDebugOrTestPill,
+  resolveDefaultSpeakerGazeX,
+  sanitizeHandPoseGuardrail,
+} from './blueprintGuardrails';
+import {
+  buildSurfaceGradientStops,
+  resolveSurfaceMaterial,
+  type SurfaceMaterialConfig,
+} from './surfaceMaterials';
+import {
+  hasRigConstraint,
+  resolveRigHierarchy,
+  type RigNodeSpec,
+} from './universalRigConstraints';
+import {
+  sampleAvianLocomotion,
+  type AvianLocomotionConfig,
+} from './avianLocomotion';
+import {
+  sampleQuadrupedLocomotion,
+  type QuadrupedLocomotionConfig,
+} from './quadrupedLocomotion';
+import {
+  evaluatePlantWindOffset,
+  type PlantWindConfig,
+} from './plantWindMotion';
+import {
+  evaluateVehicleRig,
+  type VehicleMechanicalConfig,
+} from './vehicleMechanicalRig';
 import { mergeVaultIntoAssetLibrary } from './customAssetVaultService';
 import {
   applyCinematicCameraTransform,
@@ -99,6 +138,7 @@ import {
   drawPropTwoToneCelOverlay,
   drawSoftHeroRimHalo,
   renderCachedStaticBackgroundStage,
+  renderCameraInvariantStaticShapesStage,
   resolveThreePointLighting,
   selectHeroLightingIndices,
   type CinematicCameraFrame,
@@ -134,9 +174,11 @@ export {
   resolveLightDirectionVector,
 } from './blueprintCinematicFx';
 import {
+  chooseBalancedCaptionLineSplitIndex,
   computeIndicVerticalMetrics,
   drawCrispTextWithStroke,
   hasIndicScript,
+  isTrailingCaptionConnectorToken,
   resolveTextStrokeSpec,
 } from './indicTextMetrics';
 import {
@@ -146,6 +188,12 @@ import {
   isWaterNativeProp,
   normalizeSpeechBubbleSpec,
 } from './blueprintContractSanitizer';
+import {
+  collectBackgroundShapeLightAnchors,
+  drawShotLightsPass,
+  hasEnabledShotLights,
+  type ShotLightAnchor,
+} from './shotLightsEngine';
 import { capEntityShapesPreservingCoreRoles } from './blueprintSchemaValidator';
 import {
   BUILTIN_BACKGROUND_PALETTES,
@@ -819,6 +867,10 @@ export interface Blueprint2dRenderParams {
   hasVisibleFooterHandle?: boolean;
   /** Optional runtime bottom footer top Y coordinate in screen pixels */
   reservedBottomFooterTopY?: number;
+  /** True during final MP4 export so raw debug/test pills are hidden unless allowDebugPills is set */
+  isFinalExport?: boolean;
+  /** Opt-in flag to keep raw debug/test pills visible during final export */
+  allowDebugPills?: boolean;
   /** Internal recursion guard for split-screen sub-panel rendering */
   _insideSplitPanel?: boolean;
   /** Internal cell-local safe bounds & outer HUD/caption overlap flags for split-screen sub-panels */
@@ -1307,6 +1359,26 @@ function shiftShapeVerticalBy(s: BlueprintCustomShape, dy: number): BlueprintCus
   return next;
 }
 
+function shiftShapeHorizontalBy(s: BlueprintCustomShape, dx: number): BlueprintCustomShape {
+  if (Math.abs(dx) < 0.01) return s;
+  const next: BlueprintCustomShape = { ...s };
+  if (typeof next.x === 'number' && Number.isFinite(next.x)) next.x = next.x + dx;
+  if (typeof next.cx === 'number' && Number.isFinite(next.cx)) next.cx = next.cx + dx;
+  if (typeof next.x1 === 'number' && Number.isFinite(next.x1)) next.x1 = next.x1 + dx;
+  if (typeof next.x2 === 'number' && Number.isFinite(next.x2)) next.x2 = next.x2 + dx;
+  if (typeof next.pivotX === 'number' && Number.isFinite(next.pivotX)) next.pivotX = next.pivotX + dx;
+  if (Array.isArray(next.points) && next.points.length > 0) {
+    next.points = next.points.map((pt) => {
+      if (Array.isArray(pt) && pt.length >= 2) return [Number(pt[0]) + dx, pt[1]] as [number, number];
+      if (pt && typeof pt === 'object' && 'x' in pt && 'y' in pt) {
+        return { x: (pt as { x: number; y: number }).x + dx, y: (pt as { x: number; y: number }).y };
+      }
+      return pt;
+    });
+  }
+  return next;
+}
+
 /**
  * Auto-heals detached limb segments (floating hands, wrist cuffs, knee-pads, shoes) inside a
  * shared limb `partRole` bucket (`left_arm`, `right_arm`, `left_leg`, `right_leg`) by sorting
@@ -1316,6 +1388,7 @@ function shiftShapeVerticalBy(s: BlueprintCustomShape, dy: number): BlueprintCus
 export function snapDistalLimbSegmentGaps(
   shapes: BlueprintCustomShape[],
   maxGap = 3,
+  maxHorizClampPx = 0,
 ): BlueprintCustomShape[] {
   if (!Array.isArray(shapes) || shapes.length < 2) return shapes;
   const entries = shapes.map((s, origIdx) => ({
@@ -1327,42 +1400,66 @@ export function snapDistalLimbSegmentGaps(
   if (measurable.length < 2) return shapes;
 
   measurable.sort((a, b) => a.box.minY - b.box.minY || a.box.cy - b.box.cy || a.origIdx - b.origIdx);
-  const shifts = new Map<number, number>();
-  const connected: Array<{ minX: number; maxX: number; maxY: number }> = [
-    { minX: measurable[0].box.minX, maxX: measurable[0].box.maxX, maxY: measurable[0].box.maxY },
+  const shifts = new Map<number, { dx: number; dy: number }>();
+  const connected: Array<{ minX: number; maxX: number; maxY: number; cx: number }> = [
+    {
+      minX: measurable[0].box.minX,
+      maxX: measurable[0].box.maxX,
+      maxY: measurable[0].box.maxY,
+      cx: measurable[0].box.cx,
+    },
   ];
 
   for (let i = 1; i < measurable.length; i++) {
     const cur = measurable[i];
     const curBox = cur.box;
     let bestAnchorBottom = -Infinity;
+    let bestAnchor: (typeof connected)[number] | null = null;
     for (const prev of connected) {
       const horizGap = Math.max(0, Math.max(prev.minX - curBox.maxX, curBox.minX - prev.maxX));
       if (horizGap <= 28) {
-        if (prev.maxY > bestAnchorBottom) bestAnchorBottom = prev.maxY;
+        if (prev.maxY > bestAnchorBottom) {
+          bestAnchorBottom = prev.maxY;
+          bestAnchor = prev;
+        }
       }
     }
     if (!Number.isFinite(bestAnchorBottom)) {
-      bestAnchorBottom = Math.max(...connected.map((c) => c.maxY));
+      bestAnchor = connected.reduce((best, c) => (c.maxY > best.maxY ? c : best), connected[0]);
+      bestAnchorBottom = bestAnchor.maxY;
     }
     const gap = curBox.minY - bestAnchorBottom;
     let dy = 0;
+    let dx = 0;
     if (gap > maxGap && gap <= 48) {
       // Snap tightly with a slight 1.5u overlap so joints never reveal a hairline seam when rotated
-      dy = bestAnchorBottom + 1.5 - curBox.minY;
-      shifts.set(cur.origIdx, dy);
+      const targetOffset = maxGap < 3 ? -1.5 : 1.5;
+      dy = bestAnchorBottom + targetOffset - curBox.minY;
+    }
+    if (maxHorizClampPx > 0 && bestAnchor) {
+      const edgeGap = Math.max(0, Math.max(bestAnchor.minX - curBox.maxX, curBox.minX - bestAnchor.maxX));
+      if (edgeGap > 0.5 && edgeGap <= maxHorizClampPx) {
+        const dir = bestAnchor.cx >= curBox.cx ? 1 : -1;
+        dx = dir * Math.min(maxHorizClampPx, edgeGap + 0.5);
+      }
+    }
+    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+      shifts.set(cur.origIdx, { dx, dy });
     }
     connected.push({
-      minX: curBox.minX,
-      maxX: curBox.maxX,
+      minX: curBox.minX + dx,
+      maxX: curBox.maxX + dx,
       maxY: curBox.maxY + dy,
+      cx: curBox.cx + dx,
     });
   }
 
   if (shifts.size === 0) return shapes;
   return shapes.map((s, idx) => {
-    const dy = shifts.get(idx);
-    return dy ? shiftShapeVerticalBy(s, dy) : s;
+    const sh = shifts.get(idx);
+    if (!sh) return s;
+    const vShifted = sh.dy ? shiftShapeVerticalBy(s, sh.dy) : s;
+    return sh.dx ? shiftShapeHorizontalBy(vShifted, sh.dx) : vShifted;
   });
 }
 
@@ -3862,7 +3959,20 @@ export function estimateRenderedCaptionBounds(params: {
       }
       if (breakLen < 0) {
         const chunksLeft = Math.ceil(remaining / maxChunkWords);
-        breakLen = Math.max(minClauseWords, Math.min(maxChunkWords, Math.ceil(remaining / chunksLeft)));
+        const targetLen = Math.max(minClauseWords, Math.min(maxChunkWords, Math.ceil(remaining / chunksLeft)));
+        const minCand = Math.max(3, minClauseWords - 1);
+        const maxCand = Math.min(maxChunkWords + 1, remaining - 3);
+        breakLen = targetLen;
+        if (isTrailingCaptionConnectorToken(allWords[cStart + targetLen - 1] || '')) {
+          for (const delta of [-1, 1, -2, 2]) {
+            const cand = targetLen + delta;
+            if (cand < minCand || cand > maxCand) continue;
+            if (!isTrailingCaptionConnectorToken(allWords[cStart + cand - 1] || '')) {
+              breakLen = cand;
+              break;
+            }
+          }
+        }
       }
       chunkStarts.push({ start: cStart, words: allWords.slice(cStart, cStart + breakLen) });
       cStart += breakLen;
@@ -3875,7 +3985,16 @@ export function estimateRenderedCaptionBounds(params: {
         chunkStarts.pop();
       } else if (last.words.length < 3 && prev.words.length > 3) {
         const combined = [...prev.words, ...last.words];
-        const splitAt = Math.ceil(combined.length / 2);
+        let splitAt = Math.ceil(combined.length / 2);
+        if (isTrailingCaptionConnectorToken(combined[splitAt - 1] || '')) {
+          for (const delta of [-1, 1]) {
+            const cand = splitAt + delta;
+            if (cand >= 2 && combined.length - cand >= 2 && !isTrailingCaptionConnectorToken(combined[cand - 1] || '')) {
+              splitAt = cand;
+              break;
+            }
+          }
+        }
         prev.words = combined.slice(0, splitAt);
         last.words = combined.slice(splitAt);
       }
@@ -3963,15 +4082,16 @@ export function estimateRenderedCaptionBounds(params: {
         maxLineW = singleW;
       } else {
         lineCount = 2;
-        let bestMax = Infinity;
-        for (let s = 1; s < wordWidths.length; s++) {
-          const w1 = wordWidths.slice(0, s).reduce((a, b) => a + b, 0) + Math.max(0, s - 1) * wordGap;
-          const w2 =
-            wordWidths.slice(s).reduce((a, b) => a + b, 0) +
-            Math.max(0, wordWidths.length - s - 1) * wordGap;
-          const mx = Math.max(w1, w2);
-          if (mx < bestMax) bestMax = mx;
-        }
+        const splitAt = chooseBalancedCaptionLineSplitIndex(
+          words.map((t, idx) => ({ text: t, w: wordWidths[idx] })),
+          innerMaxW,
+          wordGap,
+        );
+        const w1 = wordWidths.slice(0, splitAt).reduce((a, b) => a + b, 0) + Math.max(0, splitAt - 1) * wordGap;
+        const w2 =
+          wordWidths.slice(splitAt).reduce((a, b) => a + b, 0) +
+          Math.max(0, wordWidths.length - splitAt - 1) * wordGap;
+        const bestMax = Math.max(w1, w2);
         if (bestMax > innerMaxW && wordWidths.length >= 3) {
           let greedyLines = 1;
           let curLineW = 0;
@@ -5833,12 +5953,96 @@ function getOrBuildStaticBackgroundCanvas(
   return off;
 }
 
+const MAX_STARFIELD_CACHE_ENTRIES = 6;
+const starfieldCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function getOrBuildStarfieldLayerCanvas(opts: {
+  width: number;
+  height: number;
+  count: number;
+  seed: number;
+  accentColor: string;
+  styleKey: string;
+  layerIndex: 0 | 1;
+}): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || opts.width <= 8 || opts.height <= 8) return null;
+  const rw = Math.max(1, Math.round(opts.width));
+  const rh = Math.max(1, Math.round(opts.height));
+  const key = `${rw}x${rh}|${opts.styleKey}|${opts.seed}|${opts.count}|${opts.accentColor}|L${opts.layerIndex}`;
+  const existing = starfieldCanvasCache.get(key);
+  if (existing) {
+    // LRU touch: move hit to the most-recent end of Map insertion order.
+    starfieldCanvasCache.delete(key);
+    starfieldCanvasCache.set(key, existing);
+    return existing;
+  }
+
+  const off = document.createElement('canvas');
+  off.width = rw;
+  off.height = rh;
+  const offCtx = off.getContext('2d');
+  if (!offCtx) return null;
+
+  // Bake crisp static star discs and soft circular halos once (zero ctx.filter blur).
+  for (let i = 0; i < opts.count; i++) {
+    if (i % 2 !== opts.layerIndex) continue;
+    const sx = ((i * 97.3 + opts.seed * 19.7) % 100) * (rw / 100);
+    const sy = ((i * 53.7 + opts.seed * 11.3) % 86) * (rh / 100);
+    const r = i % 9 === 0 ? 2.8 : i % 4 === 0 ? 1.8 : 1.15;
+    offCtx.fillStyle =
+      i % 5 === 0 ? withAlpha(opts.accentColor, 0.92) : 'rgba(255,255,255,0.92)';
+    offCtx.beginPath();
+    offCtx.arc(sx, sy, r, 0, Math.PI * 2);
+    offCtx.fill();
+    if (i % 13 === 0) {
+      offCtx.fillStyle = 'rgba(255,255,255,0.28)';
+      offCtx.beginPath();
+      offCtx.arc(sx, sy, r * 2.1, 0, Math.PI * 2);
+      offCtx.fill();
+    }
+  }
+
+  starfieldCanvasCache.set(key, off);
+  while (starfieldCanvasCache.size > MAX_STARFIELD_CACHE_ENTRIES) {
+    const oldestKey = starfieldCanvasCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestCanvas = starfieldCanvasCache.get(oldestKey);
+    starfieldCanvasCache.delete(oldestKey);
+    if (oldestCanvas) {
+      try {
+        oldestCanvas.width = 0;
+        oldestCanvas.height = 0;
+      } catch {
+        // ignore detached canvas errors
+      }
+    }
+  }
+  return off;
+}
+
+/**
+ * Releases cached static starfield offscreen canvases (called automatically by
+ * clearStaticBackgroundCache so repeated 1080p MP4 exports stay memory-safe on mobile).
+ */
+export function clearStarfieldCanvasCache(): void {
+  for (const [, canvas] of starfieldCanvasCache) {
+    try {
+      canvas.width = 0;
+      canvas.height = 0;
+    } catch {
+      // ignore detached canvas errors
+    }
+  }
+  starfieldCanvasCache.clear();
+}
+
 /**
  * Clears cached static background offscreen canvases (invoked on blueprint JSON import
  * and after MP4 export so no prior storyboard frame or 1080p GPU backing store lingers).
  */
 export function clearStaticBackgroundCache(): void {
   clearStaticBackgroundBakeCache();
+  clearStarfieldCanvasCache();
   while (staticBgCacheLru.length > 0) {
     const oldest = staticBgCacheLru.shift();
     if (oldest) {
@@ -6180,6 +6384,8 @@ function areBackgroundShapesStaticForBake(shapes: BlueprintCustomShape[], depth 
     const shapeBlend = normalizeBlueprintBlendMode(sh.blendMode);
     if (shapeBlend && shapeBlend !== 'source-over') return false;
     if (sh.surfaceDeform && sh.surfaceDeform !== 'none') return false;
+    if ((sh as { physics?: unknown }).physics) return false;
+    if ((kind as string) === 'particles') return false;
     if (Array.isArray(sh.keyframes) && sh.keyframes.length > 0) return false;
     if (typeof sh.atWord === 'string' && sh.atWord.trim()) return false;
     if (typeof sh.drawStartT === 'number' || typeof sh.drawEndT === 'number') return false;
@@ -6290,7 +6496,10 @@ function drawBlueprintBackground(
         try {
           const safeStop = sanitizeUniversalBlueprintColor(stop.color, false);
           if (safeStop) {
-            grad.addColorStop(Math.max(0, Math.min(1, stop.offset)), safeStop);
+            grad.addColorStop(
+              Math.max(0, Math.min(1, stop.offset)),
+              applyOptionalStopOpacity(safeStop, stop.opacity),
+            );
           }
         } catch {
           // ignore invalid stop
@@ -6901,24 +7110,52 @@ function drawBlueprintBackground(
     });
     ctx.restore();
 
-    for (let i = 0; i < 76; i++) {
-      const sx = ((i * 97.3) % 100) * (width / 100);
-      const sy = ((i * 53.7) % 86) * (height / 100);
-      const twinkle = 0.3 + 0.7 * Math.abs(Math.sin(globalSec * (1.2 + (i % 4) * 0.45) + i));
-      const r = i % 9 === 0 ? 2.8 : i % 4 === 0 ? 1.8 : 1.15;
-      ctx.fillStyle =
-        i % 5 === 0
-          ? withAlpha(metallic, twinkle)
-          : `rgba(255,255,255,${twinkle.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.fill();
-      if (i % 13 === 0) {
-        // Soft circular star halo (zero cross-hair `+`/`×` strokes that look like stray marks beside characters)
-        ctx.fillStyle = `rgba(255,255,255,${(twinkle * 0.28).toFixed(2)})`;
+    const starStyleKey = `${bg}|${shot.ambientEffect ?? ''}|${shot.lighting?.keyColor ?? ''}|${(shot as { style?: { atmosphere?: string } }).style?.atmosphere ?? ''}`;
+    const starLayerA = getOrBuildStarfieldLayerCanvas({
+      width,
+      height,
+      count: 76,
+      seed: 0,
+      accentColor: metallic,
+      styleKey: starStyleKey,
+      layerIndex: 0,
+    });
+    const starLayerB = getOrBuildStarfieldLayerCanvas({
+      width,
+      height,
+      count: 76,
+      seed: 0,
+      accentColor: metallic,
+      styleKey: starStyleKey,
+      layerIndex: 1,
+    });
+    if (starLayerA && starLayerB) {
+      const prevAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = prevAlpha * (0.62 + 0.38 * Math.abs(Math.sin(globalSec * 1.45)));
+      ctx.drawImage(starLayerA, 0, 0, width, height);
+      ctx.globalAlpha = prevAlpha * (0.55 + 0.45 * Math.abs(Math.sin(globalSec * 1.95 + 1.9)));
+      ctx.drawImage(starLayerB, 0, 0, width, height);
+      ctx.globalAlpha = prevAlpha;
+    } else {
+      for (let i = 0; i < 76; i++) {
+        const sx = ((i * 97.3) % 100) * (width / 100);
+        const sy = ((i * 53.7) % 86) * (height / 100);
+        const twinkle = 0.3 + 0.7 * Math.abs(Math.sin(globalSec * (1.2 + (i % 4) * 0.45) + i));
+        const r = i % 9 === 0 ? 2.8 : i % 4 === 0 ? 1.8 : 1.15;
+        ctx.fillStyle =
+          i % 5 === 0
+            ? withAlpha(metallic, twinkle)
+            : `rgba(255,255,255,${twinkle.toFixed(2)})`;
         ctx.beginPath();
-        ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2);
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
         ctx.fill();
+        if (i % 13 === 0) {
+          // Soft circular star halo (zero cross-hair `+`/`×` strokes that look like stray marks beside characters)
+          ctx.fillStyle = `rgba(255,255,255,${(twinkle * 0.28).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
     });
@@ -8424,12 +8661,13 @@ function drawSeamlessTwoJointLimb(
     ctx.restore();
   }
 
-  // Subtle 2.5D cylindrical volume shading (directionally aligned when volumetric_25d is active!)
+  // Subtle 2.5D cylindrical volume shading (directionally aligned when volumetric_25d or explicit lightDirectionDeg is active!)
   if (shadeHighlight) {
-    const lightVecX = volumetricOpts?.enabled
-      ? volumetricOpts.lightDir.lx * (volumetricOpts.entityFlipX ?? 1)
+    const hasActiveLightDir = Boolean(volumetricOpts?.enabled || volumetricOpts?.lightDir?.hasExplicit);
+    const lightVecX = hasActiveLightDir
+      ? volumetricOpts!.lightDir.lx * (volumetricOpts!.entityFlipX ?? 1)
       : -0.7;
-    const lightVecY = volumetricOpts?.enabled ? volumetricOpts.lightDir.ly : -0.7;
+    const lightVecY = hasActiveLightDir ? volumetricOpts!.lightDir.ly : -0.7;
     const drawLimbRim = (ax: number, ay: number, bx: number, by: number, rad: number) => {
       const dx = bx - ax;
       const dy = by - ay;
@@ -8437,7 +8675,7 @@ function drawSeamlessTwoJointLimb(
       if (len < 2) return;
       let nx = -dy / len;
       let ny = dx / len;
-      if (volumetricOpts?.enabled && nx * lightVecX + ny * lightVecY < 0) {
+      if (hasActiveLightDir && nx * lightVecX + ny * lightVecY < 0) {
         nx = -nx;
         ny = -ny;
       }
@@ -12623,7 +12861,7 @@ function drawBlueprintCharacter2D(
       const teachCadence = isSpeaking ? Math.sin(globalSec * 1.75 + charIndex * 0.6) : 0;
       const teachLift = isSpeaking ? Math.max(0, Math.sin(globalSec * 1.2)) * (5.5 + mouth * 5.0) : 0;
       const teachReach = isSpeaking ? teachCadence * (2.8 + mouth * 3.0) : 0;
-      drawArm(-20, -27, -29, 2, -21, 19 + breathLiftY * 0.55, 'palm');
+      drawArm(-20, -27, -29, 2, -26, 20 + breathLiftY * 0.55, 'palm');
       drawArm(20, -27, 31, -1 - teachLift * 0.22, 38 + teachReach * 0.55, 5 - teachLift, 'palm');
     } else if (action === 'pointing') {
       drawArm(-20, -27, -32, -2, -24, 22, 'palm');
@@ -12801,7 +13039,7 @@ function drawBlueprintCharacter2D(
       const speakLift = isSpeaking ? Math.max(0, Math.sin(globalSec * 1.15 + 0.4)) * (4.8 + mouth * 4.5) : 0;
       const speakReach = isSpeaking ? speakCadence * (2.5 + mouth * 2.8) : 0;
       if (!drawFarWalkArmBehindTorso) {
-        drawArm(-20, -27, -29, 2, -23, 20 + breathLiftY * 0.55, 'palm');
+        drawArm(-20, -27, -29, 2, -26, 20 + breathLiftY * 0.55, 'palm');
       }
       drawArm(isSideProfile ? 12 : 20, -27, isSideProfile ? 24 : 30, 0 - speakLift * 0.2, (isSideProfile ? 32 : 35) + speakReach * 0.5, 9 - speakLift, 'palm');
     }
@@ -15954,6 +16192,8 @@ export interface EntityKeyframeState {
   x: number;
   y: number;
   scale: number;
+  scaleX?: number;
+  scaleY?: number;
   rotationDeg: number;
   opacity: number;
 }
@@ -16096,11 +16336,20 @@ export function evaluateKeyframes(
     .sort((a, b) => a.t - b.t);
   if (valid.length === 0) return baseState;
 
+  const hasScaleX =
+    baseState.scaleX !== undefined ||
+    valid.some((k) => typeof k.scaleX === 'number' && Number.isFinite(k.scaleX));
+  const hasScaleY =
+    baseState.scaleY !== undefined ||
+    valid.some((k) => typeof k.scaleY === 'number' && Number.isFinite(k.scaleY));
   const pNorm = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
   const lerpNum = (a: number, b: number, u: number) => a + (b - a) * u;
   const pick = (kf: BlueprintEntityKeyframe, key: keyof EntityKeyframeState): number => {
     const val = kf[key];
-    return typeof val === 'number' && Number.isFinite(val) ? val : baseState[key];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (key === 'scaleX') return baseState.scaleX ?? 1;
+    if (key === 'scaleY') return baseState.scaleY ?? 1;
+    return baseState[key] as number;
   };
 
   let a = valid[0];
@@ -16128,6 +16377,8 @@ export function evaluateKeyframes(
     x: lerpNum(pick(a, 'x'), pick(b, 'x'), u),
     y: lerpNum(pick(a, 'y'), pick(b, 'y'), u),
     scale: Math.max(0, lerpNum(pick(a, 'scale'), pick(b, 'scale'), u)),
+    ...(hasScaleX ? { scaleX: Math.max(0, lerpNum(pick(a, 'scaleX'), pick(b, 'scaleX'), u)) } : {}),
+    ...(hasScaleY ? { scaleY: Math.max(0, lerpNum(pick(a, 'scaleY'), pick(b, 'scaleY'), u)) } : {}),
     rotationDeg: lerpNum(pick(a, 'rotationDeg'), pick(b, 'rotationDeg'), u),
     opacity: Math.max(0, Math.min(1, lerpNum(pick(a, 'opacity'), pick(b, 'opacity'), u))),
   };
@@ -18117,6 +18368,47 @@ function isZeroAlphaBlueprintColor(col?: string): boolean {
   return false;
 }
 
+function applyOptionalStopOpacity(color: string, opacity?: number): string {
+  if (typeof opacity !== 'number' || !Number.isFinite(opacity)) return color;
+  const clamped = Math.max(0, Math.min(1, opacity));
+  const trimmed = color.trim();
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed);
+  if (hex6) {
+    const h = hex6[1];
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${Number(clamped.toFixed(3))})`;
+  }
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(trimmed);
+  if (hex3) {
+    const h = hex3[1];
+    const r = parseInt(h[0] + h[0], 16);
+    const g = parseInt(h[1] + h[1], 16);
+    const b = parseInt(h[2] + h[2], 16);
+    return `rgba(${r}, ${g}, ${b}, ${Number(clamped.toFixed(3))})`;
+  }
+  const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/i.exec(trimmed);
+  if (rgb) {
+    const baseA = rgb[4] !== undefined ? Number(rgb[4]) : 1;
+    const effA = Number.isFinite(baseA) ? Math.max(0, Math.min(1, baseA * clamped)) : clamped;
+    return `rgba(${Math.round(Number(rgb[1]))}, ${Math.round(Number(rgb[2]))}, ${Math.round(Number(rgb[3]))}, ${Number(effA.toFixed(3))})`;
+  }
+  return color;
+}
+
+function hasSoftTransparentRadialGradient(s: BlueprintCustomShape): boolean {
+  const fg =
+    normalizeUniversalBlueprintGradient(s.fillGradient) ??
+    normalizeUniversalBlueprintGradient((s as unknown as { gradient?: unknown }).gradient) ??
+    normalizeUniversalBlueprintGradient(s.fill as unknown);
+  if (!fg || fg.type !== 'radial' || !Array.isArray(fg.stops) || fg.stops.length < 2) return false;
+  const last = fg.stops[fg.stops.length - 1];
+  const lastCol = sanitizeUniversalBlueprintColor(last?.color, false);
+  const effLastCol = lastCol ? applyOptionalStopOpacity(lastCol, last?.opacity) : undefined;
+  return Boolean(effLastCol && isZeroAlphaBlueprintColor(effLastCol));
+}
+
 export function buildCustomShapeFillStyle(
   ctx: CanvasRenderingContext2D,
   s: BlueprintCustomShape,
@@ -18126,6 +18418,7 @@ export function buildCustomShapeFillStyle(
   defaultFill?: string,
   centerOffsetX = 0,
   centerOffsetY = 0,
+  lightDir?: ResolvedLightDirectionVector,
 ): string | CanvasGradient | undefined {
   const rawFill = s.fill as unknown;
   const fg =
@@ -18164,7 +18457,8 @@ export function buildCustomShapeFillStyle(
     let firstValidColor: string | undefined;
     let firstOpaqueStopColor: string | undefined;
     for (let idx = 0; idx < fg.stops.length; idx++) {
-      const safeStopCol = sanitizeUniversalBlueprintColor(fg.stops[idx]?.color, false);
+      const rawStopCol = sanitizeUniversalBlueprintColor(fg.stops[idx]?.color, false);
+      const safeStopCol = rawStopCol ? applyOptionalStopOpacity(rawStopCol, fg.stops[idx]?.opacity) : undefined;
       if (safeStopCol) {
         if (!firstValidColor) firstValidColor = safeStopCol;
         if (!firstOpaqueStopColor && !isZeroAlphaBlueprintColor(safeStopCol)) {
@@ -18335,7 +18629,8 @@ export function buildCustomShapeFillStyle(
       let opaqueStops = 0;
       for (let idx = 0; idx < fg.stops.length; idx++) {
         const stop = fg.stops[idx];
-        const safeStopCol = sanitizeUniversalBlueprintColor(stop?.color, false);
+        const rawStopCol = sanitizeUniversalBlueprintColor(stop?.color, false);
+        const safeStopCol = rawStopCol ? applyOptionalStopOpacity(rawStopCol, stop?.opacity) : undefined;
         if (!safeStopCol) continue;
         const off = parseGradientStopOffset2D(stop.offset, idx, fg.stops.length);
         try {
@@ -18361,6 +18656,48 @@ export function buildCustomShapeFillStyle(
   }
 
   if (explicitTransparent) return undefined;
+  const optMat = (s as BlueprintCustomShape & { material?: SurfaceMaterialConfig }).material;
+  if (optMat && optMat.enabled === true && (safeStringFill || safeDefaultFill)) {
+    const baseColor = safeStringFill || safeDefaultFill;
+    if (baseColor && (safeW >= 2 || safeH >= 2 || safeR >= 2)) {
+      try {
+        const spec = resolveSurfaceMaterial(optMat);
+        const stops = buildSurfaceGradientStops(spec, baseColor);
+        const shapeKind = s.kind || s.type || (s.d ? 'path' : undefined);
+        const isRadial =
+          shapeKind === 'circle' ||
+          shapeKind === 'ring' ||
+          shapeKind === 'star' ||
+          shapeKind === 'arc' ||
+          shapeKind === 'wedge';
+        const spanW = isRadial ? Math.max(4, safeR * 2) : Math.max(4, safeW || safeR * 2);
+        const spanH = isRadial ? Math.max(4, safeR * 2) : Math.max(4, safeH || safeR * 2);
+        const matLx = lightDir && Number.isFinite(lightDir.lx) ? lightDir.lx : -0.7071;
+        const matLy = lightDir && Number.isFinite(lightDir.ly) ? lightDir.ly : -0.7071;
+        const matGrad = isRadial
+          ? ctx.createRadialGradient(
+              safeCenterX + matLx * spanW * 0.2,
+              safeCenterY + matLy * spanH * 0.22,
+              0,
+              safeCenterX,
+              safeCenterY,
+              Math.max(2, Math.max(spanW, spanH) * 0.55),
+            )
+          : ctx.createLinearGradient(
+              safeCenterX + matLx * spanW * 0.495,
+              safeCenterY + matLy * spanH * 0.679,
+              safeCenterX - matLx * spanW * 0.495,
+              safeCenterY - matLy * spanH * 0.679,
+            );
+        for (let i = 0; i < stops.length; i++) {
+          matGrad.addColorStop(stops[i].offset, stops[i].color);
+        }
+        return matGrad;
+      } catch {
+        // Fallback cleanly to legacy solid fill
+      }
+    }
+  }
   if (safeStringFill) return safeStringFill;
   // Open SVG paths & open beziers without explicit fill MUST stay stroke-only (prevents Canvas 2D auto-close chord!)
   if (isOpenVectorShape2D(s)) return undefined;
@@ -18461,6 +18798,7 @@ export function evaluateCustomShapeMotion(
   dimScale: number,
   immediateEntityPresence = false,
   shapeKind?: BlueprintCustomShapeKind,
+  unitScaleX: number = dimScale,
 ): {
   dx: number;
   dy: number;
@@ -18592,6 +18930,18 @@ export function evaluateCustomShapeMotion(
     );
     return { ...zero, scale: calmed.scale, alphaMul: calmed.alphaMul };
   }
+  if (m.type === 'scroll_x') {
+    const scrollSpeed =
+      typeof m.speed === 'number' && Number.isFinite(m.speed) ? m.speed : 12;
+    const rawPeriod = (m as BlueprintShapeMotion & { period?: number }).period;
+    const scrollPeriod =
+      typeof rawPeriod === 'number' && Number.isFinite(rawPeriod) && rawPeriod > 0.01
+        ? rawPeriod
+        : 100;
+    const signedMod = (continuousClockSec * scrollSpeed) % scrollPeriod;
+    const wrappedUnits = Object.is(signedMod, -0) ? 0 : signedMod;
+    return { ...zero, dx: wrappedUnits * unitScaleX };
+  }
   return zero;
 }
 
@@ -18605,6 +18955,8 @@ interface ClampedShapeClipSnapshot {
   ty: number;
   totalRot: number;
   finalScale: number;
+  finalScaleX?: number;
+  finalScaleY?: number;
   hasShapePivot: boolean;
   pivLocalX: number;
   pivLocalY: number;
@@ -18641,6 +18993,8 @@ function applyPreviousClampedShapeClipInContainerSpace(
     ty,
     totalRot,
     finalScale,
+    finalScaleX = finalScale,
+    finalScaleY = finalScale,
     hasShapePivot,
     pivLocalX,
     pivLocalY,
@@ -18662,7 +19016,7 @@ function applyPreviousClampedShapeClipInContainerSpace(
   } = prev;
 
   if (!isClipToPreviousSupportedKind(shapeKind)) return;
-  if (Math.abs(finalScale) <= 1e-4) return;
+  if (Math.abs(finalScaleX) <= 0.01 || Math.abs(finalScaleY) <= 0.01) return;
   if (phys && (Math.abs(phys.scaleX) <= 1e-4 || Math.abs(phys.scaleY) <= 1e-4)) return;
   if (shapeKind === 'polygon' && (!Array.isArray(s.points) || s.points.length < 3)) return;
 
@@ -18673,16 +19027,23 @@ function applyPreviousClampedShapeClipInContainerSpace(
 
   // Apply preceding shape transforms inside container space
   ctx.translate(tx, ty);
-  const hasRotOrScale = Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001;
+  const hasRotOrScale =
+    Math.abs(totalRot) > 0.0001 ||
+    Math.abs(finalScaleX - 1) > 0.001 ||
+    Math.abs(finalScaleY - 1) > 0.001;
   if (hasRotOrScale) {
     if (hasShapePivot) {
       ctx.translate(pivLocalX, pivLocalY);
       if (Math.abs(totalRot) > 0.0001) ctx.rotate(totalRot);
-      if (Math.abs(finalScale - 1) > 0.001) ctx.scale(finalScale, finalScale);
+      if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+        ctx.scale(finalScaleX, finalScaleY);
+      }
       ctx.translate(-pivLocalX, -pivLocalY);
     } else {
       if (Math.abs(totalRot) > 0.0001) ctx.rotate(totalRot);
-      if (Math.abs(finalScale - 1) > 0.001) ctx.scale(finalScale, finalScale);
+      if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+        ctx.scale(finalScaleX, finalScaleY);
+      }
     }
   }
   if (phys) {
@@ -18931,11 +19292,15 @@ function applyPreviousClampedShapeClipInContainerSpace(
   if (hasRotOrScale) {
     if (hasShapePivot) {
       ctx.translate(pivLocalX, pivLocalY);
-      if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+      if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+        ctx.scale(1 / finalScaleX, 1 / finalScaleY);
+      }
       if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
       ctx.translate(-pivLocalX, -pivLocalY);
     } else {
-      if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+      if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+        ctx.scale(1 / finalScaleX, 1 / finalScaleY);
+      }
       if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
     }
   }
@@ -19049,6 +19414,88 @@ export function shouldClampCharacterToUpperFlightCorridor(opts: {
  * true 2.5D pan+zoom parallax planes, per-shape `blendMode`, `clipToPrevious`, `clipMask` + `clipChildren[]`,
  * and 60 FPS cloth/flame `wave`/`sway` motion.
  */
+function computeGroupChildrenLocalBounds(
+  children: BlueprintCustomShape[],
+  depth = 0,
+): { minX: number; maxX: number; minY: number; maxY: number; cx: number; cy: number } | null {
+  if (depth > 4 || !Array.isArray(children) || children.length === 0) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const expand = (x: number, y: number) => {
+    if (Number.isFinite(x)) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+    }
+    if (Number.isFinite(y)) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  };
+  for (const ch of children) {
+    if (!ch) continue;
+    const chKind = String(ch.kind || ch.type || (ch.d ? 'path' : ch.text ? 'text' : '')).toLowerCase();
+    const { rawX, rawY } = resolveRadialAwareShapeXY(ch);
+    if (chKind === 'group' && Array.isArray(ch.children) && ch.children.length > 0) {
+      const sub = computeGroupChildrenLocalBounds(ch.children, depth + 1);
+      if (sub) {
+        expand(rawX + sub.minX, rawY + sub.minY);
+        expand(rawX + sub.maxX, rawY + sub.maxY);
+        continue;
+      }
+    }
+    if ((chKind === 'path' || chKind === 'bezier') && typeof ch.d === 'string' && ch.d.trim()) {
+      const pb = parseSvgPathLocalBounds(ch.d);
+      if (pb) {
+        expand(rawX + pb.minX, rawY + pb.minY);
+        expand(rawX + pb.maxX, rawY + pb.maxY);
+        continue;
+      }
+    }
+    if (Array.isArray(ch.points) && ch.points.length > 0) {
+      for (const rawPt of ch.points) {
+        const pt = getShapePointXY(rawPt);
+        expand(pt.x, pt.y);
+      }
+      continue;
+    }
+    if (chKind === 'line' || chKind === 'arrow') {
+      expand(rawX, rawY);
+      expand(
+        typeof ch.x2 === 'number' && Number.isFinite(ch.x2) ? ch.x2 : rawX,
+        typeof ch.y2 === 'number' && Number.isFinite(ch.y2) ? ch.y2 : rawY,
+      );
+      continue;
+    }
+    if (chKind === 'circle' || chKind === 'ring' || chKind === 'arc' || chKind === 'wedge' || chKind === 'star') {
+      const r = ch.outerRadius ?? ch.r ?? 12;
+      expand(rawX - r, rawY - r);
+      expand(rawX + r, rawY + r);
+      continue;
+    }
+    if (chKind === 'ellipse') {
+      const rx = ch.rx ?? (typeof ch.w === 'number' ? ch.w * 0.5 : 10);
+      const ry = ch.ry ?? (typeof ch.h === 'number' ? ch.h * 0.5 : 6);
+      expand(rawX - rx, rawY - ry);
+      expand(rawX + rx, rawY + ry);
+      continue;
+    }
+    if (typeof ch.w === 'number' || typeof ch.h === 'number') {
+      const hw = (ch.w ?? 16) * 0.5;
+      const hh = (ch.h ?? 12) * 0.5;
+      expand(rawX - hw, rawY - hh);
+      expand(rawX + hw, rawY + hh);
+      continue;
+    }
+    expand(rawX, rawY);
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  return { minX, maxX, minY, maxY, cx: (minX + maxX) * 0.5, cy: (minY + maxY) * 0.5 };
+}
+
 function drawClampedCustomShapes(
   ctx: CanvasRenderingContext2D,
   shapes: BlueprintCustomShape[],
@@ -19088,6 +19535,8 @@ function drawClampedCustomShapes(
     wordTriggerCtx?: WordTriggerContext;
     /** Internal: true when recursing inside `kind: "group"` children so `line`/`arrow` share uniform `dimScale` with `ring`/`circle` */
     inGroupLocal?: boolean;
+    /** Opt-in: true for custom props so faceless prop primitives receive directional rim highlights while characters skip them */
+    allowVolumetricRimOnProp?: boolean;
   } = {},
 ): void {
   const {
@@ -19113,6 +19562,7 @@ function drawClampedCustomShapes(
     clipDepth = 0,
     volumetricOpts,
     cameraOrbitDeg,
+    allowVolumetricRimOnProp = false,
     cameraPitchDeg,
     softenHairArcBottom = false,
     cornerRadiusScale,
@@ -19224,7 +19674,8 @@ function drawClampedCustomShapes(
     const shKind = (sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined)) as
       | BlueprintCustomShapeKind
       | undefined;
-    const motAnchor = evaluateCustomShapeMotion(sh, localSec, globalSec, dimScale, enforceEntityPolish, shKind);
+    const unitScaleX = !enforceEntityPolish ? Math.abs(scaleX) : dimScale;
+    const motAnchor = evaluateCustomShapeMotion(sh, localSec, globalSec, dimScale, enforceEntityPolish, shKind, unitScaleX);
     siblingAnchorById.set(rawId, {
       x: baseAnchorX + motAnchor.dx + (pSpdAnchor !== 0 ? parallaxBaseX * pSpdAnchor : 0) + zoomAnchorDx,
       y: baseAnchorY + motAnchor.dy + (pSpdAnchor !== 0 ? parallaxBaseY * pSpdAnchor : 0) + zoomAnchorDy,
@@ -19285,7 +19736,8 @@ function drawClampedCustomShapes(
       continue;
     }
 
-    const mot = evaluateCustomShapeMotion(s, localSec, globalSec, dimScale, enforceEntityPolish, shapeKind);
+    const shapeUnitScaleX = !enforceEntityPolish ? Math.abs(scaleX) : dimScale;
+    const mot = evaluateCustomShapeMotion(s, localSec, globalSec, dimScale, enforceEntityPolish, shapeKind, shapeUnitScaleX);
     if (mot.alphaMul <= 0.01 || mot.strokeReveal <= 0.01) {
       prevShapeClip = null;
       continue;
@@ -19302,11 +19754,17 @@ function drawClampedCustomShapes(
       shapeKind === 'group' && typeof s.scale === 'number' && Number.isFinite(s.scale)
         ? Math.max(0, s.scale)
         : 1;
+    const baseScaleXMul =
+      typeof s.scaleX === 'number' && Number.isFinite(s.scaleX) ? Math.max(0, s.scaleX) : 1;
+    const baseScaleYMul =
+      typeof s.scaleY === 'number' && Number.isFinite(s.scaleY) ? Math.max(0, s.scaleY) : 1;
     const kfState = hasEntityKeyframes
       ? evaluateKeyframes(s.keyframes, sceneProgress, {
           x: baseSx,
           y: baseSy,
           scale: baseScaleMul,
+          ...(s.scaleX !== undefined ? { scaleX: baseScaleXMul } : {}),
+          ...(s.scaleY !== undefined ? { scaleY: baseScaleYMul } : {}),
           rotationDeg: baseRotDeg,
           opacity: rawShapeOpacity,
         })
@@ -19314,6 +19772,8 @@ function drawClampedCustomShapes(
     const sx = kfState ? kfState.x : baseSx;
     const sy = kfState ? kfState.y : baseSy;
     const kfScaleMul = kfState ? kfState.scale : baseScaleMul;
+    const kfScaleXMul = kfState && typeof kfState.scaleX === 'number' ? kfState.scaleX : baseScaleXMul;
+    const kfScaleYMul = kfState && typeof kfState.scaleY === 'number' ? kfState.scaleY : baseScaleYMul;
     const kfRotDeg = kfState ? kfState.rotationDeg : baseRotDeg;
     const kfOpacity = kfState ? kfState.opacity : rawShapeOpacity;
 
@@ -19375,13 +19835,13 @@ function drawClampedCustomShapes(
       pSpeed !== 0 && Math.abs(parallaxZoomDelta) > 0.0001
         ? Math.max(0.6, Math.min(3.6, 1 + parallaxZoomDelta * pSpeed * 1.05))
         : 1;
-    const useUniformLineScale = inGroupLocal && (shapeKind === 'line' || shapeKind === 'arrow');
+    const useUniformLineScale = inGroupLocal && enforceEntityPolish && (shapeKind === 'line' || shapeKind === 'arrow');
     const effScaleX = useUniformLineScale ? (scaleX < 0 ? -dimScale : dimScale) : scaleX;
     const effScaleY = useUniformLineScale ? (scaleY < 0 ? -dimScale : dimScale) : scaleY;
     const baseTx = offsetX + sx * effScaleX;
     const baseTy = offsetY + sy * effScaleY;
-    // Match zoom pull anchor to each shape's true visual bbox center so `path`/`bezier`/`polygon` shapes
-    // without explicit x/y (coordinates embedded in `s.d` or `s.points`) never drift from `ellipse`/`rounded_rect`.
+    // Match zoom pull anchor to each shape's true visual bbox center so `path`/`bezier`/`polygon`/`group` shapes
+    // without explicit x/y (coordinates embedded in `s.d`, `s.points`, or `s.children`) never drift during parallax zoom.
     let zoomAnchorX = baseTx;
     let zoomAnchorY = baseTy;
     if (planeScale !== 1) {
@@ -19401,6 +19861,14 @@ function drawClampedCustomShapes(
             zoomAnchorX = baseTx + pb.cx * scaleX;
             zoomAnchorY = baseTy + pb.cy * scaleY;
           }
+        }
+      } else if (!hasExplicitPiv && shapeKind === 'group' && Array.isArray(s.children) && s.children.length > 0) {
+        const gb = computeGroupChildrenLocalBounds(s.children);
+        if (gb && Math.hypot(gb.cx, gb.cy) > 0.5) {
+          const gScaleX = !enforceEntityPolish ? scaleX : scaleX < 0 ? -dimScale : dimScale;
+          const gScaleY = !enforceEntityPolish ? scaleY : scaleY < 0 ? -dimScale : dimScale;
+          zoomAnchorX = baseTx + gb.cx * gScaleX;
+          zoomAnchorY = baseTy + gb.cy * gScaleY;
         }
       } else if (!hasExplicitPiv && Array.isArray(s.points) && s.points.length > 0 && sx === 0 && sy === 0) {
         let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
@@ -19435,7 +19903,9 @@ function drawClampedCustomShapes(
     }
     const totalRot = ((kfRotDeg * Math.PI) / 180) + mot.rotAddRad;
     const finalScale = mot.scale * kfScaleMul * planeScale;
-    if (Math.abs(finalScale) <= 0.0005) {
+    const finalScaleX = finalScale * kfScaleXMul;
+    const finalScaleY = finalScale * kfScaleYMul;
+    if (Math.abs(finalScaleX) <= 0.01 || Math.abs(finalScaleY) <= 0.01) {
       prevShapeClip = null;
       restoreShapeState();
       continue;
@@ -19456,14 +19926,167 @@ function drawClampedCustomShapes(
     let pivLocalY = hasShapePivot
       ? ((typeof s.pivotY === 'number' && Number.isFinite(s.pivotY) ? s.pivotY : sy) - sy) * scaleY
       : 0;
-    // Default rotation pivot to the shape's own bounding-box center when pivotX/pivotY are omitted
+    const hasActiveRotOrScale =
+      Math.abs(totalRot) > 0.0001 ||
+      Math.abs(finalScaleX - 1) > 0.001 ||
+      Math.abs(finalScaleY - 1) > 0.001;
+    const wPx = (s.w ?? (typeof s.rx === 'number' ? s.rx * 2 : 16)) * scaleX;
+    const hPx = (s.h ?? (typeof s.ry === 'number' ? s.ry * 2 : 12)) * scaleY;
+    // Both `kind: "rect"` and `kind: "rounded_rect"` are consistently center-anchored around `(x, y)`
+    // in local entity space (matching `kind: "path"` around `(0, 0)`) so multi-part props like
+    // `sculpted_temple` keep their base aligned directly beneath the triangular spire!
+    const useTopLeftRectOrigin = false;
+    // Progress-bar / left-to-right reveal fix: when a `clipMask: true` shape specifies
+    // `anchor: "top_left"`, pin its scale/rotation pivot to its left edge (`-wPx * 0.5`)
+    // so `keyframes[].scale` grows cleanly left-to-right instead of expanding from center.
+    if (!hasShapePivot && s.clipMask === true && s.anchor === 'top_left' && Math.abs(wPx) > 0.5) {
+      hasShapePivot = true;
+      pivLocalX = -wPx * 0.5;
+      pivLocalY = 0;
+    } else if (!hasShapePivot && hasActiveRotOrScale && s.anchor && s.anchor !== 'center') {
+      let loX = -wPx * 0.5;
+      let hiX = wPx * 0.5;
+      let loY = -hPx * 0.5;
+      let hiY = hPx * 0.5;
+      if (shapeKind === 'circle' || shapeKind === 'ring') {
+        const radP = Math.max(shapeKind === 'ring' ? 2 : 1, (s.r ?? (shapeKind === 'ring' ? 12 : 8)) * dimScale);
+        loX = -radP;
+        hiX = radP;
+        loY = -radP;
+        hiY = radP;
+      } else if (shapeKind === 'ellipse') {
+        const rxP = Math.max(1, (typeof s.rx === 'number' && Number.isFinite(s.rx) ? s.rx : (s.w ?? 14) / 2) * scaleX);
+        const ryP = Math.max(1, (typeof s.ry === 'number' && Number.isFinite(s.ry) ? s.ry : (s.h ?? 10) / 2) * scaleY);
+        loX = -Math.abs(rxP);
+        hiX = Math.abs(rxP);
+        loY = -Math.abs(ryP);
+        hiY = Math.abs(ryP);
+      } else if ((shapeKind === 'path' || shapeKind === 'bezier') && typeof s.d === 'string' && s.d.trim()) {
+        const pb = parseSvgPathLocalBounds(s.d);
+        if (pb) {
+          const sxP = Number.isFinite(scaleX) && Math.abs(scaleX) >= 0.001 ? scaleX : 1;
+          const syP = Number.isFinite(scaleY) && Math.abs(scaleY) >= 0.001 ? scaleY : 1;
+          const xA = (pb.cx - pb.w * 0.5) * sxP;
+          const xB = (pb.cx + pb.w * 0.5) * sxP;
+          const yA = (pb.cy - pb.h * 0.5) * syP;
+          const yB = (pb.cy + pb.h * 0.5) * syP;
+          loX = Math.min(xA, xB);
+          hiX = Math.max(xA, xB);
+          loY = Math.min(yA, yB);
+          hiY = Math.max(yA, yB);
+        }
+      } else if (Array.isArray(s.points) && s.points.length > 0) {
+        let pLoX = Infinity, pHiX = -Infinity, pLoY = Infinity, pHiY = -Infinity;
+        for (const rawPt of s.points) {
+          const pt = getShapePointXY(rawPt);
+          const lx = (pt.x - sx) * scaleX;
+          const ly = (pt.y - sy) * scaleY;
+          if (Number.isFinite(lx)) { if (lx < pLoX) pLoX = lx; if (lx > pHiX) pHiX = lx; }
+          if (Number.isFinite(ly)) { if (ly < pLoY) pLoY = ly; if (ly > pHiY) pHiY = ly; }
+        }
+        if (Number.isFinite(pLoX) && Number.isFinite(pHiX) && Number.isFinite(pLoY) && Number.isFinite(pHiY)) {
+          loX = pLoX;
+          hiX = pHiX;
+          loY = pLoY;
+          hiY = pHiY;
+        }
+      } else if (shapeKind === 'group' && Array.isArray(s.children) && s.children.length > 0) {
+        const gb = computeGroupChildrenLocalBounds(s.children);
+        if (gb) {
+          const gScaleX = !enforceEntityPolish ? scaleX : scaleX < 0 ? -dimScale : dimScale;
+          const gScaleY = !enforceEntityPolish ? scaleY : scaleY < 0 ? -dimScale : dimScale;
+          const xA = gb.minX * gScaleX;
+          const xB = gb.maxX * gScaleX;
+          const yA = gb.minY * gScaleY;
+          const yB = gb.maxY * gScaleY;
+          loX = Math.min(xA, xB);
+          hiX = Math.max(xA, xB);
+          loY = Math.min(yA, yB);
+          hiY = Math.max(yA, yB);
+        }
+      } else if (shapeKind === 'line' || shapeKind === 'arrow') {
+        const dxL = (typeof s.x2 === 'number' && Number.isFinite(s.x2) ? s.x2 - sx : 0) * effScaleX;
+        const dyL = (typeof s.y2 === 'number' && Number.isFinite(s.y2) ? s.y2 - sy : 0) * effScaleY;
+        loX = Math.min(0, dxL);
+        hiX = Math.max(0, dxL);
+        loY = Math.min(0, dyL);
+        hiY = Math.max(0, dyL);
+      } else if (shapeKind === 'star' || shapeKind === 'arc' || shapeKind === 'wedge') {
+        const rAnc = Math.max(2, (s.outerRadius ?? s.r ?? 12) * dimScale);
+        loX = -rAnc;
+        hiX = rAnc;
+        loY = -rAnc;
+        hiY = rAnc;
+      } else {
+        const xA = Math.min(loX, hiX);
+        const xB = Math.max(loX, hiX);
+        const yA = Math.min(loY, hiY);
+        const yB = Math.max(loY, hiY);
+        loX = xA;
+        hiX = xB;
+        loY = yA;
+        hiY = yB;
+      }
+      const nLoX = Math.min(loX, hiX);
+      const nHiX = Math.max(loX, hiX);
+      const nLoY = Math.min(loY, hiY);
+      const nHiY = Math.max(loY, hiY);
+      const midX = (nLoX + nHiX) * 0.5;
+      const midY = (nLoY + nHiY) * 0.5;
+      hasShapePivot = true;
+      switch (s.anchor) {
+        case 'left':
+          pivLocalX = nLoX;
+          pivLocalY = midY;
+          break;
+        case 'right':
+          pivLocalX = nHiX;
+          pivLocalY = midY;
+          break;
+        case 'top':
+          pivLocalX = midX;
+          pivLocalY = nLoY;
+          break;
+        case 'bottom':
+          pivLocalX = midX;
+          pivLocalY = nHiY;
+          break;
+        case 'top_left':
+          pivLocalX = nLoX;
+          pivLocalY = nLoY;
+          break;
+        case 'top_right':
+          pivLocalX = nHiX;
+          pivLocalY = nLoY;
+          break;
+        case 'bottom_left':
+          pivLocalX = nLoX;
+          pivLocalY = nHiY;
+          break;
+        case 'bottom_right':
+          pivLocalX = nHiX;
+          pivLocalY = nHiY;
+          break;
+        default:
+          hasShapePivot = false;
+          break;
+      }
+    }
+    // Default rotation pivot to the shape's own bounding-box center when pivotX/pivotY/anchor are omitted
     // (never swing detached sub-shapes around the parent prop's (0,0) origin — even after normalizeEntityCustomShapes
     // shifts a path's s.x/s.y origin to non-zero!). Note: SVG `s.d` coords are shape-local (relative to sx, sy),
     // while `s.points` coords are parent-space (subtract sx, sy).
-    if (!hasShapePivot && (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001)) {
+    if (!hasShapePivot && hasActiveRotOrScale) {
       const normalizedArmRole = String(s.partRole || '').trim().toLowerCase();
       const isLeftArmRole = normalizedArmRole === 'left_arm' || normalizedArmRole === 'left_upper_arm';
       const isRightArmRole = normalizedArmRole === 'right_arm' || normalizedArmRole === 'right_upper_arm';
+      const isProximalJointSubpart =
+        normalizedArmRole === 'left_forearm' ||
+        normalizedArmRole === 'right_forearm' ||
+        normalizedArmRole === 'left_thigh' ||
+        normalizedArmRole === 'right_thigh' ||
+        normalizedArmRole === 'left_shin' ||
+        normalizedArmRole === 'right_shin';
       if (isLeftArmRole || isRightArmRole) {
         const armBox = measureCustomArmShapeBox(s);
         if (armBox) {
@@ -19476,6 +20099,15 @@ function drawClampedCustomShapes(
           hasShapePivot = true;
           pivLocalX = (armPivX - sx) * scaleX;
           pivLocalY = (armPivY - sy) * scaleY;
+        }
+      } else if (isProximalJointSubpart) {
+        const limbBox = measureCustomArmShapeBox(s);
+        if (limbBox) {
+          const lh = Math.max(1, limbBox.maxY - limbBox.minY);
+          const pInsetY = Math.min(lh * 0.12, 4);
+          hasShapePivot = true;
+          pivLocalX = ((limbBox.minX + limbBox.maxX) * 0.5 - sx) * scaleX;
+          pivLocalY = (limbBox.minY + pInsetY - sy) * scaleY;
         }
       } else if ((shapeKind === 'path' || shapeKind === 'bezier') && typeof s.d === 'string' && s.d.trim()) {
         const firstMoveMatch = /^\s*M\s*([-+]?(?:\d*\.\d+|\d+))[\s,]+([-+]?(?:\d*\.\d+|\d+))/i.exec(s.d);
@@ -19510,30 +20142,30 @@ function drawClampedCustomShapes(
         }
       }
     }
-    const wPx = (s.w ?? (typeof s.rx === 'number' ? s.rx * 2 : 16)) * scaleX;
-    const hPx = (s.h ?? (typeof s.ry === 'number' ? s.ry * 2 : 12)) * scaleY;
-    // Both `kind: "rect"` and `kind: "rounded_rect"` are consistently center-anchored around `(x, y)`
-    // in local entity space (matching `kind: "path"` around `(0, 0)`) so multi-part props like
-    // `sculpted_temple` keep their base aligned directly beneath the triangular spire!
-    const useTopLeftRectOrigin = false;
     ctx.translate(tx, ty);
-    if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001) {
+    if (hasActiveRotOrScale) {
       if (hasShapePivot) {
         // Exact local-space pivot transform order: translate(pivot) -> rotate/scale -> translate(-pivot)
         ctx.translate(pivLocalX, pivLocalY);
         if (Math.abs(totalRot) > 0.0001) ctx.rotate(totalRot);
-        if (Math.abs(finalScale - 1) > 0.001) ctx.scale(finalScale, finalScale);
+        if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+          ctx.scale(finalScaleX, finalScaleY);
+        }
         ctx.translate(-pivLocalX, -pivLocalY);
       } else if (useTopLeftRectOrigin) {
         const cxLocal = wPx * 0.5;
         const cyLocal = hPx * 0.5;
         ctx.translate(cxLocal, cyLocal);
         if (Math.abs(totalRot) > 0.0001) ctx.rotate(totalRot);
-        if (Math.abs(finalScale - 1) > 0.001) ctx.scale(finalScale, finalScale);
+        if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+          ctx.scale(finalScaleX, finalScaleY);
+        }
         ctx.translate(-cxLocal, -cyLocal);
       } else {
         if (Math.abs(totalRot) > 0.0001) ctx.rotate(totalRot);
-        if (Math.abs(finalScale - 1) > 0.001) ctx.scale(finalScale, finalScale);
+        if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+          ctx.scale(finalScaleX, finalScaleY);
+        }
       }
     }
 
@@ -19542,12 +20174,12 @@ function drawClampedCustomShapes(
       if (clipDepth < BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth && Array.isArray(s.children) && s.children.length > 0) {
         const groupBoundW = Math.max(Math.abs(clipRect[2]) * 4, 2400);
         const groupBoundH = Math.max(Math.abs(clipRect[3]) * 4, 2400);
-        const groupIsoScaleX = scaleX < 0 ? -dimScale : dimScale;
-        const groupIsoScaleY = scaleY < 0 ? -dimScale : dimScale;
+        const groupChildScaleX = !enforceEntityPolish ? scaleX : scaleX < 0 ? -dimScale : dimScale;
+        const groupChildScaleY = !enforceEntityPolish ? scaleY : scaleY < 0 ? -dimScale : dimScale;
         drawClampedCustomShapes(ctx, s.children, {
           clipRect: [-groupBoundW, -groupBoundH, groupBoundW * 2, groupBoundH * 2],
-          scaleX: groupIsoScaleX,
-          scaleY: groupIsoScaleY,
+          scaleX: groupChildScaleX,
+          scaleY: groupChildScaleY,
           offsetX: 0,
           offsetY: 0,
           defaultFill,
@@ -19572,6 +20204,7 @@ function drawClampedCustomShapes(
           sceneProgress,
           wordTriggerCtx,
           inGroupLocal: true,
+          allowVolumetricRimOnProp,
         });
       }
       prevShapeClip = null;
@@ -19661,7 +20294,8 @@ function drawClampedCustomShapes(
         effShadowScale ?? 1,
       );
       ctx.shadowOffsetX = (s.shadowOffsetX ?? 0) * (effShadowScale ?? dimScale);
-      ctx.shadowOffsetY = (s.shadowOffsetY ?? 3) * (effShadowScale ?? dimScale);
+      const defaultShadowOffY = isAmbientGlowBackdropShape(s) ? 0 : 3;
+      ctx.shadowOffsetY = (s.shadowOffsetY ?? defaultShadowOffY) * (effShadowScale ?? dimScale);
     }
 
     // Container-only `clipMask: true` shapes without an explicit visible fill must ONLY clip their children
@@ -19691,6 +20325,7 @@ function drawClampedCustomShapes(
           defaultFill,
           useTopLeftRectOrigin ? wPx * 0.5 : 0,
           useTopLeftRectOrigin ? hPx * 0.5 : 0,
+          volumetricOpts?.lightDir,
         );
     const isFullBleedBackdropVol =
       (shapeKind === 'rect' || shapeKind === 'rounded_rect') &&
@@ -19712,6 +20347,7 @@ function drawClampedCustomShapes(
       !isClipOnlyContainer &&
       !isFullBleedBackdropVol &&
       !isVolNonGeometricKind &&
+      !hasSoftTransparentRadialGradient(shapeForFill) &&
       Math.abs(s.shadowOffsetX ?? 0) <= 2 &&
       Math.abs(s.shadowOffsetY ?? 0) <= 2 &&
       !/rgba?\(\s*0\s*,\s*0\s*,\s*0/i.test(safeShadowColor) &&
@@ -19779,9 +20415,40 @@ function drawClampedCustomShapes(
                 : undefined,
           )
         : undefined;
+    const shapeRimRoleRaw = String(s.partRole || '').trim();
+    const isCharacterRimExcludedRole = isCharacterBodyOrFacePartRole(shapeRimRoleRaw);
+    const shapeRimIdentStr = `${(s as BlueprintCustomShape & { id?: string; name?: string }).id || ''} ${(s as BlueprintCustomShape & { name?: string }).name || ''} ${shapeRimRoleRaw}`;
+    const isDarkOrAtmoRimIdent = /shadow|shade|umbra|silhouette|vignette|occlusion|glow|aura|halo|beam|ray|shaft|mist|fog|haze/i.test(
+      shapeRimIdentStr,
+    );
+    const rimHexForVol =
+      solidShapeHex || (hasCustomFillGradient ? extractShapeGradientBaseHex(shapeForFill) : undefined);
+    const canDrawVolRim = Boolean(
+      effVolOpts?.enabled &&
+        (!enforceEntityPolish || allowVolumetricRimOnProp) &&
+        !volumetricOpts?.crispEdges &&
+        !isClipOnlyContainer &&
+        !isFullBleedBackdropVol &&
+        !isVolNonGeometricKind &&
+        !isCharacterRimExcludedRole &&
+        !isDarkOrAtmoRimIdent &&
+        !s.surfaceDeform &&
+        fillStyle &&
+        rimHexForVol &&
+        (s.opacity ?? 1) >= 0.68,
+    );
+    const extrudeBaseHex =
+      solidShapeHex ||
+      ((!enforceEntityPolish || allowVolumetricRimOnProp) &&
+      !isClipOnlyContainer &&
+      !isFullBleedBackdropVol &&
+      !isDarkOrAtmoRimIdent &&
+      !isCharacterRimExcludedRole
+        ? rimHexForVol
+        : undefined);
     const shouldExtrudeVolProp = Boolean(
       effVolOpts?.enabled &&
-        solidShapeHex &&
+        extrudeBaseHex &&
         !s.surfaceDeform &&
         gradW >= 8 &&
         gradH >= 8 &&
@@ -19836,6 +20503,15 @@ function drawClampedCustomShapes(
       ((typeof s.drawStartT === 'number' && Number.isFinite(s.drawStartT)) ||
         (typeof s.drawEndT === 'number' && Number.isFinite(s.drawEndT)));
     const trimP = hasTrimPath ? evaluateTrimPathProgress(sceneProgress, s.drawStartT, s.drawEndT) : 1;
+    const isTrimZeroHidden =
+      hasTrimPath &&
+      (trimP <= 0.01 ||
+        (typeof s.drawEndT === 'number' && Number.isFinite(s.drawEndT) && s.drawEndT <= 0.01));
+    if (isTrimZeroHidden && !isClipOnlyContainer) {
+      prevShapeClip = null;
+      restoreShapeState();
+      continue;
+    }
     if (Array.isArray(s.lineDash) && s.lineDash.length > 0 && !(hasTrimPath && trimP < 0.999)) {
       ctx.setLineDash(s.lineDash.map((d) => Math.max(0.5, d * effDashScale)));
     } else if (!hasTrimPath && mot.strokeReveal < 0.999) {
@@ -19962,6 +20638,7 @@ function drawClampedCustomShapes(
             defaultFill,
             pcx,
             pcy,
+            effVolOpts?.lightDir ?? volumetricOpts?.lightDir,
           ) ||
           explicitSolidPathFill ||
           defaultFill;
@@ -19994,7 +20671,7 @@ function drawClampedCustomShapes(
         (s.shadowBlur ?? 0) >= 2 &&
         Boolean(strokeCol && lw > 0);
       const wantPathTrim = shapeKind === 'path' && (hasTrimPath || s.arrowHead === true);
-      if (hasTrimPath && shapeKind === 'path' && trimP <= 0.001) {
+      if (hasTrimPath && shapeKind === 'path' && trimP <= 0.01) {
         ctx.setLineDash([]);
         ctx.restore();
       } else {
@@ -20003,6 +20680,8 @@ function drawClampedCustomShapes(
             ctx.globalAlpha = 1;
           }
           ctx.fillStyle = pathFillStyle;
+          const pathFillRule: CanvasFillRule | undefined =
+            s.fillRule === 'evenodd' || s.fillRule === 'nonzero' ? s.fillRule : undefined;
           if (isNeonEyePath) {
             // Keep neon glow exclusively crisp on the stroke pass for dark-filled neon eyes
             const prevShCol = ctx.shadowColor;
@@ -20011,10 +20690,10 @@ function drawClampedCustomShapes(
             const prevShOffY = ctx.shadowOffsetY;
             clearShapeShadow();
             if (p2d) {
-              if (s.fillRule === 'evenodd') ctx.fill(p2d, 'evenodd');
+              if (pathFillRule) ctx.fill(p2d, pathFillRule);
               else ctx.fill(p2d);
             } else {
-              if (s.fillRule === 'evenodd') ctx.fill('evenodd');
+              if (pathFillRule) ctx.fill(pathFillRule);
               else ctx.fill();
             }
             ctx.shadowColor = prevShCol;
@@ -20023,10 +20702,10 @@ function drawClampedCustomShapes(
             ctx.shadowOffsetY = prevShOffY;
           } else {
             if (p2d) {
-              if (s.fillRule === 'evenodd') ctx.fill(p2d, 'evenodd');
+              if (pathFillRule) ctx.fill(p2d, pathFillRule);
               else ctx.fill(p2d);
             } else {
-              if (s.fillRule === 'evenodd') ctx.fill('evenodd');
+              if (pathFillRule) ctx.fill(pathFillRule);
               else ctx.fill();
             }
             clearShapeShadow();
@@ -20408,19 +21087,30 @@ function drawClampedCustomShapes(
           ctx.fill();
           ctx.globalCompositeOperation = prevOrbComp;
         } else {
+          if (hasSoftTransparentRadialGradient(shapeForFill)) {
+            clearShapeShadow();
+          }
           ctx.fill();
           clearShapeShadow();
         }
-        if (!appliedOrbGrad && effVolOpts?.enabled && !enforceEntityPolish && solidShapeHex && !s.surfaceDeform && radPx >= 24 && (s.opacity ?? 1) >= 0.72 && !volumetricOpts?.crispEdges && !/shadow|shade|umbra|silhouette/i.test(orbShapeId)) {
+        if (
+          !appliedOrbGrad &&
+          effVolOpts?.enabled &&
+          !volumetricOpts?.crispEdges &&
+          !isCharacterRimExcludedRole &&
+          !isDarkOrAtmoRimIdent &&
+          ((!enforceEntityPolish && solidShapeHex && !s.surfaceDeform && radPx >= 24 && (s.opacity ?? 1) >= 0.72) ||
+            (canDrawVolRim && radPx >= 20))
+        ) {
           drawCrispDirectionalRimEdge(ctx, {
             cx: 0,
             cy: 0,
             radiusX: radPx,
             radiusY: radPx,
-            rimColor: effVolOpts.rimColor,
-            intensity: (effVolOpts.rimIntensity ?? 0.55) * 0.6,
-            lightDir: effVolOpts.lightDir,
-            entityFlipX: effVolOpts.entityFlipX,
+            rimColor: effVolOpts!.rimColor,
+            intensity: (effVolOpts!.rimIntensity ?? 0.55) * 0.6,
+            lightDir: effVolOpts!.lightDir,
+            entityFlipX: effVolOpts!.entityFlipX,
           });
         }
       }
@@ -20585,28 +21275,22 @@ function drawClampedCustomShapes(
             ctx.fill();
             ctx.shadowColor = pSC; ctx.shadowBlur = pSB; ctx.shadowOffsetX = pSX; ctx.shadowOffsetY = pSY;
           } else {
+            if (hasSoftTransparentRadialGradient(shapeForFill)) {
+              clearShapeShadow();
+            }
             ctx.fill();
             clearShapeShadow();
           }
-          if (
-            effVolOpts?.enabled &&
-            !volumetricOpts?.crispEdges &&
-            !enforceEntityPolish &&
-            solidShapeHex &&
-            !s.surfaceDeform &&
-            !/shadow|shade|umbra|silhouette/i.test(ellipseShapeId) &&
-            Math.max(rxPx, ryPx) >= 24 &&
-            (s.opacity ?? 1) >= 0.72
-          ) {
+          if (canDrawVolRim && Math.max(rxPx, ryPx) >= 20) {
             drawCrispDirectionalRimEdge(ctx, {
               cx: 0,
               cy: 0,
               radiusX: rxPx,
               radiusY: ryPx,
-              rimColor: effVolOpts.rimColor,
-              intensity: (effVolOpts.rimIntensity ?? 0.55) * 0.6,
-              lightDir: effVolOpts.lightDir,
-              entityFlipX: effVolOpts.entityFlipX,
+              rimColor: effVolOpts!.rimColor,
+              intensity: (effVolOpts!.rimIntensity ?? 0.55) * 0.6,
+              lightDir: effVolOpts!.lightDir,
+              entityFlipX: effVolOpts!.entityFlipX,
             });
           }
         }
@@ -20745,13 +21429,13 @@ function drawClampedCustomShapes(
         }
         if (strokeCol) ctx.stroke();
       } else {
-        if (shouldExtrudeVolProp && solidShapeHex) {
+        if (shouldExtrudeVolProp && extrudeBaseHex) {
           drawPseudo3dExtrusionPolygon(ctx, {
             x: rectLeft,
             y: rectTop,
             w: wPx,
             h: hPx,
-            baseColor: solidShapeHex,
+            baseColor: extrudeBaseHex,
             orbitDeg: volOrbitDeg,
             pitchDeg: volPitchDeg,
             depthScale: volDepthScale,
@@ -20773,6 +21457,19 @@ function drawClampedCustomShapes(
           }
           ctx.fillRect(rectLeft, rectTop, wPx, hPx);
           clearShapeShadow();
+          if (canDrawVolRim && Math.abs(wPx) >= 20 && Math.abs(hPx) >= 20) {
+            drawCrispDirectionalRimEdge(ctx, {
+              cx: rectLeft + wPx * 0.5,
+              cy: rectTop + hPx * 0.5,
+              radiusX: Math.abs(wPx) * 0.5,
+              radiusY: Math.abs(hPx) * 0.5,
+              rimColor: effVolOpts!.rimColor,
+              intensity: (effVolOpts!.rimIntensity ?? 0.55) * 0.52,
+              lightDir: effVolOpts!.lightDir,
+              entityFlipX: effVolOpts!.entityFlipX,
+              shape: 'rect',
+            });
+          }
         }
         if (strokeCol) ctx.strokeRect(rectLeft, rectTop, wPx, hPx);
       }
@@ -20781,13 +21478,13 @@ function drawClampedCustomShapes(
       const h = (s.h ?? 12) * scaleY;
       const rawRoundR = s.borderRadius ?? (s as BlueprintCustomShape & { rx?: number }).rx ?? s.r ?? 4;
       const rr = Math.min(Math.abs(w) / 2, Math.abs(h) / 2, rawRoundR * rrScale);
-      if (shouldExtrudeVolProp && solidShapeHex) {
+      if (shouldExtrudeVolProp && extrudeBaseHex) {
         drawPseudo3dExtrusionPolygon(ctx, {
           x: -w / 2,
           y: -h / 2,
           w,
           h,
-          baseColor: solidShapeHex,
+          baseColor: extrudeBaseHex,
           orbitDeg: volOrbitDeg,
           pitchDeg: volPitchDeg,
           depthScale: volDepthScale,
@@ -20810,6 +21507,22 @@ function drawClampedCustomShapes(
       if (fillStyle) {
         ctx.fill();
         clearShapeShadow();
+        if (canDrawVolRim && Math.abs(w) >= 20 && Math.abs(h) >= 20) {
+          ctx.save();
+          ctx.clip();
+          drawCrispDirectionalRimEdge(ctx, {
+            cx: 0,
+            cy: 0,
+            radiusX: Math.abs(w) * 0.5,
+            radiusY: Math.abs(h) * 0.5,
+            rimColor: effVolOpts!.rimColor,
+            intensity: (effVolOpts!.rimIntensity ?? 0.55) * 0.52,
+            lightDir: effVolOpts!.lightDir,
+            entityFlipX: effVolOpts!.entityFlipX,
+            shape: 'rect',
+          });
+          ctx.restore();
+        }
       }
       if (strokeCol) ctx.stroke();
     } else if (shapeKind === 'line' || shapeKind === 'arrow') {
@@ -20820,7 +21533,7 @@ function drawClampedCustomShapes(
         const dx = ((hasExplicitX2 ? s.x2! : sx) - sx) * effScaleX;
         const dy = ((hasExplicitY2 ? s.y2! : sy) - sy) * effScaleY;
         const totalLineLen = Math.hypot(dx, dy);
-        if (totalLineLen >= 0.5 && !(hasTrimPath && shapeKind === 'line' && trimP <= 0.001)) {
+        if (totalLineLen >= 0.5 && !(hasTrimPath && shapeKind === 'line' && trimP <= 0.01)) {
           ctx.beginPath();
           ctx.moveTo(0, 0);
           ctx.lineTo(dx, dy);
@@ -20932,7 +21645,7 @@ function drawClampedCustomShapes(
           effEndRad = startRad + arcSweep * trimP;
         }
       }
-      if (!(isArcTrim && trimP <= 0.001)) {
+      if (!(isArcTrim && trimP <= 0.01)) {
         ctx.beginPath();
         if (shapeKind === 'wedge') ctx.moveTo(0, 0);
         ctx.arc(0, 0, rad, startRad, effEndRad, s.anticlockwise === true);
@@ -21055,13 +21768,13 @@ function drawClampedCustomShapes(
         if (py < pMinY) pMinY = py;
         if (py > pMaxY) pMaxY = py;
       });
-      if (shouldExtrudeVolProp && solidShapeHex && polyPtsLocal.length >= 3 && Number.isFinite(pMinX)) {
+      if (shouldExtrudeVolProp && extrudeBaseHex && polyPtsLocal.length >= 3 && Number.isFinite(pMinX)) {
         drawPseudo3dExtrusionPolygon(ctx, {
           x: pMinX,
           y: pMinY,
           w: Math.max(6, pMaxX - pMinX),
           h: Math.max(6, pMaxY - pMinY),
-          baseColor: solidShapeHex,
+          baseColor: extrudeBaseHex,
           orbitDeg: volOrbitDeg,
           pitchDeg: volPitchDeg,
           depthScale: volDepthScale,
@@ -21070,37 +21783,135 @@ function drawClampedCustomShapes(
           points: polyPtsLocal,
         });
       }
-      ctx.beginPath();
-      if (isNoseStrokeRole && !fillStyle && polyPtsLocal.length === 3) {
-        const [n0, n1, n2] = polyPtsLocal;
-        const t = 0.42;
-        ctx.moveTo(n0.x, n0.y);
-        ctx.lineTo(n1.x + (n0.x - n1.x) * t, n1.y + (n0.y - n1.y) * t);
-        ctx.quadraticCurveTo(n1.x, n1.y, n1.x + (n2.x - n1.x) * t, n1.y + (n2.y - n1.y) * t);
-        ctx.lineTo(n2.x, n2.y);
-      } else {
-        polyPtsLocal.forEach((pt, idx) => {
-          if (idx === 0) ctx.moveTo(pt.x, pt.y);
-          else ctx.lineTo(pt.x, pt.y);
-        });
-        ctx.closePath();
-      }
-      if (fillStyle) {
-        if (effVolOpts?.enabled && solidShapeHex && !surfMode && Number.isFinite(pMinX)) {
-          ctx.fillStyle = createVolumetricDirectionalFill(ctx, {
-            baseColor: solidShapeHex,
-            x: pMinX,
-            y: pMinY,
-            w: Math.max(6, pMaxX - pMinX),
-            h: Math.max(6, pMaxY - pMinY),
-            lightDir: effVolOpts.lightDir,
-            entityFlipX: effVolOpts.entityFlipX,
-          });
+      const rawGradStops = (shapeForFill.fillGradient as { stops?: Array<{ color?: unknown }> } | undefined)?.stops;
+      const hasTranslucentRayGrad = Boolean(
+        Array.isArray(rawGradStops) &&
+          rawGradStops.some((st) => typeof st?.color === 'string' && /rgba\([^,]+,[^,]+,[^,]+,\s*0(?:\.[0-6]|\s*\))/i.test(st.color)),
+      );
+      const isFeatheredRayPoly = Boolean(
+        fillStyle &&
+          polyPtsLocal.length >= 3 &&
+          !surfMode &&
+          !isNoseStrokeRole &&
+          shouldFeatherRayPolygonShape({
+            shapeKind,
+            id: (s as BlueprintCustomShape & { id?: string }).id,
+            name: (s as BlueprintCustomShape & { name?: string }).name,
+            partRole: s.partRole,
+            hasStroke: Boolean(strokeCol && lw > 0),
+            blendMode: shapeBlendMode || s.blendMode,
+            opacity: rawShapeOpacity,
+            hasTranslucentGradient: hasTranslucentRayGrad,
+          }),
+      );
+      if (isFeatheredRayPoly && fillStyle) {
+        let sumX = 0;
+        let sumY = 0;
+        let topIdx = 0;
+        let botIdx = 0;
+        for (let k = 0; k < polyPtsLocal.length; k++) {
+          sumX += polyPtsLocal[k].x;
+          sumY += polyPtsLocal[k].y;
+          if (polyPtsLocal[k].y < polyPtsLocal[topIdx].y) topIdx = k;
+          if (polyPtsLocal[k].y > polyPtsLocal[botIdx].y) botIdx = k;
         }
-        ctx.fill();
-        clearShapeShadow();
+        const centX = sumX / polyPtsLocal.length;
+        const centY = sumY / polyPtsLocal.length;
+        const featherShells = [
+          { scale: 1.08, alpha: 0.08 },
+          { scale: 0.99, alpha: 0.12 },
+          { scale: 0.90, alpha: 0.15 },
+          { scale: 0.80, alpha: 0.17 },
+          { scale: 0.69, alpha: 0.16 },
+          { scale: 0.56, alpha: 0.14 },
+        ];
+        const baseRayAlpha = Number.isFinite(ctx.globalAlpha) && ctx.globalAlpha > 0 ? ctx.globalAlpha : 1;
+        const rayHex = extractShapeGradientBaseHex(shapeForFill) || extractRepresentativeHexColor(typeof fillStyle === 'string' ? fillStyle : undefined);
+        const spanRay = Math.max(24, Math.hypot(pMaxX - pMinX, pMaxY - pMinY));
+        ctx.save();
+        if (shapeBlendMode !== 'lighter') {
+          ctx.globalCompositeOperation = 'screen';
+        }
+        if (!hasCustomFillGradient && rayHex) {
+          const topPt = polyPtsLocal[topIdx];
+          const botPt = polyPtsLocal[botIdx];
+          const rayGrad = ctx.createLinearGradient(topPt.x, topPt.y, botPt.x, botPt.y);
+          const cleanRay = rayHex.replace('#', '');
+          const rR = parseInt(cleanRay.slice(0, 2), 16) || 255;
+          const rG = parseInt(cleanRay.slice(2, 4), 16) || 235;
+          const rB = parseInt(cleanRay.slice(4, 6), 16) || 170;
+          rayGrad.addColorStop(0, `rgba(${rR}, ${rG}, ${rB}, 0.92)`);
+          rayGrad.addColorStop(0.58, `rgba(${rR}, ${rG}, ${rB}, 0.42)`);
+          rayGrad.addColorStop(1, `rgba(${rR}, ${rG}, ${rB}, 0)`);
+          ctx.fillStyle = rayGrad;
+        }
+        ctx.shadowColor = rayHex || '#FDE68A';
+        ctx.shadowBlur = Math.max(10, Math.min(26, spanRay * 0.045));
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+        for (let shIdx = 0; shIdx < featherShells.length; shIdx++) {
+          const shell = featherShells[shIdx];
+          ctx.beginPath();
+          polyPtsLocal.forEach((pt, idx) => {
+            const fx = centX + (pt.x - centX) * shell.scale;
+            const fy = centY + (pt.y - centY) * shell.scale;
+            if (idx === 0) ctx.moveTo(fx, fy);
+            else ctx.lineTo(fx, fy);
+          });
+          ctx.closePath();
+          ctx.globalAlpha = Math.max(0.01, Math.min(1, baseRayAlpha * shell.alpha));
+          ctx.fill();
+        }
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        if (isNoseStrokeRole && !fillStyle && polyPtsLocal.length === 3) {
+          const [n0, n1, n2] = polyPtsLocal;
+          const t = 0.42;
+          ctx.moveTo(n0.x, n0.y);
+          ctx.lineTo(n1.x + (n0.x - n1.x) * t, n1.y + (n0.y - n1.y) * t);
+          ctx.quadraticCurveTo(n1.x, n1.y, n1.x + (n2.x - n1.x) * t, n1.y + (n2.y - n1.y) * t);
+          ctx.lineTo(n2.x, n2.y);
+        } else {
+          polyPtsLocal.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          });
+          ctx.closePath();
+        }
+        if (fillStyle) {
+          if (effVolOpts?.enabled && solidShapeHex && !surfMode && Number.isFinite(pMinX)) {
+            ctx.fillStyle = createVolumetricDirectionalFill(ctx, {
+              baseColor: solidShapeHex,
+              x: pMinX,
+              y: pMinY,
+              w: Math.max(6, pMaxX - pMinX),
+              h: Math.max(6, pMaxY - pMinY),
+              lightDir: effVolOpts.lightDir,
+              entityFlipX: effVolOpts.entityFlipX,
+            });
+          }
+          ctx.fill();
+          clearShapeShadow();
+          if (canDrawVolRim && !surfMode && Number.isFinite(pMinX) && Math.max(pMaxX - pMinX, pMaxY - pMinY) >= 20) {
+            ctx.save();
+            ctx.clip();
+            drawCrispDirectionalRimEdge(ctx, {
+              cx: (pMinX + pMaxX) * 0.5,
+              cy: (pMinY + pMaxY) * 0.5,
+              radiusX: Math.max(4, (pMaxX - pMinX) * 0.5),
+              radiusY: Math.max(4, (pMaxY - pMinY) * 0.5),
+              rimColor: effVolOpts!.rimColor,
+              intensity: (effVolOpts!.rimIntensity ?? 0.55) * 0.52,
+              lightDir: effVolOpts!.lightDir,
+              entityFlipX: effVolOpts!.entityFlipX,
+              shape: 'rect',
+            });
+            ctx.restore();
+          }
+        }
+        if (strokeCol) ctx.stroke();
       }
-      if (strokeCol) ctx.stroke();
     } else if (shapeKind === 'star') {
       const rawSpikes =
         s.spikes ??
@@ -21221,7 +22032,60 @@ function drawClampedCustomShapes(
         }
         ctx.closePath();
         hasMaskPath = true;
-      } else if (shapeKind === 'path' && s.d && typeof Path2D !== 'undefined') {
+      } else if (shapeKind === 'ring') {
+        const rawRingOuter =
+          typeof s.outerRadius === 'number' && Number.isFinite(s.outerRadius) && s.outerRadius > 0
+            ? s.outerRadius
+            : (s.r ?? 12);
+        const outerR = Math.max(2, rawRingOuter * dimScale);
+        const innerR = Math.max(1, Math.min(outerR - 1, (s.innerRadius ?? rawRingOuter * 0.62) * dimScale));
+        ctx.beginPath();
+        ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+        ctx.moveTo(innerR, 0);
+        ctx.arc(0, 0, innerR, 0, Math.PI * 2, true);
+        hasMaskPath = true;
+      } else if (shapeKind === 'wedge') {
+        const radWedge = Math.max(1, (s.r ?? 12) * dimScale);
+        const wStartRad =
+          typeof s.startDeg === 'number' && Number.isFinite(s.startDeg)
+            ? (s.startDeg * Math.PI) / 180
+            : (() => {
+                const rawStart = s.startAngle ?? 0;
+                return Math.abs(rawStart) > Math.PI * 2.05 ? (rawStart * Math.PI) / 180 : rawStart;
+              })();
+        const wEndRad =
+          typeof s.endDeg === 'number' && Number.isFinite(s.endDeg)
+            ? (s.endDeg * Math.PI) / 180
+            : (() => {
+                const rawEnd = s.endAngle ?? Math.PI;
+                return Math.abs(rawEnd) > Math.PI * 2.05 ? (rawEnd * Math.PI) / 180 : rawEnd;
+              })();
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, radWedge, wStartRad, wEndRad, s.anticlockwise === true);
+        ctx.closePath();
+        hasMaskPath = true;
+      } else if (shapeKind === 'bezier' && s.points && s.points.length >= 3) {
+        ctx.beginPath();
+        const ptsMask = s.points.map((rawPt) => {
+          const pt = getShapePointXY(rawPt);
+          return { px: (pt.x - sx) * scaleX, py: (pt.y - sy) * scaleY };
+        });
+        ctx.moveTo(ptsMask[0].px, ptsMask[0].py);
+        if (ptsMask.length === 3) {
+          ctx.quadraticCurveTo(ptsMask[1].px, ptsMask[1].py, ptsMask[2].px, ptsMask[2].py);
+        } else {
+          for (let k = 1; k < ptsMask.length - 1; k++) {
+            const midX = (ptsMask[k].px + ptsMask[k + 1].px) * 0.5;
+            const midY = (ptsMask[k].py + ptsMask[k + 1].py) * 0.5;
+            ctx.quadraticCurveTo(ptsMask[k].px, ptsMask[k].py, midX, midY);
+          }
+          const lastMask = ptsMask[ptsMask.length - 1];
+          ctx.lineTo(lastMask.px, lastMask.py);
+        }
+        ctx.closePath();
+        hasMaskPath = true;
+      } else if ((shapeKind === 'path' || shapeKind === 'bezier') && s.d && typeof Path2D !== 'undefined') {
         const maskP2d = getCachedPath2D(s.d);
         if (maskP2d) {
           // Keep the scaled Path2D clip ACTIVE inside the outer ctx.save() while rendering clipChildren!
@@ -21246,14 +22110,18 @@ function drawClampedCustomShapes(
               }
               if (Math.abs(physSnapshot.offsetY) > 0.01) ctx.translate(0, -physSnapshot.offsetY);
             }
-            if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001) {
+            if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
               if (hasShapePivot) {
                 ctx.translate(pivLocalX, pivLocalY);
-                if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+                if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+                  ctx.scale(1 / finalScaleX, 1 / finalScaleY);
+                }
                 if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
                 ctx.translate(-pivLocalX, -pivLocalY);
               } else {
-                if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+                if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+                  ctx.scale(1 / finalScaleX, 1 / finalScaleY);
+                }
                 if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
               }
             }
@@ -21286,11 +22154,13 @@ function drawClampedCustomShapes(
             strokeScale,
             sceneProgress,
             wordTriggerCtx,
+            allowVolumetricRimOnProp,
           });
         }
       }
       if (hasMaskPath) {
-        ctx.clip();
+        if (shapeKind === 'ring') ctx.clip('evenodd');
+        else ctx.clip();
         // Auto-detect whether clipChildren use local (0,0) coordinates or parent-space (baseSx,baseSy) coordinates.
         // Comparing against stable baseSx/baseSy prevents animated clipMask keyframes from flipping child space mid-shot.
         let avgDistToOrigin = 0;
@@ -21310,14 +22180,18 @@ function drawClampedCustomShapes(
             }
             if (Math.abs(physSnapshot.offsetY) > 0.01) ctx.translate(0, -physSnapshot.offsetY);
           }
-          if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScale - 1) > 0.001) {
+          if (Math.abs(totalRot) > 0.0001 || Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
             if (hasShapePivot) {
               ctx.translate(pivLocalX, pivLocalY);
-              if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+              if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+                ctx.scale(1 / finalScaleX, 1 / finalScaleY);
+              }
               if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
               ctx.translate(-pivLocalX, -pivLocalY);
             } else {
-              if (Math.abs(finalScale - 1) > 0.001) ctx.scale(1 / finalScale, 1 / finalScale);
+              if (Math.abs(finalScaleX - 1) > 0.001 || Math.abs(finalScaleY - 1) > 0.001) {
+                ctx.scale(1 / finalScaleX, 1 / finalScaleY);
+              }
               if (Math.abs(totalRot) > 0.0001) ctx.rotate(-totalRot);
             }
           }
@@ -21350,6 +22224,7 @@ function drawClampedCustomShapes(
           strokeScale,
           sceneProgress,
           wordTriggerCtx,
+          allowVolumetricRimOnProp,
         });
       }
       ctx.restore();
@@ -21369,6 +22244,8 @@ function drawClampedCustomShapes(
             ty,
             totalRot,
             finalScale,
+            finalScaleX,
+            finalScaleY,
             hasShapePivot,
             pivLocalX,
             pivLocalY,
@@ -23513,10 +24390,34 @@ function drawArticulatedCustomCharacter2D(
 
   // Auto-heal detached distal limb segments (floating hands, cuffs, knee-pads, shoes with gap > 3 local units)
   // BEFORE grounding `customGroundOffsetY` and BEFORE any joint rotation.
-  if (buckets.left_arm.length > 1) buckets.left_arm = snapDistalLimbSegmentGaps(buckets.left_arm, 3);
-  if (buckets.right_arm.length > 1) buckets.right_arm = snapDistalLimbSegmentGaps(buckets.right_arm, 3);
-  if (buckets.left_leg.length > 1) buckets.left_leg = snapDistalLimbSegmentGaps(buckets.left_leg, 3);
-  if (buckets.right_leg.length > 1) buckets.right_leg = snapDistalLimbSegmentGaps(buckets.right_leg, 3);
+  if (buckets.left_arm.length > 1) {
+    buckets.left_arm = snapDistalLimbSegmentGaps(
+      buckets.left_arm,
+      hasRawGranularLeftArmRole ? 0.5 : 3,
+      hasRawGranularLeftArmRole ? 4 : 0,
+    );
+  }
+  if (buckets.right_arm.length > 1) {
+    buckets.right_arm = snapDistalLimbSegmentGaps(
+      buckets.right_arm,
+      hasRawGranularRightArmRole ? 0.5 : 3,
+      hasRawGranularRightArmRole ? 4 : 0,
+    );
+  }
+  if (buckets.left_leg.length > 1) {
+    buckets.left_leg = snapDistalLimbSegmentGaps(
+      buckets.left_leg,
+      hasRawGranularLegRole ? 0.5 : 3,
+      hasRawGranularLegRole ? 4 : 0,
+    );
+  }
+  if (buckets.right_leg.length > 1) {
+    buckets.right_leg = snapDistalLimbSegmentGaps(
+      buckets.right_leg,
+      hasRawGranularLegRole ? 0.5 : 3,
+      hasRawGranularLegRole ? 4 : 0,
+    );
+  }
 
   // Align bottom-most point (maxY) of custom legs/paws/shoes strictly to footY (local y = 98.5)
   // (Skip when procedural quadruped legs or avian talons already ground the rig cleanly at y = 95!)
@@ -26583,11 +27484,15 @@ function drawArticulatedCustomCharacter2D(
 
     // Snap any detached custom arm cleanly into torso shoulder socket (~4.5–6px overlap) BEFORE IK so hands lock onto chest center!
     const shoulderProbeShapes = upperShapes.length > 0 ? upperShapes : measurePool;
+    const chestBreathShiftY =
+      buckets.chest.length > 0
+        ? (shoulderY - getPivot(buckets.chest, 0, shoulderY + 10)[1]) * (-Math.sin(globalSec * 2.5 - 0.25) * 0.025 * 0.6)
+        : 0;
     const { snapDx: shoulderSnapDx, snapDy: shoulderSnapDy } = computeCustomArmShoulderSnap(
       shoulderProbeShapes,
       side,
       torsoHalfW,
-      shoulderY,
+      shoulderY + chestBreathShiftY,
       { isBackView },
     );
 
@@ -27572,16 +28477,21 @@ function drawArticulatedCustomCharacter2D(
   }
   // Render `lowerBodyTorsoShapes` + `pelvis` / waist-cloth cleanly ON TOP of the bottom edge of `torso` & `chest`
   // snapped upward by >=2px overlap (matching transformed upper torso Y) so skirts/sarees/dhotis NEVER show a vertical gap at the waist.
+  const resolvedUpperTorsoBotY = Number.isFinite(upperTorsoBotY)
+    ? upperTorsoBotY
+    : upperBodyTorsoShapes.length > 0
+      ? measureBucketMaxY(upperBodyTorsoShapes)
+      : NaN;
   if (lowerBodyTorsoShapes.length > 0) {
     const serpLowerY = serpAmpY > 0 ? Math.sin(globalSec * serpFreq - 1.1) * serpAmpY : 0;
     const serpTorsoY = serpAmpY > 0 ? Math.sin(globalSec * serpFreq - 0.35) * serpAmpY * 0.85 : 0;
-    const effectiveLowerUpperBotY = Number.isFinite(upperTorsoBotY) ? upperTorsoBotY + serpTorsoY : NaN;
+    const effectiveLowerUpperBotY = Number.isFinite(resolvedUpperTorsoBotY) ? resolvedUpperTorsoBotY + serpTorsoY : NaN;
     drawWaistSnappedLowerGarmentGroup(cleanLowerBodyTorsoShapes, serpLowerY, effectiveLowerUpperBotY);
   }
   if (buckets.pelvis.length > 0 && cleanPelvisShapes.length > 0) {
     const serpPelvisY = serpAmpY > 0 ? Math.sin(globalSec * serpFreq - 1.1) * serpAmpY : 0;
     const serpTorsoY = serpAmpY > 0 ? Math.sin(globalSec * serpFreq - 0.35) * serpAmpY * 0.85 : 0;
-    const effectiveUpperTorsoBotY = Number.isFinite(upperTorsoBotY) ? upperTorsoBotY + serpTorsoY : NaN;
+    const effectiveUpperTorsoBotY = Number.isFinite(resolvedUpperTorsoBotY) ? resolvedUpperTorsoBotY + serpTorsoY : NaN;
     drawWaistSnappedLowerGarmentGroup(cleanPelvisShapes, serpPelvisY, effectiveUpperTorsoBotY);
   }
   if (hasExplicitNeckAboveTorso) {
@@ -29577,6 +30487,12 @@ interface BackgroundPillSafeFitContext {
   excludeIndices?: Set<number>;
   /** Optional narration/word-timestamp context used by `atWord` reveal triggers on backgroundShapes */
   wordTriggerCtx?: WordTriggerContext;
+  /** True during final export when debug/test pills should be hidden */
+  hideDebugPills?: boolean;
+  /** Screen-space character head/face obstacle boxes used to clamp badges/labels clear of faces */
+  charFaceBoxes?: Array<{ x: number; y: number; w: number; h: number }>;
+  /** Optional bottom caption top Y coordinate in screen px to keep footer brand pills separated below captions */
+  captionBottomY?: number;
 }
 
 /**
@@ -30552,6 +31468,17 @@ function drawBackgroundCustomShapes(
     const k = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
     if (k !== 'text' && k !== 'badge') continue;
     const txt = (sh.text || '').trim();
+    if (
+      stageLayoutCtx?.hideDebugPills &&
+      isRawDebugOrTestPill(
+        txt,
+        (sh as BlueprintCustomShape & { id?: string; name?: string }).id ||
+          (sh as BlueprintCustomShape & { name?: string }).name,
+      )
+    ) {
+      skippedTopBadgeIndices.add(i);
+      continue;
+    }
     if (!txt) continue;
     const box = shapePixelBoxes[i];
     const normCy = box.cy / Math.max(1, height);
@@ -31257,7 +32184,14 @@ function drawBackgroundCustomShapes(
       // Persistent footer URL/brand pills (e.g. `www.panditjionline.online`) ALWAYS anchor cleanly at
       // bottom `y = 93.5%` (below bottom captions & above the golden progress bar) ONLY for genuine lower/footer shapes!
       if (grp.isPersistentFooterUrl && !grp.isTopZoneBadge) {
-        const targetFooterCenterY = Math.min(height - b.h * 0.5 - 10, height * 0.935);
+        const targetFooterCenterY = computeSafeFooterCenterY({
+          height,
+          pillHeight: b.h,
+          preferredCenterY: height * 0.935,
+          captionBottomY: stageLayoutCtx?.captionBottomY,
+          minGapPx: 8,
+          bottomEdgeMarginPx: 10,
+        });
         const curCenterY = b.y + b.h * 0.5;
         dy = targetFooterCenterY - curCenterY;
         const curCenterX = b.x + b.w * 0.5;
@@ -31359,6 +32293,32 @@ function drawBackgroundCustomShapes(
               dy = upY - b.y;
             } else {
               break;
+            }
+          }
+        }
+        if (stageLayoutCtx?.charFaceBoxes && stageLayoutCtx.charFaceBoxes.length > 0 && !grp.isPinnedBottomHud) {
+          const isLabelOrBadge = grp.memberOrigIndices.some((origIdx) => {
+            const p = indexToPos.get(origIdx);
+            if (p === undefined) return false;
+            const k = working[p].kind || working[p].type;
+            return k === 'badge' || k === 'text';
+          });
+          if (isLabelOrBadge) {
+            const cbNow = curBox();
+            const nudged = clampRectAwayFromBoxes(
+              cbNow,
+              stageLayoutCtx.charFaceBoxes,
+              {
+                safeLeftX: effSafeLeftX,
+                safeRightX: effSafeRightX,
+                safeTopY: Math.max(4, effSafeTopY),
+                safeBottomY: Math.max(effSafeTopY + cbNow.h, height - 4),
+              },
+              6,
+            );
+            if (nudged.shifted) {
+              dx += nudged.x - cbNow.x;
+              dy += nudged.y - cbNow.y;
             }
           }
         }
@@ -31594,7 +32554,13 @@ function drawBackgroundCustomShapes(
     optsToUse: typeof drawOpts,
   ) => {
     if (shapesToDraw.length === 0) return;
-    if (Math.abs(optsToUse.parallaxBaseX) <= 1) {
+    const hasAnyWrapShape =
+      Boolean(stageLayoutCtx?.allowParallaxWrap) ||
+      shapesToDraw.some((g) => {
+        const meta = g as BlueprintCustomShape & { tileX?: boolean; seamlessWrap?: boolean };
+        return meta.tileX === true || meta.seamlessWrap === true;
+      });
+    if (Math.abs(optsToUse.parallaxBaseX) <= 1 || !hasAnyWrapShape) {
       drawClampedCustomShapes(targetCtx, shapesToDraw, optsToUse);
       return;
     }
@@ -32582,7 +33548,7 @@ function drawExtendedStyleCharacter2D(
       const fwdLiftL = Math.max(0, sw) * (action === 'running' ? 0.30 : 0.22);
       drawStyledArm(sxL, shoulderY + 4, sxL - 5 + sw * 0.42, shoulderY + 23 - fwdLiftL * 0.4, sxL - 3 + sw, shoulderY + 40 - fwdLiftL, true);
     } else {
-      drawStyledArm(sxL, shoulderY + 4, sxL - 12, shoulderY + 22, sxL - 8, shoulderY + 38 - armWaveB * 0.35, true);
+      drawStyledArm(sxL, shoulderY + 4, sxL - 12, shoulderY + 22, sxL - 10, shoulderY + 38 - armWaveB * 0.35, true);
     }
   }
 
@@ -33638,6 +34604,85 @@ function formatKundaliDisplayMarker(
 }
 
 /**
+ * Applies opt-in Stage 4 avian, quadruped, plant-wind, and vehicle-rig transforms around `(px, py)`.
+ * Strictly bypassed (zero allocation, zero canvas calls) unless `enabled === true`.
+ */
+function applyOptionalStage4PropLocomotion(
+  ctx: CanvasRenderingContext2D,
+  prop: BlueprintPropSpec,
+  px: number,
+  py: number,
+  globalSec: number,
+  plantPivotY: number = py,
+): number | undefined {
+  const propExt = prop as BlueprintPropSpec & {
+    avianLocomotion?: AvianLocomotionConfig & { flapSpeed?: number; amplitude?: number };
+    quadrupedLocomotion?: QuadrupedLocomotionConfig & { speed?: number; phaseOffset?: number };
+    plantWind?: PlantWindConfig;
+    vehicleRig?: VehicleMechanicalConfig;
+  };
+  const avianCfg = propExt.avianLocomotion;
+  if (avianCfg && avianCfg.enabled === true) {
+    const mappedAvian: AvianLocomotionConfig = {
+      ...avianCfg,
+      flapFreqHz: avianCfg.flapFreqHz ?? avianCfg.flapSpeed,
+      flapAmplitudeDeg: avianCfg.flapAmplitudeDeg ?? avianCfg.amplitude,
+    };
+    const av = sampleAvianLocomotion(globalSec, mappedAvian);
+    if (av.active) {
+      const tiltRad = ((av.bodyBankDeg + av.bodyPitchDeg * 0.45) * Math.PI) / 180;
+      ctx.translate(px, py + av.bodyBobY);
+      if (Math.abs(tiltRad) > 1e-4) ctx.rotate(tiltRad);
+      ctx.translate(-px, -py);
+    }
+  }
+  const quadCfg = propExt.quadrupedLocomotion;
+  if (quadCfg && quadCfg.enabled === true) {
+    const mappedQuad: QuadrupedLocomotionConfig = {
+      ...quadCfg,
+      speedHz: quadCfg.speedHz ?? quadCfg.speed,
+      phaseOffsetRad: quadCfg.phaseOffsetRad ?? quadCfg.phaseOffset,
+    };
+    const qd = sampleQuadrupedLocomotion(globalSec, mappedQuad);
+    if (qd.active) {
+      const pitchRad = (qd.spinePitchDeg * Math.PI) / 180;
+      ctx.translate(px, py + qd.bodyBobY);
+      if (Math.abs(pitchRad) > 1e-4) ctx.rotate(pitchRad);
+      ctx.translate(-px, -py);
+    }
+  }
+  const plantCfg = propExt.plantWind;
+  if (plantCfg && plantCfg.enabled === true) {
+    const pw = evaluatePlantWindOffset(globalSec, plantCfg);
+    if (pw.active) {
+      const bendRad = (pw.bendDeg * Math.PI) / 180;
+      const windSkewX = Math.max(-0.42, Math.min(0.42, -Math.tan(bendRad)));
+      // Anchor strictly at bottom-center root pivot with pure horizontal skewX sway (zero vertical Y lift/bounce)
+      ctx.translate(px, plantPivotY);
+      if (pw.growthScale < 0.999) ctx.scale(pw.growthScale, pw.growthScale);
+      if (Math.abs(windSkewX) > 1e-4) ctx.transform(1, 0, windSkewX, 1, 0, 0);
+      if (Math.abs(pw.rustleScaleX - 1) > 1e-4) ctx.scale(pw.rustleScaleX, 1);
+      ctx.translate(-px, -plantPivotY);
+    }
+  }
+  let wheelSpinRadOverride: number | undefined;
+  const vehCfg = propExt.vehicleRig;
+  if (vehCfg && vehCfg.enabled === true) {
+    const vr = evaluateVehicleRig(globalSec, vehCfg);
+    if (vr.active) {
+      const pitchRad = (vr.chassisPitchDeg * Math.PI) / 180;
+      ctx.translate(px, py + vr.suspensionBounceY);
+      if (Math.abs(pitchRad) > 1e-4) ctx.rotate(pitchRad);
+      ctx.translate(-px, -py);
+      if (typeof vehCfg.speed === 'number' || typeof vehCfg.wheelSpeed === 'number') {
+        wheelSpinRadOverride = (vr.wheelRotationDeg * Math.PI) / 180;
+      }
+    }
+  }
+  return wheelSpinRadOverride;
+}
+
+/**
  * Renders any of the 2D vector props cleanly with smooth motion & optional label.
  */
 function drawBlueprintProp2D(
@@ -33735,15 +34780,54 @@ function drawBlueprintProp2D(
         : propMultiView.viewMirrorFlipX !== 1
           ? propMultiView.viewMirrorFlipX
           : autoTravelFlipX;
-  // Only gently bob explicitly floating/airborne badges — NEVER bob socket-attached held weapons/props or grounded surfaces!
+  const hasPlantWindEnabled =
+    (prop as BlueprintPropSpec & { plantWind?: PlantWindConfig }).plantWind?.enabled === true;
+  // Only gently bob explicitly floating/airborne badges — NEVER bob socket-attached held weapons/props, grounded surfaces, or wind-anchored plants!
   const floatY =
-    attachedSocket || groundedSurface || !intentionallyFloating
+    attachedSocket || groundedSurface || hasPlantWindEnabled || !intentionallyFloating
       ? 0
       : Math.sin(globalSec * 2.2 + x * 0.01) * 5;
   // Props appear immediately at full authored scale & opacity from frame 0 (t=0)
   const entry = skipEntryPop ? 1 : 1;
 
-  const propScaleVal = Math.max(0.3, Math.min(3.5, prop.scale ?? 1));
+  const propScaleVal = Math.max(0, Math.min(3.5, prop.scale ?? 1));
+  const propScaleX =
+    typeof (prop as { scaleX?: number }).scaleX === 'number' && Number.isFinite((prop as { scaleX?: number }).scaleX)
+      ? Math.max(0, Math.min(10, (prop as { scaleX?: number }).scaleX!))
+      : 1;
+  const propScaleY =
+    typeof (prop as { scaleY?: number }).scaleY === 'number' && Number.isFinite((prop as { scaleY?: number }).scaleY)
+      ? Math.max(0, Math.min(10, (prop as { scaleY?: number }).scaleY!))
+      : 1;
+  if (propScaleVal * propScaleX <= 0.01 || propScaleVal * propScaleY <= 0.01) {
+    return;
+  }
+  const safeMeasureScale = Math.max(0.3, propScaleVal);
+  const propAnchorRaw = (prop as { anchor?: string }).anchor;
+  const isPropAnchoredPivot =
+    propAnchorRaw &&
+    propAnchorRaw !== 'center' &&
+    prop.lockFeetToGround !== true &&
+    !attachedSocket;
+  let localAnchorShiftX = 0;
+  let localAnchorShiftY = 0;
+  if (isPropAnchoredPivot) {
+    const ext = measurePropVisualExtents({
+      prop,
+      propSize: size,
+      effScale: safeMeasureScale,
+      isCustomVehicleProp: isCustomVehicleOrLargeProp(prop),
+    });
+    if (propAnchorRaw === 'bottom') {
+      localAnchorShiftY = -ext.artworkHalfHBot / safeMeasureScale;
+    } else if (propAnchorRaw === 'top') {
+      localAnchorShiftY = ext.halfHTop / safeMeasureScale;
+    } else if (propAnchorRaw === 'left') {
+      localAnchorShiftX = ext.halfW / safeMeasureScale;
+    } else if (propAnchorRaw === 'right') {
+      localAnchorShiftX = -ext.halfW / safeMeasureScale;
+    }
+  }
   const propRotDeg =
     typeof prop.rotationDeg === 'number' && Number.isFinite(prop.rotationDeg) ? prop.rotationDeg : 0;
   const propPitchRad =
@@ -33756,7 +34840,13 @@ function drawBlueprintProp2D(
   if (Math.abs(propRotDeg) > 0.01) {
     ctx.rotate((propRotDeg * Math.PI) / 180);
   }
-  ctx.scale(entry * propScaleVal * effectivePropFlipX, entry * propScaleVal * propPitchScaleY);
+  ctx.scale(
+    entry * propScaleVal * effectivePropFlipX * propScaleX,
+    entry * propScaleVal * propPitchScaleY * propScaleY,
+  );
+  if (Math.abs(localAnchorShiftX) > 0.001 || Math.abs(localAnchorShiftY) > 0.001) {
+    ctx.translate(localAnchorShiftX, localAnchorShiftY);
+  }
 
   // Subtle ambient glow ONLY on explicitly luminous floating HUD/celestial icons — NEVER a pale oval behind rocks/custom props!
   const isLuminousFloatingIcon =
@@ -33780,6 +34870,28 @@ function drawBlueprintProp2D(
   }
 
   const r = size * 0.42;
+  const lowDetailFallback = classifyLowDetailPropFallback({
+    id: prop.id,
+    propId: prop.propId,
+    type: prop.type,
+    label: prop.label,
+    customShapes: activePropShapes,
+    isFloating: intentionallyFloating,
+    attachedSocket,
+    fillGradient: (prop as { fillGradient?: unknown }).fillGradient,
+  });
+  if (lowDetailFallback.apply && lowDetailFallback.contactShadow && layerPass !== 'front_overlay' && !attachedSocket) {
+    ctx.save();
+    const shadowGrad = ctx.createRadialGradient(0, r * 0.92, r * 0.08, 0, r * 0.92, r * 0.92);
+    shadowGrad.addColorStop(0, 'rgba(9, 13, 24, 0.34)');
+    shadowGrad.addColorStop(0.65, 'rgba(9, 13, 24, 0.14)');
+    shadowGrad.addColorStop(1, 'rgba(9, 13, 24, 0)');
+    ctx.fillStyle = shadowGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.92, r * 0.88, Math.max(4, r * 0.22), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
   const quadPropRenderInfo = shouldRenderProceduralQuadrupedProp(prop);
   const renderPropProceduralQuadruped = (offsetXLocal = 0, scaleMult = 1.0) => {
     if (!quadPropRenderInfo) return;
@@ -34100,6 +35212,7 @@ function drawBlueprintProp2D(
           localSec,
           globalSec,
           enforceEntityPolish: true,
+          allowVolumetricRimOnProp: true,
           volumetricOpts,
           cameraOrbitDeg: volumetricOpts?.orbitDeg ?? cameraOrbitDeg,
           cameraPitchDeg: volumetricOpts?.pitchDeg,
@@ -34533,6 +35646,7 @@ function drawBlueprintProp2D(
             localSec,
             globalSec,
             enforceEntityPolish: true,
+            allowVolumetricRimOnProp: true,
             volumetricOpts,
             cameraOrbitDeg: volumetricOpts?.orbitDeg ?? cameraOrbitDeg,
             cameraPitchDeg: volumetricOpts?.pitchDeg,
@@ -34572,6 +35686,7 @@ function drawBlueprintProp2D(
             localSec,
             globalSec,
             enforceEntityPolish: true,
+            allowVolumetricRimOnProp: true,
             volumetricOpts,
             cameraOrbitDeg: volumetricOpts?.orbitDeg ?? cameraOrbitDeg,
             cameraPitchDeg: volumetricOpts?.pitchDeg,
@@ -36027,9 +37142,9 @@ function drawBlueprintProp2D(
 
     case 'tree': {
       // Layered storybook tree with textured trunk, shaded emerald foliage puffs & gentle breeze sway
-      const sway = Math.sin(globalSec * 2.0) * 0.04;
+      const sway = hasPlantWindEnabled ? 0 : Math.sin(globalSec * 2.0) * 0.04;
       ctx.save();
-      ctx.rotate(sway);
+      if (Math.abs(sway) > 1e-4) ctx.rotate(sway);
       // Warm wooden trunk + roots
       ctx.fillStyle = volumetricOpts?.enabled
         ? createVolumetricDirectionalFill(ctx, {
@@ -37411,6 +38526,31 @@ function drawBlueprintProp2D(
       ctx.restore();
       break;
     }
+  }
+
+  if (lowDetailFallback.apply && layerPass !== 'front_overlay') {
+    ctx.save();
+    if (lowDetailFallback.gradientSheen) {
+      const sheen = ctx.createRadialGradient(-r * 0.3, -r * 0.34, r * 0.05, 0, 0, r * 0.95);
+      sheen.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
+      sheen.addColorStop(0.55, 'rgba(255, 255, 255, 0.03)');
+      sheen.addColorStop(1, 'rgba(9, 13, 24, 0.16)');
+      ctx.fillStyle = sheen;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.86, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (lowDetailFallback.rimArc) {
+      const rimArc = ctx.createRadialGradient(-r * 0.38, -r * 0.42, r * 0.06, -r * 0.1, -r * 0.12, r * 0.95);
+      rimArc.addColorStop(0, lowDetailFallback.category === 'weather' ? 'rgba(248, 250, 252, 0.26)' : withAlpha(metallic, 0.26));
+      rimArc.addColorStop(0.45, 'rgba(255, 255, 255, 0.06)');
+      rimArc.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = rimArc;
+      ctx.beginPath();
+      ctx.ellipse(-r * 0.18, -r * 0.32, r * 0.56, r * 0.30, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   if (prop.label && !hideLabel) {
@@ -40725,6 +41865,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     captionClearanceText,
     hasVisibleFooterHandle,
     reservedBottomFooterTopY,
+    isFinalExport = false,
+    allowDebugPills = false,
   } = params;
   const hudAlpha = Math.max(0, Math.min(1, hudOverlayOpacity ?? foregroundOpacity));
   let shot = initialShot;
@@ -41156,6 +42298,67 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     preserveFlameCores: shot.lighting?.preserveFlameCores,
     crispEdges: shot.lighting?.crispEdges,
   };
+  const areBgShapesStatic =
+    !shot.backgroundShapes ||
+    shot.backgroundShapes.length === 0 ||
+    areBackgroundShapesStaticForBake(shot.backgroundShapes);
+  const camObjForBake =
+    shot.camera && typeof shot.camera === 'object' && !Array.isArray(shot.camera)
+      ? shot.camera
+      : undefined;
+  const staticBgBakeEligible = shouldUseStaticBackgroundBake({
+    hasExplicitBgParallax,
+    bg,
+    areBgShapesStatic,
+    cameraMove: shot.cameraMove || camObjForBake?.cameraMove || camObjForBake?.move,
+    cameraAngle: shot.cameraAngle || camObjForBake?.cameraAngle || camObjForBake?.angle,
+    hasCameraKeyframes: camFrame.hasCameraKeyframes,
+    hasOrbitSweep: Boolean(
+      shot.fromOrbitDeg !== undefined ||
+        shot.toOrbitDeg !== undefined ||
+        camObjForBake?.fromOrbitDeg !== undefined ||
+        camObjForBake?.toOrbitDeg !== undefined,
+    ),
+    hasSpeakerAutoFocus: Boolean(speakerAutoFocus),
+    ambientEffect: shot.ambientEffect,
+  });
+  let lightHash = '';
+  for (let i = 0; i < practicalSceneLights.length; i++) {
+    const l = practicalSceneLights[i];
+    lightHash += `${l.kind[0]}${Math.round(l.x)},${Math.round(l.y)},${l.color};`;
+  }
+  const hasExtrudedBgShapes = Boolean(
+    effectiveSceneRenderMode === 'volumetric_25d' &&
+      shot.backgroundShapes?.some(
+        (sh) =>
+          (typeof sh.extrudeDepth === 'number' && sh.extrudeDepth > 0) ||
+          /box|gift|altar|throne|building|house|temple|table|pedestal|pillar|chariot|vehicle|car|suv|desk|crate|chest|bench|shelf|counter|cabinet|monolith|cube|block|stage|podium/i.test(
+            `${sh.id || ''} ${sh.partRole || ''}`,
+          ),
+      ),
+  );
+  const hasOrbitOrKeyframeSweep = Boolean(
+    camFrame.hasCameraKeyframes ||
+      shot.fromOrbitDeg !== undefined ||
+      shot.toOrbitDeg !== undefined ||
+      camObjForBake?.fromOrbitDeg !== undefined ||
+      camObjForBake?.toOrbitDeg !== undefined,
+  );
+  const staticBgBakeKey = `${getStaticBgBakeShotToken(initialShot)}|${bg}|${primaryBg}|${secondaryBg}|${accentColor}|${metallicAccent}|${shot.lightingMood || ''}|${effectiveGlowIntensity.toFixed(2)}|${effectiveSceneRenderMode}|${brandName}|${shot.hideHud ? 1 : 0}|${shot.hideCaption ? 1 : 0}|${shot.backgroundShapes?.length || 0}|${lightHash}`;
+  const canInvariantBakeShapes = Boolean(
+    !staticBgBakeEligible &&
+      !(hasExtrudedBgShapes && hasOrbitOrKeyframeSweep) &&
+      Math.abs(camFrame.offsetX) <= width * 0.02 &&
+      Math.abs(camFrame.offsetY) <= height * 0.02 &&
+      camFrame.stageScale >= 0.99 &&
+      shouldUseCameraInvariantStaticShapesBake({
+        shapes: shot.backgroundShapes,
+        hasExplicitBgParallax,
+        areBgShapesStatic,
+        dofBlurBgPx: camFrame.dofBlurBgPx,
+        ambientEffect: shot.ambientEffect,
+      }),
+  );
   const renderBgStage = (bgCtx: CanvasRenderingContext2D): ReturnType<typeof drawBlueprintBackground> => {
     bgCtx.save();
     applyCinematicCameraTransform(bgCtx, camFrame, camFrame.bgScale, 0.42);
@@ -41190,53 +42393,113 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       const hasTopBadge = Boolean(
         shot.badge && shot.badge.trim() && !SHOT_SCENE_BADGE_RE.test(shot.badge.trim()),
       );
+      const bgShapesLayoutCtx = {
+        topBrandText: !shot.hideHud ? brandName : '',
+        clipDecorBelowY: !shot.hideHud
+          ? computeTopHeaderBottomY({
+              width,
+              height,
+              isPortrait: height >= width,
+              shot,
+              brandName,
+              hasBrandLogo: Boolean(brandLogoImage || brandLogoUrl),
+            }) + 14
+          : undefined,
+        clipDecorAboveY: !shot.hideCaption && shot.hideHud !== true ? height * 0.778 - 12 : undefined,
+        excludeIndices: interleavedBgPlan.allIndices,
+        wordTriggerCtx: {
+          narration: shot.narration,
+          durationSec:
+            typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+              ? shot.durationSec
+              : 4.5,
+          wordTimestamps: shot.wordTimestamps,
+        },
+      };
       bgCtx.save();
       applyCinematicCameraTransform(bgCtx, camFrame, camFrame.stageScale);
-      drawBackgroundCustomShapes(
-        bgCtx,
-        width,
-        height,
-        shot.backgroundShapes,
-        accentColor,
-        localSec,
-        globalSec,
-        hasTopBadge,
-        0,
-        0,
-        0,
-        width * 0.5,
-        height * 0.5,
-        0,
-        fgAlpha,
-        undefined,
-        'back_mid',
-        {
-          topBrandText: !shot.hideHud ? brandName : '',
-          clipDecorBelowY: !shot.hideHud
-            ? computeTopHeaderBottomY({
-                width,
-                height,
-                isPortrait: height >= width,
-                shot,
-                brandName,
-                hasBrandLogo: Boolean(brandLogoImage || brandLogoUrl),
-              }) + 14
-            : undefined,
-          clipDecorAboveY: !shot.hideCaption && shot.hideHud !== true ? height * 0.778 - 12 : undefined,
-          excludeIndices: interleavedBgPlan.allIndices,
-          wordTriggerCtx: {
-            narration: shot.narration,
-            durationSec:
-              typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
-                ? shot.durationSec
-                : 4.5,
-            wordTimestamps: shot.wordTimestamps,
+      if (canInvariantBakeShapes) {
+        bgCtx.globalAlpha *= fgAlpha;
+        const bakedOk = renderCameraInvariantStaticShapesStage(bgCtx, {
+          key: staticBgBakeKey,
+          width,
+          height,
+          drawShapes: (offCtx) => {
+            drawBackgroundCustomShapes(
+              offCtx,
+              width,
+              height,
+              shot.backgroundShapes!,
+              accentColor,
+              localSec,
+              globalSec,
+              hasTopBadge,
+              0,
+              0,
+              0,
+              width * 0.5,
+              height * 0.5,
+              0,
+              1,
+              undefined,
+              'back_mid',
+              bgShapesLayoutCtx,
+              bgVolumetricOpts,
+              undefined,
+              sceneProgress,
+            );
           },
-        },
-        bgVolumetricOpts,
-        undefined,
-        sceneProgress,
-      );
+        });
+        if (!bakedOk) {
+          drawBackgroundCustomShapes(
+            bgCtx,
+            width,
+            height,
+            shot.backgroundShapes,
+            accentColor,
+            localSec,
+            globalSec,
+            hasTopBadge,
+            0,
+            0,
+            0,
+            width * 0.5,
+            height * 0.5,
+            0,
+            1,
+            undefined,
+            'back_mid',
+            bgShapesLayoutCtx,
+            bgVolumetricOpts,
+            undefined,
+            sceneProgress,
+          );
+        }
+      } else {
+        drawBackgroundCustomShapes(
+          bgCtx,
+          width,
+          height,
+          shot.backgroundShapes,
+          accentColor,
+          localSec,
+          globalSec,
+          hasTopBadge,
+          0,
+          0,
+          0,
+          width * 0.5,
+          height * 0.5,
+          0,
+          fgAlpha,
+          undefined,
+          'back_mid',
+          bgShapesLayoutCtx,
+          bgVolumetricOpts,
+          undefined,
+          sceneProgress,
+        );
+      }
       bgCtx.restore();
     }
     // Draw soft feathered warm lamp & cool window light pools AFTER back_mid walls/floors
@@ -41253,36 +42516,6 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     }
     return localBgLighting;
   };
-  const camObjForBake =
-    shot.camera && typeof shot.camera === 'object' && !Array.isArray(shot.camera)
-      ? shot.camera
-      : undefined;
-  const areBgShapesStatic =
-    !shot.backgroundShapes ||
-    shot.backgroundShapes.length === 0 ||
-    areBackgroundShapesStaticForBake(shot.backgroundShapes);
-  const staticBgBakeEligible = shouldUseStaticBackgroundBake({
-    hasExplicitBgParallax,
-    bg,
-    areBgShapesStatic,
-    cameraMove: shot.cameraMove || camObjForBake?.cameraMove || camObjForBake?.move,
-    cameraAngle: shot.cameraAngle || camObjForBake?.cameraAngle || camObjForBake?.angle,
-    hasCameraKeyframes: camFrame.hasCameraKeyframes,
-    hasOrbitSweep: Boolean(
-      shot.fromOrbitDeg !== undefined ||
-        shot.toOrbitDeg !== undefined ||
-        camObjForBake?.fromOrbitDeg !== undefined ||
-        camObjForBake?.toOrbitDeg !== undefined,
-    ),
-    hasSpeakerAutoFocus: Boolean(speakerAutoFocus),
-    ambientEffect: shot.ambientEffect,
-  });
-  let lightHash = '';
-  for (let i = 0; i < practicalSceneLights.length; i++) {
-    const l = practicalSceneLights[i];
-    lightHash += `${l.kind[0]}${Math.round(l.x)},${Math.round(l.y)},${l.color};`;
-  }
-  const staticBgBakeKey = `${getStaticBgBakeShotToken(shot)}|${bg}|${primaryBg}|${secondaryBg}|${accentColor}|${metallicAccent}|${shot.lightingMood || ''}|${effectiveGlowIntensity.toFixed(2)}|${effectiveSceneRenderMode}|${brandName}|${shot.hideHud ? 1 : 0}|${shot.hideCaption ? 1 : 0}|${shot.backgroundShapes?.length || 0}|${lightHash}`;
   bgLighting = renderCachedStaticBackgroundStage(ctx, {
     key: staticBgBakeKey,
     width,
@@ -41318,9 +42551,13 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     bgLighting.rimColor,
     bgLighting.isDaylight,
   );
+  const shotStyleAtmosphere =
+    (shot as { style?: { atmosphere?: string } }).style?.atmosphere ??
+    (shot as { customOverride?: { atmosphere?: string } }).customOverride?.atmosphere;
   const effectiveVolumetricLayers = resolveCinemaDefaultVolumetricLayers(
     shot.lighting?.volumetricLayers ?? volumetricLayers,
     isPureWhiteBlankCanvas,
+    shotStyleAtmosphere,
   );
   const effectiveLightingMood = resolveCinemaDefaultLightingMood(
     shot.lightingMood,
@@ -41533,6 +42770,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       isWarmSky: skyLightPalette.isWarmSky,
       hasExplicitMoodShafts: Boolean(effectiveLightingMood && effectiveLightingMood !== 'auto'),
       glowIntensity: effectiveGlowIntensity,
+      lightDir: shotLightDir,
     });
   }
   // Subtle subject-separation contrast ducking behind active characters on non-white stages
@@ -41955,6 +43193,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     isAutoPromotedMount?: boolean;
     runtimeRotationDeg?: number;
     runtimeScale?: number;
+    runtimeScaleX?: number;
+    runtimeScaleY?: number;
     runtimeOpacity?: number;
     runtimeFlipX?: 1 | -1;
     attachedSocket?: BlueprintPropSocketName | 'entity';
@@ -42410,7 +43650,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     const jsonPropH = resolveJsonDim(prop.height, height);
     if (jsonPropX !== undefined) px = jsonPropX;
     if (jsonPropY !== undefined) {
-      if (isLargeGround && prop.lockFeetToGround !== false && !isPropIntentionallyFloating(prop)) {
+      if (
+        isLargeGround &&
+        prop.lockFeetToGround !== false &&
+        prop.anchor !== 'bottom' &&
+        !isPropIntentionallyFloating(prop)
+      ) {
         // Clamp non-floating heavy ground props flush near ground plane footY (never floating mid-air!)
         py = Math.max(footY - height * 0.04, Math.min(safeStageBottomY, jsonPropY));
       } else {
@@ -42465,7 +43710,15 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     }
     let propRuntimeRotationDeg: number | undefined;
     let propRuntimeScale: number | undefined;
+    let propRuntimeScaleX: number | undefined;
+    let propRuntimeScaleY: number | undefined;
     let propRuntimeOpacity: number | undefined;
+    const rawPropScaleX = (prop as { scaleX?: number }).scaleX;
+    const rawPropScaleY = (prop as { scaleY?: number }).scaleY;
+    const basePropScaleX =
+      typeof rawPropScaleX === 'number' && Number.isFinite(rawPropScaleX) ? Math.max(0, rawPropScaleX) : 1;
+    const basePropScaleY =
+      typeof rawPropScaleY === 'number' && Number.isFinite(rawPropScaleY) ? Math.max(0, rawPropScaleY) : 1;
     if (Array.isArray(prop.keyframes) && prop.keyframes.length > 0 && !prop.attachTo && !prop.trajectory) {
       const resolvedPropKfs: BlueprintEntityKeyframe[] = prop.keyframes.map((kf) => ({
         ...kf,
@@ -42480,12 +43733,16 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         x: px,
         y: py,
         scale: prop.scale ?? 1,
+        ...(rawPropScaleX !== undefined ? { scaleX: basePropScaleX } : {}),
+        ...(rawPropScaleY !== undefined ? { scaleY: basePropScaleY } : {}),
         rotationDeg: prop.rotationDeg ?? 0,
         opacity: 1,
       });
       px = pKfState.x;
       py = pKfState.y;
       propRuntimeScale = pKfState.scale;
+      if (typeof pKfState.scaleX === 'number') propRuntimeScaleX = pKfState.scaleX;
+      if (typeof pKfState.scaleY === 'number') propRuntimeScaleY = pKfState.scaleY;
       propRuntimeRotationDeg = pKfState.rotationDeg;
       propRuntimeOpacity = pKfState.opacity;
     }
@@ -42624,11 +43881,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           isLargeGround || isCustomVehicle || isQuadrupedProp || isVehicleProp || isFurnitureOrGroundStageProp
             ? undefined
             : clampExtents.halfW,
-        propBottomExtentPx: isLargeGround
-          ? 0
-          : isCustomVehicle || isQuadrupedProp || isVehicleProp || isFurnitureOrGroundStageProp
-            ? undefined
-            : clampExtents.halfHBot,
+        propBottomExtentPx:
+          isLargeGround || (prop.anchor === 'bottom' && prop.lockFeetToGround !== true)
+            ? 0
+            : isCustomVehicle || isQuadrupedProp || isVehicleProp || isFurnitureOrGroundStageProp
+              ? undefined
+              : clampExtents.halfHBot,
       });
       if (Number.isFinite(clampedPropPy) && py > clampedPropPy) {
         const deltaClampY = py - clampedPropPy;
@@ -42735,13 +43993,20 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         });
         const isGlowingRayProp = isLuminousOrRadialProp(prop, isFloatingDiagram);
         const halfSpan = Math.min(availW * 0.46, Math.max(finalExtents.halfW, propSize * (isGlowingRayProp ? 0.58 : 0.48) * effScale));
-        const bottomSpan = Math.max(
-          finalExtents.halfHBot,
-          propSize * (isGlowingRayProp ? 0.58 : 0.48) * effScale + (prop.label ? 24 * effScale : 8),
-        );
+        const bottomSpan =
+          prop.anchor === 'bottom' && prop.lockFeetToGround !== true
+            ? (prop.label ? 24 * effScale : 8)
+            : Math.max(
+                finalExtents.halfHBot,
+                propSize * (isGlowingRayProp ? 0.58 : 0.48) * effScale + (prop.label ? 24 * effScale : 8),
+              );
         const minX = effClampLeftX + halfSpan;
         const maxX = Math.max(minX, Math.min(width * 0.92 - halfSpan, effClampRightX - halfSpan));
-        const minY = propTopGuardY + Math.max(finalExtents.halfHTop, propSize * (isGlowingRayProp ? 0.58 : 0.48) * effScale);
+        const topSpan =
+          prop.anchor === 'bottom' && prop.lockFeetToGround !== true
+            ? finalExtents.halfHTop + finalExtents.artworkHalfHBot
+            : Math.max(finalExtents.halfHTop, propSize * (isGlowingRayProp ? 0.58 : 0.48) * effScale);
+        const minY = propTopGuardY + topSpan;
         const maxY = Math.max(minY, propSafeBottomY - bottomSpan);
         px = Math.max(minX, Math.min(maxX, px));
         if (isPropExplicitGroundLocked) {
@@ -42885,9 +44150,46 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       isMoving,
       ...(propRuntimeRotationDeg !== undefined ? { runtimeRotationDeg: propRuntimeRotationDeg } : {}),
       ...(propRuntimeScale !== undefined ? { runtimeScale: propRuntimeScale } : {}),
+      ...(propRuntimeScaleX !== undefined ? { runtimeScaleX: propRuntimeScaleX } : {}),
+      ...(propRuntimeScaleY !== undefined ? { runtimeScaleY: propRuntimeScaleY } : {}),
       ...(propRuntimeOpacity !== undefined ? { runtimeOpacity: propRuntimeOpacity } : {}),
     };
   });
+
+  // Stage 4 optional parent-child rig constraints: strictly bypassed (zero allocation) unless
+  // at least one prop carries `parentId`/`attachMode`/`pivotOffset`/`minDeg`/`maxDeg`/`rigConstraint`.
+  if (resolvedProps.some((rp) => hasRigConstraint(rp.prop))) {
+    const propIds = resolvedProps.map((rp, i) => {
+      const pExt = rp.prop as BlueprintPropSpec & { id?: string };
+      if (typeof rp.prop.propId === 'string' && rp.prop.propId.trim()) return rp.prop.propId.trim();
+      if (typeof pExt.id === 'string' && pExt.id.trim()) return pExt.id.trim();
+      return `__prop_${i}`;
+    });
+    const rigNodes: RigNodeSpec[] = resolvedProps.map((rp, i) => ({
+      id: propIds[i],
+      x: rp.px,
+      y: rp.py,
+      rotationDeg: rp.runtimeRotationDeg ?? rp.prop.rotationDeg ?? 0,
+      scale: rp.runtimeScale ?? rp.prop.scale ?? 1,
+      parentId: rp.prop.parentId,
+      pivotOffset: rp.prop.pivotOffset,
+      attachMode: rp.prop.attachMode,
+      minDeg: rp.prop.minDeg,
+      maxDeg: rp.prop.maxDeg,
+      rigConstraint: rp.prop.rigConstraint,
+    }));
+    const solvedRig = resolveRigHierarchy(rigNodes, { worldSpaceHinge: true });
+    for (let i = 0; i < resolvedProps.length; i++) {
+      const rp = resolvedProps[i];
+      if (!hasRigConstraint(rp.prop)) continue;
+      const out = solvedRig.get(propIds[i]);
+      if (!out) continue;
+      rp.px = out.x;
+      rp.py = out.y;
+      rp.runtimeRotationDeg = out.rotationDeg;
+      rp.runtimeScale = out.scale;
+    }
+  }
 
   // Post-layout Pairwise Bounding-Box Spacing for auto-placed large ground & scenic props
   // (table, bed, shop_counter, car, suv, bike, doorway, house, tree, castle, mountain) so they never stack or collide!
@@ -43134,6 +44436,14 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     for (const rp of resolvedProps) {
       if (!rp.isLargeGround && !rp.isGroundedSurface) continue;
       if (isPropIntentionallyFloating(rp.prop) || isWaterNativeProp(rp.prop)) continue;
+      if (
+        rp.prop.anchor === 'bottom' &&
+        (typeof rp.prop.y === 'number' ||
+          rp.hasPropTravel ||
+          (Array.isArray(rp.prop.keyframes) && rp.prop.keyframes.length > 0))
+      ) {
+        continue;
+      }
       const nx = rp.px / Math.max(1, width);
       const ny = rp.py / Math.max(1, height);
       if (!isPointInOpenWaterNorm(nx, ny, shotWaterAnalysis)) continue;
@@ -46988,10 +48298,166 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
   const activeTurnEmotion = dialogueTurnResolution.turn?.emotion;
   const prevTurnEmotion = dialogueTurnResolution.prevTurn?.emotion;
 
+  const activeShotLights = hasEnabledShotLights(shot.lights)
+    ? shot.lights!.filter((l) => l && l.enabled !== false)
+    : null;
+  const lightTargetAnchors: Map<string, ShotLightAnchor> | null = activeShotLights
+    ? (() => {
+        const map = new Map<string, ShotLightAnchor>();
+        collectBackgroundShapeLightAnchors(shot.backgroundShapes, width, height, map);
+        for (let pi = 0; pi < resolvedProps.length; pi++) {
+          const rp = resolvedProps[pi];
+          const rawAnchorScale =
+            typeof rp.runtimeScale === 'number' && Number.isFinite(rp.runtimeScale)
+              ? rp.runtimeScale
+              : typeof rp.prop.scale === 'number' && Number.isFinite(rp.prop.scale)
+                ? rp.prop.scale
+                : 1;
+          const propScaleVal = Math.max(0, Math.min(3.5, rawAnchorScale));
+          const safeMeasureAnchorScale = Math.max(0.3, propScaleVal);
+          const propAnchorScaleY =
+            typeof rp.runtimeScaleY === 'number' && Number.isFinite(rp.runtimeScaleY)
+              ? Math.max(0, rp.runtimeScaleY)
+              : typeof (rp.prop as { scaleY?: number }).scaleY === 'number' &&
+                  Number.isFinite((rp.prop as { scaleY?: number }).scaleY)
+                ? Math.max(0, (rp.prop as { scaleY?: number }).scaleY!)
+                : 1;
+          const hasCustomShapes = Array.isArray(rp.prop.customShapes) && rp.prop.customShapes.length > 0;
+          const resolvedPropUnitScalePx = hasCustomShapes
+            ? Math.max(
+                0.15,
+                !isCustomVehicleOrLargeProp(rp.prop) && safeMeasureAnchorScale >= 1.5
+                  ? (rp.propSize * 1.02) / 108
+                  : (rp.propSize * 0.94) / 116,
+              ) * Math.max(0.01, propScaleVal)
+            : undefined;
+          const vehCfg = (rp.prop as BlueprintPropSpec & { vehicleRig?: Parameters<typeof evaluateVehicleRig>[1] }).vehicleRig;
+          const vehBounceY =
+            vehCfg && vehCfg.enabled === true
+              ? (() => {
+                  const vr = evaluateVehicleRig(globalSec, vehCfg);
+                  return vr.active && Number.isFinite(vr.suspensionBounceY) ? vr.suspensionBounceY : 0;
+                })()
+              : 0;
+          const bottomAnchorShiftY =
+            rp.prop.anchor === 'bottom' && rp.prop.lockFeetToGround !== true && !rp.attachedSocket && !rp.isLargeGround
+              ? (measurePropVisualExtents({
+                  prop: rp.prop,
+                  propSize: rp.propSize,
+                  effScale: safeMeasureAnchorScale,
+                  isCustomVehicleProp: isCustomVehicleOrLargeProp(rp.prop),
+                }).artworkHalfHBot /
+                  safeMeasureAnchorScale) *
+                propScaleVal *
+                propAnchorScaleY
+              : 0;
+          const anchor: ShotLightAnchor = {
+            x: rp.px,
+            y: rp.py - bottomAnchorShiftY + vehBounceY,
+            scale: Math.max(0.01, propScaleVal),
+            ...(resolvedPropUnitScalePx !== undefined ? { unitScalePx: resolvedPropUnitScalePx } : {}),
+          };
+          const pid =
+            (typeof rp.prop.id === 'string' && rp.prop.id.trim()) ||
+            (typeof rp.prop.propId === 'string' && rp.prop.propId.trim()) ||
+            '';
+          if (pid) {
+            map.set(pid, anchor);
+          }
+          if (rp.prop.type && typeof rp.prop.type === 'string' && rp.prop.type.trim() && !map.has(rp.prop.type.trim())) {
+            map.set(rp.prop.type.trim(), anchor);
+          }
+        }
+        for (let ci = 0; ci < solvedChars.length; ci++) {
+          const sc = solvedChars[ci];
+          const anchor = {
+            x: sc.cx,
+            y: sc.charFootY - 82 * sc.finalCharScale,
+            scale: Number.isFinite(sc.finalCharScale) && sc.finalCharScale > 0 ? sc.finalCharScale : 1,
+          };
+          const cid = (sc.charSpec as { characterId?: string; id?: string }).characterId ?? (sc.charSpec as { id?: string }).id;
+          if (typeof cid === 'string' && cid.trim()) {
+            map.set(cid.trim(), anchor);
+          }
+        }
+        return map;
+      })()
+    : null;
+  const stageQueueTargetKeys: Set<string> | null = activeShotLights
+    ? (() => {
+        const keys = new Set<string>();
+        for (const q of stageQueue) {
+          if ((q.kind === 'prop_behind' || q.kind === 'prop_front') && q.rp) {
+            const pid = (typeof q.rp.prop.id === 'string' && q.rp.prop.id.trim()) || (typeof q.rp.prop.propId === 'string' && q.rp.prop.propId.trim()) || '';
+            if (pid) keys.add(pid);
+            if (typeof q.rp.prop.type === 'string' && q.rp.prop.type.trim()) keys.add(q.rp.prop.type.trim());
+          } else if (q.kind === 'character' && q.sc) {
+            const cid = (q.sc.charSpec as { characterId?: string; id?: string }).characterId ?? (q.sc.charSpec as { id?: string }).id;
+            if (typeof cid === 'string' && cid.trim()) keys.add(cid.trim());
+          }
+        }
+        return keys;
+      })()
+    : null;
+  if (activeShotLights && lightTargetAnchors) {
+    drawShotLightsPass(ctx, activeShotLights, {
+      layer: 'behind_all',
+      sceneProgress,
+      globalSec,
+      width,
+      height,
+      anchors: lightTargetAnchors,
+    });
+    // Also render any `behind_target` lights that are unattached or attached to a backgroundShape (not in stageQueue)
+    drawShotLightsPass(ctx, activeShotLights, {
+      layer: 'behind_target',
+      sceneProgress,
+      globalSec,
+      width,
+      height,
+      anchors: lightTargetAnchors,
+      excludeTargetKeys: stageQueueTargetKeys ?? undefined,
+    });
+  }
+  const drawnStageBehindLightTargets = activeShotLights ? new Set<string>() : null;
+
   for (const item of stageQueue) {
     if (item.kind === 'prop_behind' && item.rp) {
       const rp = item.rp;
-      if ((rp.runtimeOpacity ?? 1) <= 0.01) continue;
+      const rpEffScale = Math.max(0, rp.runtimeScale ?? rp.prop.scale ?? 1);
+      const rpEffScaleX = Math.max(
+        0,
+        rp.runtimeScaleX ?? (rp.prop as { scaleX?: number }).scaleX ?? 1,
+      );
+      const rpEffScaleY = Math.max(
+        0,
+        rp.runtimeScaleY ?? (rp.prop as { scaleY?: number }).scaleY ?? 1,
+      );
+      if (
+        (rp.runtimeOpacity ?? 1) <= 0.01 ||
+        rpEffScale * rpEffScaleX <= 0.01 ||
+        rpEffScale * rpEffScaleY <= 0.01
+      ) {
+        continue;
+      }
+      if (activeShotLights && lightTargetAnchors && drawnStageBehindLightTargets) {
+        const pKeys = [
+          (typeof rp.prop.id === 'string' && rp.prop.id.trim()) || (typeof rp.prop.propId === 'string' && rp.prop.propId.trim()) || '',
+          typeof rp.prop.type === 'string' ? rp.prop.type.trim() : '',
+        ].filter((k) => k && !drawnStageBehindLightTargets.has(k));
+        if (pKeys.length > 0) {
+          drawShotLightsPass(ctx, activeShotLights, {
+            layer: 'behind_target',
+            sceneProgress,
+            globalSec,
+            width,
+            height,
+            anchors: lightTargetAnchors,
+            onlyTargetKeys: pKeys,
+          });
+          pKeys.forEach((k) => drawnStageBehindLightTargets.add(k));
+        }
+      }
       const isDemotedOverlay = demotedFrontOverlayProps.has(rp);
       const propPhys = evaluateSquashStretchPhysics(rp.prop.physics, localSec, globalSec);
       const depthRefY = typeof rp.attachedHostDepthY === 'number' ? rp.attachedHostDepthY : rp.py;
@@ -47057,21 +48523,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ctx.scale(propPhys.scaleX, propPhys.scaleY);
           ctx.translate(-rp.px, -rp.py);
         }
+        const stage4WheelSpinBehindLarge = applyOptionalStage4PropLocomotion(ctx, rp.prop, rp.px, rp.py, globalSec);
+        const behindLargeRuntimeProp: BlueprintPropSpec =
+          typeof rp.runtimeRotationDeg === 'number' ||
+          typeof rp.runtimeScale === 'number' ||
+          typeof rp.runtimeScaleX === 'number' ||
+          typeof rp.runtimeScaleY === 'number'
+            ? {
+                ...rp.prop,
+                ...(typeof rp.runtimeRotationDeg === 'number' ? { rotationDeg: rp.runtimeRotationDeg } : {}),
+                ...(typeof rp.runtimeScale === 'number' ? { scale: rp.runtimeScale } : {}),
+                ...(typeof rp.runtimeScaleX === 'number' ? { scaleX: rp.runtimeScaleX } : {}),
+                ...(typeof rp.runtimeScaleY === 'number' ? { scaleY: rp.runtimeScaleY } : {}),
+              }
+            : rp.prop;
         drawLargeScaleProp2D(ctx, {
           x: rp.px,
           groundY: rp.py,
           unitSize: rp.propSize,
           prop: isAutoPromotedOverlay
-            ? { ...rp.prop, layer: 'front_overlay' }
+            ? { ...behindLargeRuntimeProp, layer: 'front_overlay' }
             : isDemotedOverlay
-              ? { ...rp.prop, layer: 'behind_character' }
-              : rp.prop,
+              ? { ...behindLargeRuntimeProp, layer: 'behind_character' }
+              : behindLargeRuntimeProp,
           pass: 'behind_character',
           globalSec,
           accent: accentColor,
           metallic: metallicAccent,
           travelDir: rp.travelDir,
-          wheelSpinRad: rp.wheelSpinRad,
+          wheelSpinRad: stage4WheelSpinBehindLarge ?? rp.wheelSpinRad,
           isMoving: rp.isMoving,
           volumetricOpts: sceneVolumetricOpts,
         });
@@ -47103,10 +48583,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
               !rp.prop.attachTo)) &&
           !propInWater &&
           !rp.prop.trajectory;
+        const isBottomAnchoredBehind =
+          rp.prop.anchor === 'bottom' && rp.prop.lockFeetToGround !== true && !rp.attachedSocket;
         if (shouldDrawSmallGroundedShadow) {
           const surfScale = Math.max(0.45, Math.min(2.4, rp.prop.scale ?? 1));
           const footRatio = getBuiltinPropBottomExtentRatio(rp.prop.type);
-          const shFootY = rp.py + rp.propSize * footRatio * surfScale;
+          const shFootY = isBottomAnchoredBehind ? rp.py : rp.py + rp.propSize * footRatio * surfScale;
           const shRx = rp.propSize * 0.42 * surfScale;
           const shRy = Math.max(5, rp.propSize * 0.09 * surfScale);
           drawStudioGroundContactShadow(ctx, {
@@ -47135,16 +48617,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ctx.scale(propPhys.scaleX, propPhys.scaleY);
           ctx.translate(-rp.px, -rp.py);
         }
+        const hasPlantWindBehind =
+          (rp.prop as BlueprintPropSpec & { plantWind?: PlantWindConfig }).plantWind?.enabled === true;
+        const plantBaseYBehind = isBottomAnchoredBehind
+          ? rp.py
+          : hasPlantWindBehind
+            ? rp.py +
+              measurePropVisualExtents({
+                prop: rp.prop,
+                propSize: rp.propSize,
+                effScale: Math.max(0.3, Math.min(3.5, rp.prop.scale ?? 1)),
+                isCustomVehicleProp: false,
+              }).artworkHalfHBot
+            : rp.py + rp.propSize * getBuiltinPropBottomExtentRatio(rp.prop.type) * Math.max(0.45, Math.min(2.4, rp.prop.scale ?? 1));
+        const stage4WheelSpinBehind = applyOptionalStage4PropLocomotion(ctx, rp.prop, rp.px, rp.py, globalSec, plantBaseYBehind);
         drawBlueprintProp2D(ctx, {
           x: rp.px,
           y: rp.py,
           size: rp.propSize,
           prop:
-            typeof rp.runtimeRotationDeg === 'number' || typeof rp.runtimeScale === 'number'
+            typeof rp.runtimeRotationDeg === 'number' ||
+            typeof rp.runtimeScale === 'number' ||
+            typeof rp.runtimeScaleX === 'number' ||
+            typeof rp.runtimeScaleY === 'number'
               ? {
                   ...rp.prop,
                   ...(typeof rp.runtimeRotationDeg === 'number' ? { rotationDeg: rp.runtimeRotationDeg } : {}),
                   ...(typeof rp.runtimeScale === 'number' ? { scale: rp.runtimeScale } : {}),
+                  ...(typeof rp.runtimeScaleX === 'number' ? { scaleX: rp.runtimeScaleX } : {}),
+                  ...(typeof rp.runtimeScaleY === 'number' ? { scaleY: rp.runtimeScaleY } : {}),
                 }
               : rp.prop,
           globalSec,
@@ -47160,7 +48661,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           brandLogoUrl,
           brandName,
           travelDir: rp.travelDir,
-          wheelSpinRad: rp.wheelSpinRad,
+          wheelSpinRad: stage4WheelSpinBehind ?? rp.wheelSpinRad,
           isMoving: rp.isMoving,
           hideLabel: true,
           flipX: rp.runtimeFlipX,
@@ -47192,7 +48693,40 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       }
     } else if (item.kind === 'prop_front' && item.rp) {
       const rp = item.rp;
-      if ((rp.runtimeOpacity ?? 1) <= 0.01) continue;
+      const rpEffScale = Math.max(0, rp.runtimeScale ?? rp.prop.scale ?? 1);
+      const rpEffScaleX = Math.max(
+        0,
+        rp.runtimeScaleX ?? (rp.prop as { scaleX?: number }).scaleX ?? 1,
+      );
+      const rpEffScaleY = Math.max(
+        0,
+        rp.runtimeScaleY ?? (rp.prop as { scaleY?: number }).scaleY ?? 1,
+      );
+      if (
+        (rp.runtimeOpacity ?? 1) <= 0.01 ||
+        rpEffScale * rpEffScaleX <= 0.01 ||
+        rpEffScale * rpEffScaleY <= 0.01
+      ) {
+        continue;
+      }
+      if (activeShotLights && lightTargetAnchors && drawnStageBehindLightTargets) {
+        const pKeys = [
+          (typeof rp.prop.id === 'string' && rp.prop.id.trim()) || (typeof rp.prop.propId === 'string' && rp.prop.propId.trim()) || '',
+          typeof rp.prop.type === 'string' ? rp.prop.type.trim() : '',
+        ].filter((k) => k && !drawnStageBehindLightTargets.has(k));
+        if (pKeys.length > 0) {
+          drawShotLightsPass(ctx, activeShotLights, {
+            layer: 'behind_target',
+            sceneProgress,
+            globalSec,
+            width,
+            height,
+            anchors: lightTargetAnchors,
+            onlyTargetKeys: pKeys,
+          });
+          pKeys.forEach((k) => drawnStageBehindLightTargets.add(k));
+        }
+      }
       const isAutoPromotedOverlay =
         Boolean(overlayVehicle && rp === overlayVehicle) ||
         Boolean(hasAnyInsideCounterChar && overlayCounter && rp === overlayCounter);
@@ -47243,17 +48777,31 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ctx.rect(rp.px - sideClipHalfW, item.clipTopY, sideClipHalfW * 2, Math.max(height * 0.65, rp.propSize * 2));
           ctx.clip();
         }
+        const stage4WheelSpinFrontLarge = applyOptionalStage4PropLocomotion(ctx, rp.prop, rp.px, rp.py, globalSec);
+        const frontLargeRuntimeProp: BlueprintPropSpec =
+          typeof rp.runtimeRotationDeg === 'number' ||
+          typeof rp.runtimeScale === 'number' ||
+          typeof rp.runtimeScaleX === 'number' ||
+          typeof rp.runtimeScaleY === 'number'
+            ? {
+                ...rp.prop,
+                ...(typeof rp.runtimeRotationDeg === 'number' ? { rotationDeg: rp.runtimeRotationDeg } : {}),
+                ...(typeof rp.runtimeScale === 'number' ? { scale: rp.runtimeScale } : {}),
+                ...(typeof rp.runtimeScaleX === 'number' ? { scaleX: rp.runtimeScaleX } : {}),
+                ...(typeof rp.runtimeScaleY === 'number' ? { scaleY: rp.runtimeScaleY } : {}),
+              }
+            : rp.prop;
         drawLargeScaleProp2D(ctx, {
           x: rp.px,
           groundY: rp.py,
           unitSize: rp.propSize,
-          prop: isAutoPromotedOverlay ? { ...rp.prop, layer: 'front_overlay' } : rp.prop,
+          prop: isAutoPromotedOverlay ? { ...frontLargeRuntimeProp, layer: 'front_overlay' } : frontLargeRuntimeProp,
           pass: 'front_overlay',
           globalSec,
           accent: accentColor,
           metallic: metallicAccent,
           travelDir: rp.travelDir,
-          wheelSpinRad: rp.wheelSpinRad,
+          wheelSpinRad: stage4WheelSpinFrontLarge ?? rp.wheelSpinRad,
           isMoving: rp.isMoving,
           volumetricOpts: sceneVolumetricOpts,
         });
@@ -47280,10 +48828,12 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           !propFrontInWater &&
           !rp.prop.trajectory &&
           item.clipTopY === undefined;
+        const isBottomAnchoredFront =
+          rp.prop.anchor === 'bottom' && rp.prop.lockFeetToGround !== true && !rp.attachedSocket;
         if (shouldDrawFrontSmallShadow) {
           const surfScale = Math.max(0.45, Math.min(2.4, rp.prop.scale ?? 1));
           const footRatio = getBuiltinPropBottomExtentRatio(rp.prop.type);
-          const shFootY = rp.py + rp.propSize * footRatio * surfScale;
+          const shFootY = isBottomAnchoredFront ? rp.py : rp.py + rp.propSize * footRatio * surfScale;
           const shRx = rp.propSize * 0.42 * surfScale;
           const shRy = Math.max(5, rp.propSize * 0.09 * surfScale);
           drawStudioGroundContactShadow(ctx, {
@@ -47305,16 +48855,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           ctx.fill();
           ctx.restore();
         }
+        const hasPlantWindFront =
+          (rp.prop as BlueprintPropSpec & { plantWind?: PlantWindConfig }).plantWind?.enabled === true;
+        const plantBaseYFront = isBottomAnchoredFront
+          ? rp.py
+          : hasPlantWindFront
+            ? rp.py +
+              measurePropVisualExtents({
+                prop: rp.prop,
+                propSize: rp.propSize,
+                effScale: Math.max(0.3, Math.min(3.5, rp.prop.scale ?? 1)),
+                isCustomVehicleProp: false,
+              }).artworkHalfHBot
+            : rp.py + rp.propSize * getBuiltinPropBottomExtentRatio(rp.prop.type) * Math.max(0.45, Math.min(2.4, rp.prop.scale ?? 1));
+        const stage4WheelSpinFront = applyOptionalStage4PropLocomotion(ctx, rp.prop, rp.px, rp.py, globalSec, plantBaseYFront);
         drawBlueprintProp2D(ctx, {
           x: rp.px,
           y: rp.py,
           size: rp.propSize,
           prop:
-            typeof rp.runtimeRotationDeg === 'number' || typeof rp.runtimeScale === 'number'
+            typeof rp.runtimeRotationDeg === 'number' ||
+            typeof rp.runtimeScale === 'number' ||
+            typeof rp.runtimeScaleX === 'number' ||
+            typeof rp.runtimeScaleY === 'number'
               ? {
                   ...rp.prop,
                   ...(typeof rp.runtimeRotationDeg === 'number' ? { rotationDeg: rp.runtimeRotationDeg } : {}),
                   ...(typeof rp.runtimeScale === 'number' ? { scale: rp.runtimeScale } : {}),
+                  ...(typeof rp.runtimeScaleX === 'number' ? { scaleX: rp.runtimeScaleX } : {}),
+                  ...(typeof rp.runtimeScaleY === 'number' ? { scaleY: rp.runtimeScaleY } : {}),
                 }
               : rp.prop,
           globalSec,
@@ -47330,7 +48899,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           brandLogoUrl,
           brandName,
           travelDir: rp.travelDir,
-          wheelSpinRad: rp.wheelSpinRad,
+          wheelSpinRad: stage4WheelSpinFront ?? rp.wheelSpinRad,
           isMoving: rp.isMoving,
           hideLabel: true,
           flipX: rp.runtimeFlipX,
@@ -47455,8 +49024,26 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         );
       }
     } else if (item.kind === 'character' && item.sc) {
+      if (activeShotLights && lightTargetAnchors && drawnStageBehindLightTargets) {
+        const cid = String(
+          (item.sc.charSpec as { characterId?: string; id?: string }).characterId ??
+            (item.sc.charSpec as { id?: string }).id ??
+            '',
+        ).trim();
+        if (cid && !drawnStageBehindLightTargets.has(cid)) {
+          drawShotLightsPass(ctx, activeShotLights, {
+            layer: 'behind_target',
+            sceneProgress,
+            globalSec,
+            width,
+            height,
+            anchors: lightTargetAnchors,
+            onlyTargetKeys: [cid],
+          });
+          drawnStageBehindLightTargets.add(cid);
+        }
+      }
       const {
-        effectiveCharSpec,
         idx,
         cx,
         charFootY,
@@ -47474,6 +49061,41 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         isKnockedDown,
         envRimSpills,
       } = item.sc;
+      let effectiveCharSpec = item.sc.effectiveCharSpec;
+      // Guardrail 3: Default gaze gently toward active speaker (or camera=0) & clamp extreme limb/hand pose values
+      const activeSpeakerSc = solvedChars.find((s) => s.isActiveSpeaker);
+      const safeHandPose = sanitizeHandPoseGuardrail(effectiveCharSpec.handPose);
+      const nextGazeX = resolveDefaultSpeakerGazeX({
+        explicitEyeLookX: effectiveCharSpec.eyeLookX,
+        isSideProfile: effectiveCharSpec.pose === 'side_profile',
+        isActiveSpeaker,
+        charX: cx,
+        speakerX: activeSpeakerSc ? activeSpeakerSc.cx : null,
+      });
+      const rawSpecRec = effectiveCharSpec as BlueprintCharacterSpec & {
+        shoulderAngle?: number;
+        elbowAngle?: number;
+        wristAngle?: number;
+        kneeAngle?: number;
+      };
+      const needsPosePatch =
+        (effectiveCharSpec.eyeLookX === undefined && Math.abs(nextGazeX) > 0.01) ||
+        safeHandPose.warned ||
+        (typeof rawSpecRec.shoulderAngle === 'number' && clampLimbAngleDeg(rawSpecRec.shoulderAngle, 'shoulder').clamped) ||
+        (typeof rawSpecRec.elbowAngle === 'number' && clampLimbAngleDeg(rawSpecRec.elbowAngle, 'elbow').clamped) ||
+        (typeof rawSpecRec.wristAngle === 'number' && clampLimbAngleDeg(rawSpecRec.wristAngle, 'wrist').clamped) ||
+        (typeof rawSpecRec.kneeAngle === 'number' && clampLimbAngleDeg(rawSpecRec.kneeAngle, 'knee').clamped);
+      if (needsPosePatch) {
+        effectiveCharSpec = {
+          ...effectiveCharSpec,
+          ...(effectiveCharSpec.eyeLookX === undefined ? { eyeLookX: nextGazeX } : {}),
+          ...(safeHandPose.warned && safeHandPose.value ? { handPose: safeHandPose.value as BlueprintCharacterSpec['handPose'] } : {}),
+          ...(typeof rawSpecRec.shoulderAngle === 'number' ? { shoulderAngle: clampLimbAngleDeg(rawSpecRec.shoulderAngle, 'shoulder').value } : {}),
+          ...(typeof rawSpecRec.elbowAngle === 'number' ? { elbowAngle: clampLimbAngleDeg(rawSpecRec.elbowAngle, 'elbow').value } : {}),
+          ...(typeof rawSpecRec.wristAngle === 'number' ? { wristAngle: clampLimbAngleDeg(rawSpecRec.wristAngle, 'wrist').value } : {}),
+          ...(typeof rawSpecRec.kneeAngle === 'number' ? { kneeAngle: clampLimbAngleDeg(rawSpecRec.kneeAngle, 'knee').value } : {}),
+        } as BlueprintCharacterSpec;
+      }
 
       // Strictly isolate each character's canvas state & solid opacity so multi-character shots NEVER turn translucent!
       const charDepthRefY = item.sc.vehicleSeatMount?.pairedVehicleProp
@@ -47953,6 +49575,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     }
     ctx.save();
     applyCinematicCameraTransform(ctx, camFrame, camFrame.stageScale);
+  }
+
+  // Optional additive `shot.lights[]` overlay pass (after fg_cover, strictly BEFORE Pass 6 pills/captions/HUD)
+  if (activeShotLights && lightTargetAnchors) {
+    drawShotLightsPass(ctx, activeShotLights, {
+      layer: 'overlay',
+      sceneProgress,
+      globalSec,
+      width,
+      height,
+      anchors: lightTargetAnchors,
+    });
   }
 
   // PASS 6: UNIFIED CLAMPED STAGE ANNOTATIONS & SPEECH-BUBBLE BINDING PASS
@@ -48756,6 +50390,18 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
               : 4.5,
           wordTimestamps: shot.wordTimestamps,
         },
+        hideDebugPills: Boolean(isFinalExport && !allowDebugPills),
+        charFaceBoxes: solvedChars.map((sc) => {
+          const headW = Math.max(44, sc.estHalfW * 1.15);
+          const headH = Math.max(48, 66 * sc.finalCharScale);
+          const hLeft = stageToScreenX(sc.cx + sc.headCenterOffsetX - headW * 0.5);
+          const hTop = stageToScreenY(sc.headTopY - 4);
+          return { x: hLeft, y: hTop, w: headW, h: headH };
+        }),
+        captionBottomY:
+          !effHideCaptionForBounds && Number.isFinite(sceneCaptionBounds.captionTopY)
+            ? Math.max(height * 0.875, sceneCaptionBounds.captionTopY + height * 0.085)
+            : height * 0.875,
       },
       undefined,
       undefined,
@@ -48939,6 +50585,26 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
             clampedCy = ty;
             break;
           }
+        }
+      }
+
+      // Guardrail 1: Final safety clamp keeping name pill strictly clear of owner & sibling head/face regions
+      const ownerAndSiblingFaces = screenFaceObstacleBoxes.filter(Boolean);
+      if (ownerAndSiblingFaces.length > 0 && ownerAndSiblingFaces.some((fb) => pillBoxesOverlap(makeBox(clampedCx, clampedCy), fb, 4))) {
+        const nudgedPill = clampRectAwayFromBoxes(
+          makeBox(clampedCx, clampedCy),
+          ownerAndSiblingFaces,
+          {
+            safeLeftX: pillMarginX,
+            safeRightX: width - pillMarginX,
+            safeTopY: pillSafeTopScreenY,
+            safeBottomY: pillCaptionTopY,
+          },
+          6,
+        );
+        if (nudgedPill.shifted) {
+          clampedCx = Math.max(minCx, Math.min(maxCx, nudgedPill.x + pill.screenPillW * 0.5));
+          clampedCy = Math.max(minCy, Math.min(maxCy, nudgedPill.y + pill.screenPillH * 0.5));
         }
       }
 

@@ -42,6 +42,7 @@ import {
   findKeyInMapCaseInsensitive,
   mergeVaultIntoAssetLibrary,
 } from './customAssetVaultService';
+import { collectBlueprintImportGuardrailWarnings } from './blueprintGuardrails';
 import {
   applyDirectorEmotionToCharacter,
   expandDirectorHorsesAndCrowdOnShot,
@@ -2911,10 +2912,11 @@ export function sanitizeAndNormalizeBlueprint(
     scenes: safeScenes,
   };
 
+  const guardrailWarnings = collectBlueprintImportGuardrailWarnings(normalized);
   return {
     normalized,
     repairs: Array.from(new Set(repairs)).slice(0, 12),
-    warnings: Array.from(new Set(warnings)).slice(0, 10),
+    warnings: Array.from(new Set([...warnings, ...guardrailWarnings])).slice(0, 16),
     contractAttached: true,
   };
 }

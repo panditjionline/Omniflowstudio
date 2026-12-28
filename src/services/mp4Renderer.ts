@@ -752,6 +752,8 @@ function drawVideoSceneCaptions(
 
 let transitionBufferA: HTMLCanvasElement | null = null;
 let transitionBufferB: HTMLCanvasElement | null = null;
+let zoomBlurScratchCanvas: HTMLCanvasElement | null = null;
+let zoomBlurScratchCtx: CanvasRenderingContext2D | null = null;
 
 function ensureOffscreenBuffer(
   existing: HTMLCanvasElement | null,
@@ -762,6 +764,73 @@ function ensureOffscreenBuffer(
   if (c.width !== width) c.width = width;
   if (c.height !== height) c.height = height;
   return c;
+}
+
+/**
+ * Mobile-safe `zoom_blur` transition composite (ZERO `ctx.filter`, ZERO per-frame allocation).
+ * Uses a pooled downscaled offscreen scratch canvas (~0.20x–0.55x) upscaled bilinearly back
+ * onto the target context so Android/WebView 1080p 60fps MP4 exports never stall on CSS blur.
+ */
+export function drawZoomBlurTransitionFrame(
+  ctx: CanvasRenderingContext2D,
+  sourceA: CanvasImageSource,
+  sourceB: CanvasImageSource,
+  width: number,
+  height: number,
+  tRaw: number,
+  scratchOverride?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D },
+): void {
+  const t = Math.max(0, Math.min(1, Number.isFinite(tRaw) ? tRaw : 0));
+
+  const outScale = 1 + t * 0.12;
+  ctx.save();
+  ctx.globalAlpha = 1 - t;
+  ctx.translate(width / 2, height / 2);
+  ctx.scale(outScale, outScale);
+  ctx.drawImage(sourceA, -width / 2, -height / 2, width, height);
+  ctx.restore();
+
+  const inScale = 1.16 - t * 0.16;
+  const blurPx = Math.max(0, (1 - t) * 8);
+  let drawSource: CanvasImageSource = sourceB;
+
+  if (blurPx > 0.45 && width > 8 && height > 8) {
+    let sCanvas: HTMLCanvasElement | null = scratchOverride?.canvas ?? zoomBlurScratchCanvas;
+    let sCtx: CanvasRenderingContext2D | null = scratchOverride?.ctx ?? zoomBlurScratchCtx;
+
+    if (!scratchOverride && !sCanvas && typeof document !== 'undefined') {
+      zoomBlurScratchCanvas = document.createElement('canvas');
+      zoomBlurScratchCtx = zoomBlurScratchCanvas.getContext('2d');
+      sCanvas = zoomBlurScratchCanvas;
+      sCtx = zoomBlurScratchCtx;
+    }
+
+    if (sCanvas && sCtx) {
+      const downScale = Math.max(0.2, Math.min(0.55, 1 / (1 + blurPx * 0.45)));
+      const sw = Math.max(32, Math.round(width * downScale));
+      const sh = Math.max(32, Math.round(height * downScale));
+      if (sCanvas.width !== sw) sCanvas.width = sw;
+      if (sCanvas.height !== sh) sCanvas.height = sh;
+
+      sCtx.save();
+      if (typeof sCtx.setTransform === 'function') {
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      sCtx.clearRect(0, 0, sw, sh);
+      sCtx.imageSmoothingEnabled = true;
+      sCtx.drawImage(sourceB, 0, 0, sw, sh);
+      sCtx.restore();
+      drawSource = sCanvas;
+    }
+  }
+
+  ctx.save();
+  ctx.globalAlpha = t;
+  ctx.imageSmoothingEnabled = true;
+  ctx.translate(width / 2, height / 2);
+  ctx.scale(inScale, inScale);
+  ctx.drawImage(drawSource, -width / 2, -height / 2, width, height);
+  ctx.restore();
 }
 
 /**
@@ -866,22 +935,7 @@ export function drawCompositeTimelineFrame(
         ctx.drawImage(transitionBufferB, 0, seamY, width, height);
         ctx.restore();
       } else if (activeTransition === 'zoom_blur') {
-        const outScale = 1 + t * 0.12;
-        ctx.save();
-        ctx.globalAlpha = 1 - t;
-        ctx.translate(width / 2, height / 2);
-        ctx.scale(outScale, outScale);
-        ctx.drawImage(transitionBufferA, -width / 2, -height / 2, width, height);
-        ctx.restore();
-
-        const inScale = 1.16 - t * 0.16;
-        ctx.save();
-        ctx.globalAlpha = t;
-        ctx.filter = `blur(${Math.max(0, (1 - t) * 8).toFixed(1)}px)`;
-        ctx.translate(width / 2, height / 2);
-        ctx.scale(inScale, inScale);
-        ctx.drawImage(transitionBufferB, -width / 2, -height / 2, width, height);
-        ctx.restore();
+        drawZoomBlurTransitionFrame(ctx, transitionBufferA, transitionBufferB, width, height, t);
       } else {
         // Crossfade
         ctx.drawImage(transitionBufferA, 0, 0, width, height);

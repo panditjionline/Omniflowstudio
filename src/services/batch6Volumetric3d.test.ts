@@ -671,9 +671,13 @@ test('Batch 6: extended character styles (anime, chibi, corporate_flat) receive 
       `expected volumetric gradients on ${style} (${volSpy.gradients.length} > ${flatSpy.gradients.length})`,
     );
     assert.ok(
-      volSpy.gradients.filter((g) => g.stops.length === 4).length >
-        flatSpy.gradients.filter((g) => g.stops.length === 4).length,
-      `expected 2-tone cel rim 4-stop gradients on ${style}`,
+      volSpy.gradients.filter((g) => g.stops.length >= 3).length >
+        flatSpy.gradients.filter((g) => g.stops.length >= 3).length,
+      `expected volumetric multi-stop (3+) shading gradients on ${style}`,
+    );
+    assert.ok(
+      volSpy.gradients.filter((g) => g.stops.length === 4).length >= 6,
+      `expected smooth 4-stop halo/rim gradients preserved on ${style}`,
     );
   }
 });
