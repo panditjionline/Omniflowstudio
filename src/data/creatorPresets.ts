@@ -82,6 +82,12 @@ export interface CreatorBrandProfile {
   websiteCta: string;
   placementMode?: BrandPlacementMode;
   customBrandShots?: string;
+  hideBrandBadge?: boolean;
+  hideCaptions?: boolean;
+  captionPillDesign?: 'glass_cinema' | 'solid_dark' | 'outline_gold' | 'minimal_text';
+  captionScale?: number;
+  captionPosition?: 'bottom' | 'lower_third' | 'top_safe';
+  captionYOffsetPercent?: number;
   language: ScriptLanguageId;
   visualPreset: VisualPresetId;
   tone: VideoToneId;

@@ -3311,13 +3311,13 @@ export function CreatorRenderStudio({
               ? (rawPaste.brand as Record<string, unknown>)
               : null;
           const pasteBrandName =
-            typeof rawPaste.brandName === 'string' && rawPaste.brandName.trim()
+            typeof rawPaste.brandName === 'string'
               ? rawPaste.brandName.trim()
-              : typeof rawPasteBrand?.name === 'string' && rawPasteBrand.name.trim()
+              : typeof rawPasteBrand?.name === 'string'
                 ? rawPasteBrand.name.trim()
-                : typeof rawPasteBrand?.channelName === 'string' && rawPasteBrand.channelName.trim()
+                : typeof rawPasteBrand?.channelName === 'string'
                   ? rawPasteBrand.channelName.trim()
-                  : typeof rawPasteBrand?.brandName === 'string' && rawPasteBrand.brandName.trim()
+                  : typeof rawPasteBrand?.brandName === 'string'
                     ? rawPasteBrand.brandName.trim()
                     : undefined;
           const pasteFooter =
@@ -3337,12 +3337,12 @@ export function CreatorRenderStudio({
           pastedBrand = resolveBrandProfileOnBlueprintImport(
             brand,
             {
-              ...(pasteBrandName ? { brandName: pasteBrandName } : {}),
+              ...(pasteBrandName !== undefined ? { brandName: pasteBrandName } : {}),
               ...(pasteFooter !== undefined ? { footerHandle: pasteFooter } : {}),
               ...(rawPasteBrand
                 ? {
                     brand: {
-                      name: pasteBrandName || '',
+                      ...(pasteBrandName !== undefined ? { name: pasteBrandName } : {}),
                       ...(typeof rawPasteBrand.logo === 'string' ? { logo: rawPasteBrand.logo } : {}),
                       ...(pasteFooter !== undefined ? { footerUrl: pasteFooter } : {}),
                     },
@@ -3661,7 +3661,7 @@ export function CreatorRenderStudio({
     const isVedic = brand.visualPreset === 'vedic_astrology';
     const toneLabel = resolveEffectiveToneLabel(brand);
     const ctaTarget =
-      brand.websiteCta.trim() || (isVedic ? 'www.panditjionline.online' : brand.brandName.trim() || 'Pandit Ji Online');
+      brand.hideBrandBadge === true ? '' : brand.websiteCta.trim();
 
     const lengthDirective =
       scriptLength === 'short_30s'
@@ -4096,6 +4096,7 @@ export function CreatorRenderStudio({
     let rawPillStyleOverride: BrandCaptionPillStyle | undefined;
     let rawHasExplicitStyleBlock = false;
     let rawExplicitVisualPreset: VisualPresetId | undefined;
+    let rawJsonParsedBrandOk = false;
     try {
       const parsedRaw = JSON.parse(jsonText) as Record<string, unknown>;
       if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)) {
@@ -4125,6 +4126,62 @@ export function CreatorRenderStudio({
         ) {
           rawPillStyleOverride = rawCaptionStyleObj.pillStyle;
         }
+        if (rawCaptionStyleObj) {
+          const candDesign = String(
+            rawCaptionStyleObj.pillDesign ??
+              rawCaptionStyleObj.variant ??
+              rawCaptionStyleObj.pillStyle ??
+              '',
+          )
+            .trim()
+            .toLowerCase()
+            .replace(/[\s-]+/g, '_');
+          const nextDesign =
+            candDesign === 'glass_cinema'
+              ? 'glass_cinema'
+              : candDesign === 'solid_dark' || candDesign === 'minimal_dark'
+                ? 'solid_dark'
+                : candDesign === 'outline_gold' || candDesign === 'gold_outline'
+                  ? 'outline_gold'
+                  : candDesign === 'minimal_text' ||
+                      candDesign === 'no_box' ||
+                      candDesign === 'text_only'
+                    ? 'minimal_text'
+                    : undefined;
+          const rawSc =
+            rawCaptionStyleObj.scale ??
+            rawCaptionStyleObj.sizeScale ??
+            rawCaptionStyleObj.fontScale;
+          const nextScale =
+            typeof rawSc === 'number' && Number.isFinite(rawSc)
+              ? Number(Math.max(0.75, Math.min(1.35, rawSc)).toFixed(2))
+              : undefined;
+          const candPos = String(
+            rawCaptionStyleObj.position ?? rawCaptionStyleObj.placement ?? '',
+          )
+            .trim()
+            .toLowerCase()
+            .replace(/[\s-]+/g, '_');
+          const nextPos =
+            candPos === 'bottom' || candPos === 'lower_third' || candPos === 'top_safe'
+              ? candPos
+              : undefined;
+          const rawOff =
+            rawCaptionStyleObj.yOffsetPercent ?? rawCaptionStyleObj.y_offset_percent;
+          const nextOff =
+            typeof rawOff === 'number' && Number.isFinite(rawOff)
+              ? Number(Math.max(-12, Math.min(12, rawOff)).toFixed(1))
+              : undefined;
+          if (nextDesign || nextScale !== undefined || nextPos || nextOff !== undefined) {
+            rawJsonBrand = {
+              ...rawJsonBrand,
+              ...(nextDesign ? { captionPillDesign: nextDesign } : {}),
+              ...(nextScale !== undefined ? { captionScale: nextScale } : {}),
+              ...(nextPos ? { captionPosition: nextPos } : {}),
+              ...(nextOff !== undefined ? { captionYOffsetPercent: nextOff } : {}),
+            };
+          }
+        }
         rawHasExplicitStyleBlock = Boolean(
           (parsedRaw.style && typeof parsedRaw.style === 'object' && !Array.isArray(parsedRaw.style)) ||
             (parsedRaw.visualStyle &&
@@ -4145,13 +4202,13 @@ export function CreatorRenderStudio({
             ? (parsedRaw.brand as Record<string, unknown>)
             : null;
         const extractedBrandName =
-          typeof parsedRaw.brandName === 'string' && parsedRaw.brandName.trim()
+          typeof parsedRaw.brandName === 'string'
             ? parsedRaw.brandName.trim()
-            : typeof rawBrandObj?.channelName === 'string' && rawBrandObj.channelName.trim()
+            : typeof rawBrandObj?.channelName === 'string'
               ? rawBrandObj.channelName.trim()
-              : typeof rawBrandObj?.name === 'string' && rawBrandObj.name.trim()
+              : typeof rawBrandObj?.name === 'string'
                 ? rawBrandObj.name.trim()
-                : typeof rawBrandObj?.brandName === 'string' && rawBrandObj.brandName.trim()
+                : typeof rawBrandObj?.brandName === 'string'
                   ? rawBrandObj.brandName.trim()
                   : undefined;
         const extractedFooter =
@@ -4169,14 +4226,14 @@ export function CreatorRenderStudio({
                       ? rawBrandObj.websiteCta
                       : undefined;
         const resolved = resolveBrandProfileOnBlueprintImport(
-          brand,
+          rawJsonBrand,
           {
-            ...(extractedBrandName ? { brandName: extractedBrandName } : {}),
+            ...(extractedBrandName !== undefined ? { brandName: extractedBrandName } : {}),
             ...(extractedFooter !== undefined ? { footerHandle: extractedFooter } : {}),
             ...(rawBrandObj
               ? {
                   brand: {
-                    name: extractedBrandName || '',
+                    ...(extractedBrandName !== undefined ? { name: extractedBrandName } : {}),
                     ...(typeof rawBrandObj.logo === 'string'
                       ? { logo: rawBrandObj.logo }
                       : typeof rawBrandObj.logoUrl === 'string'
@@ -4196,6 +4253,7 @@ export function CreatorRenderStudio({
           brandName: resolved.brandName.trim(),
           websiteCta: resolved.websiteCta.trim(),
         };
+        rawJsonParsedBrandOk = true;
       }
     } catch {
       // Fallback cleanly to validator below
@@ -4205,20 +4263,33 @@ export function CreatorRenderStudio({
       hasLockedExternalAudio: Boolean(uploadedAudio?.blob || (isGeneratedAudioFresh && generatedAudio?.blob)),
       autoFixEnabled: autoFixSanitizeJson,
     });
+    const blockBrandByOptOut =
+      rawJsonBrand.hideBrandBadge === true ||
+      verified.normalized.brand?.explicitEmptyBrand === true;
+    const blockFooterByOptOut =
+      rawJsonBrand.hideBrandBadge === true ||
+      verified.normalized.brand?.explicitEmptyFooter === true;
     const nextBrand: CreatorBrandProfile = {
       ...rawJsonBrand,
       ...(verified.normalized.language ? { language: verified.normalized.language } : {}),
       ...(rawExplicitVisualPreset ? { visualPreset: rawExplicitVisualPreset } : {}),
-      brandName: (
-        rawJsonBrand.brandName ||
-        (verified.normalized.brand?.explicitEmptyBrand ? '' : verified.normalized.brand?.name || '')
-      ).trim(),
-      websiteCta: (
-        rawJsonBrand.websiteCta ||
-        (verified.normalized.brand?.explicitEmptyFooter
-          ? ''
-          : verified.normalized.brand?.footerUrl || verified.normalized.brand?.cta || '')
-      ).trim(),
+      ...(rawJsonBrand.hideBrandBadge === true ? { hideBrandBadge: true } : {}),
+      ...(rawJsonBrand.hideCaptions === true ? { hideCaptions: true } : {}),
+      brandName: blockBrandByOptOut
+        ? ''
+        : rawJsonParsedBrandOk
+          ? rawJsonBrand.brandName.trim()
+          : (rawJsonBrand.brandName || verified.normalized.brand?.name || '').trim(),
+      websiteCta: blockFooterByOptOut
+        ? ''
+        : rawJsonParsedBrandOk
+          ? rawJsonBrand.websiteCta.trim()
+          : (
+              rawJsonBrand.websiteCta ||
+              verified.normalized.brand?.footerUrl ||
+              verified.normalized.brand?.cta ||
+              ''
+            ).trim(),
     };
     setBrand(nextBrand);
     saveBrandProfile(nextBrand);
@@ -6390,6 +6461,7 @@ export function CreatorRenderStudio({
             ...sc,
             customAnim: {
               ...(sc.customAnim || {}),
+              ...(animCfg?.captionMode === 'off' ? { captionMode: 'off', hideCaption: true } : {}),
               customDirective: nextDir,
             },
           };
@@ -7186,10 +7258,11 @@ export function CreatorRenderStudio({
         '',
         brand.visualPreset,
       );
+      const shouldIncludeShots = options?.includeShots ?? true;
       return buildCurrentStudioPresetFile({
         presetName: resolvedStyle.name,
-        topic: topicInput || jsonReport.normalized.title,
-        brandName: brand.brandName || 'OmniFlow Studio',
+        topic: shouldIncludeShots ? topicInput || jsonReport.normalized.title : undefined,
+        brandName: brand.brandName,
         brandLogo: brand.logoUrl,
         footerHandle: brand.websiteCta,
         brandPlacementMode: brand.placementMode || 'always_on',
@@ -7213,10 +7286,11 @@ export function CreatorRenderStudio({
           activeJsonAnimConfig?.defaultMotionDirection ||
           resolvedStyle.defaultMotionDirection ||
           'auto',
-        sceneDirectives:
-          activeJsonAnimConfig?.sceneDirectives !== undefined
+        sceneDirectives: shouldIncludeShots
+          ? activeJsonAnimConfig?.sceneDirectives !== undefined
             ? activeJsonAnimConfig.sceneDirectives
-            : resolvedStyle.sceneDirectives,
+            : resolvedStyle.sceneDirectives
+          : [],
         blueprintConfig: {
           depthMode: proBlueprintConfig.depthMode,
           wpm: proBlueprintConfig.wpm,
@@ -7225,8 +7299,8 @@ export function CreatorRenderStudio({
           devanagariAutoShrink: proBlueprintConfig.devanagariAutoShrink,
           ...(volumetricRenderMode === 'volumetric_25d' ? { renderMode: 'volumetric_25d' } : {}),
         },
-        storyboard: jsonReport.normalized,
-        includeShots: options?.includeShots ?? true,
+        storyboard: shouldIncludeShots ? jsonReport.normalized : undefined,
+        includeShots: shouldIncludeShots,
       });
     },
     [
@@ -10023,6 +10097,110 @@ export function CreatorRenderStudio({
                   Keep my Channel Brand &amp; Footer Handle when importing JSON blueprints that omit them
                 </span>
               </label>
+
+              <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={brand.hideBrandBadge === true}
+                    onChange={(e) => updateBrandField('hideBrandBadge', e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+                  />
+                  <span>Hide Brand Badge (clean canvas; block JSON brand override)</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={brand.hideCaptions === true}
+                    onChange={(e) => updateBrandField('hideCaptions', e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-zinc-600 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+                  />
+                  <span>Hide Captions (clean canvas on preview &amp; MP4)</span>
+                </label>
+              </div>
+
+              {brand.hideCaptions !== true && (
+                <div className="sm:col-span-2 grid grid-cols-1 gap-3 rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-300">
+                      Caption Pill Design
+                    </label>
+                    <select
+                      value={brand.captionPillDesign || 'glass_cinema'}
+                      onChange={(e) =>
+                        updateBrandField(
+                          'captionPillDesign',
+                          e.target.value as NonNullable<CreatorBrandProfile['captionPillDesign']>,
+                        )
+                      }
+                      className="mt-1 min-h-[36px] w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="glass_cinema">Glass Cinema</option>
+                      <option value="solid_dark">Solid Dark</option>
+                      <option value="outline_gold">Outline Gold</option>
+                      <option value="minimal_text">Minimal Text (No Box)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-300">
+                      Caption Size ({(brand.captionScale ?? 1).toFixed(2)}×)
+                    </label>
+                    <input
+                      type="range"
+                      min={0.75}
+                      max={1.35}
+                      step={0.05}
+                      value={brand.captionScale ?? 1}
+                      onChange={(e) =>
+                        updateBrandField(
+                          'captionScale',
+                          Number(Math.max(0.75, Math.min(1.35, Number(e.target.value))).toFixed(2)),
+                        )
+                      }
+                      className="mt-2.5 w-full accent-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-300">
+                      Caption Position
+                    </label>
+                    <select
+                      value={brand.captionPosition || 'bottom'}
+                      onChange={(e) =>
+                        updateBrandField(
+                          'captionPosition',
+                          e.target.value as NonNullable<CreatorBrandProfile['captionPosition']>,
+                        )
+                      }
+                      className="mt-1 min-h-[36px] w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="bottom">Bottom (Default)</option>
+                      <option value="lower_third">Lower Third</option>
+                      <option value="top_safe">Top Safe</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-300">
+                      Vertical Offset ({(brand.captionYOffsetPercent ?? 0) >= 0 ? '+' : ''}
+                      {brand.captionYOffsetPercent ?? 0}%)
+                    </label>
+                    <input
+                      type="range"
+                      min={-12}
+                      max={12}
+                      step={1}
+                      value={brand.captionYOffsetPercent ?? 0}
+                      onChange={(e) =>
+                        updateBrandField(
+                          'captionYOffsetPercent',
+                          Math.max(-12, Math.min(12, Math.round(Number(e.target.value)))),
+                        )
+                      }
+                      className="mt-2.5 w-full accent-emerald-500"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-medium text-zinc-300">

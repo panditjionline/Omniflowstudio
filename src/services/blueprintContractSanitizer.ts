@@ -837,18 +837,20 @@ export function saveAutoFixSanitizeJsonMode(enabled: boolean): void {
 
 // ============================================================================
 // Optional Channel Brand Preservation Across Blueprint Imports
-// (Default OFF so blueprints omitting brandName/footerHandle still reset cleanly)
+// (Default ON so external AI JSONs omitting brandName/footerHandle keep channel brand; explicit "" still hides)
 // ============================================================================
 
 const STORAGE_PRESERVE_BRAND_KEY = 'omniflow_preserve_brand_on_import_v1';
 export const PRESERVE_BRAND_ON_IMPORT_CHANGED_EVENT = 'omniflow:preserve-brand-on-import-changed';
 
 export function loadPreserveBrandOnImport(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return true;
   try {
-    return window.localStorage.getItem(STORAGE_PRESERVE_BRAND_KEY) === 'true';
+    const raw = window.localStorage.getItem(STORAGE_PRESERVE_BRAND_KEY);
+    if (raw === null) return true;
+    return raw !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
 

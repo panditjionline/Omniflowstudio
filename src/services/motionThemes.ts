@@ -3485,6 +3485,137 @@ function isKaraokeChunkRepeatingHookBanner(chunkWords: TimedWordToken[], hookTit
   return minLen > 0 && overlap / minLen >= 0.5;
 }
 
+export function shouldSuppressCaptionsForShot(
+  scene: Pick<CompiledTimelineScene, 'scene'>,
+  style?: Pick<ThemeVisualStyle, never> & { captionMode?: string; hideCaptions?: boolean },
+  forceHideCaptions = false,
+): boolean {
+  if (forceHideCaptions) return true;
+  const bpShot = scene.scene.customAnim?.blueprintShot as
+    | { hideCaption?: boolean; hideCaptions?: boolean; captionMode?: string }
+    | undefined;
+  const customAnim = scene.scene.customAnim as
+    | { hideCaption?: boolean; hideCaptions?: boolean; captionMode?: string }
+    | undefined;
+  if (
+    bpShot?.hideCaption === true ||
+    bpShot?.hideCaptions === true ||
+    customAnim?.hideCaption === true ||
+    customAnim?.hideCaptions === true ||
+    style?.hideCaptions === true
+  ) {
+    return true;
+  }
+  const explicitMode = bpShot?.captionMode ?? customAnim?.captionMode ?? style?.captionMode;
+  return explicitMode === 'off';
+}
+
+export function resolveEffectiveBrandText(
+  brand: Pick<CreatorBrandProfile, 'brandName' | 'hideBrandBadge'>,
+): string {
+  if (brand.hideBrandBadge === true) return '';
+  return (brand.brandName || '').trim();
+}
+
+export function resolveEffectiveFooterText(
+  brand: Pick<CreatorBrandProfile, 'websiteCta' | 'hideBrandBadge'>,
+): string {
+  if (brand.hideBrandBadge === true) return '';
+  return (brand.websiteCta || '').trim();
+}
+
+export type CaptionPillDesignId = 'glass_cinema' | 'solid_dark' | 'outline_gold' | 'minimal_text';
+export type CaptionPillPositionId = 'bottom' | 'lower_third' | 'top_safe';
+
+export interface UserCaptionPillPrefs {
+  design?: CaptionPillDesignId;
+  scale?: number;
+  position?: CaptionPillPositionId;
+  yOffsetPercent?: number;
+}
+
+export function clampCaptionScale(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 1;
+  return Number(Math.max(0.75, Math.min(1.35, raw)).toFixed(2));
+}
+
+export function clampCaptionYPercent(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 84;
+  return Number(Math.max(10, Math.min(92, raw)).toFixed(1));
+}
+
+export function clampCaptionYOffsetPercent(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return Number(Math.max(-12, Math.min(12, raw)).toFixed(1));
+}
+
+export function normalizeCaptionPillDesign(raw: unknown): CaptionPillDesignId | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (norm === 'glass_cinema') return 'glass_cinema';
+  if (norm === 'solid_dark' || norm === 'minimal_dark') return 'solid_dark';
+  if (norm === 'outline_gold' || norm === 'gold_outline') return 'outline_gold';
+  if (norm === 'minimal_text' || norm === 'no_box' || norm === 'text_only' || norm === 'none') {
+    return 'minimal_text';
+  }
+  return undefined;
+}
+
+export function normalizeCaptionPillPosition(raw: unknown): CaptionPillPositionId | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (norm === 'bottom' || norm === 'lower_third' || norm === 'top_safe') return norm;
+  return undefined;
+}
+
+export function resolveCaptionVerticalBounds(params: {
+  height: number;
+  boxH: number;
+  defaultCenterYNorm: number;
+  position?: CaptionPillPositionId;
+  yOffsetPercent?: number;
+  explicitCenterYNorm?: number;
+  hudTitleBottomY?: number;
+  maxCaptionBottomY: number;
+}): {
+  boxY: number;
+  minTopY: number;
+  maxTopY: number;
+  targetCenterYNorm: number;
+} {
+  const {
+    height,
+    boxH,
+    defaultCenterYNorm,
+    position = 'bottom',
+    yOffsetPercent = 0,
+    explicitCenterYNorm,
+    hudTitleBottomY = 0,
+    maxCaptionBottomY,
+  } = params;
+  const presetCenterYNorm =
+    explicitCenterYNorm !== undefined
+      ? Math.max(0.10, Math.min(0.92, explicitCenterYNorm))
+      : position === 'top_safe'
+        ? 0.18
+        : position === 'lower_third'
+          ? 0.71
+          : defaultCenterYNorm;
+  const clampedOffsetPct = clampCaptionYOffsetPercent(yOffsetPercent);
+  const targetCenterYNorm = Math.max(
+    0.10,
+    Math.min(0.92, presetCenterYNorm + clampedOffsetPct / 100),
+  );
+  const minTopY = Math.max(
+    Math.round(height * 0.05),
+    hudTitleBottomY > 0 ? Math.round(hudTitleBottomY + 14) : 0,
+  );
+  const maxTopY = Math.max(minTopY, Math.round(maxCaptionBottomY - boxH));
+  const rawBoxY = Math.round(height * targetCenterYNorm - boxH / 2);
+  const boxY = Math.max(minTopY, Math.min(maxTopY, rawBoxY));
+  return { boxY, minTopY, maxTopY, targetCenterYNorm };
+}
+
 function drawKineticKaraokeCaptions(
   ctx: CanvasRenderingContext2D,
   scene: CompiledTimelineScene,
@@ -3500,7 +3631,12 @@ function drawKineticKaraokeCaptions(
   hasVisibleFooterHandle = false,
   hudTitleBottomY = 0,
   reservedBottomFooterTopY = 0,
+  forceHideCaptions = false,
+  userCaptionPrefs?: UserCaptionPillPrefs,
 ): void {
+  if (shouldSuppressCaptionsForShot(scene, style as ThemeVisualStyle & { captionMode?: string; hideCaptions?: boolean }, forceHideCaptions)) {
+    return;
+  }
   if (scene.words.length === 0 || scene.words.every((w) => !(w.text || '').trim())) return;
 
   const isNonSpokenCaptionSym = (txt: string): boolean => {
@@ -3593,13 +3729,18 @@ function drawKineticKaraokeCaptions(
           ? Math.max(26, width * (hasDevanagari ? 0.034 : 0.036))
           : Math.max(24, height * 0.036),
   );
+  const userCaptionScale = clampCaptionScale(userCaptionPrefs?.scale);
   const rawBpFontSize = bpShotForSafeZone?.captionFontSize;
-  let fontSize =
+  const unscaledFontSize =
     typeof rawBpFontSize === 'number' && Number.isFinite(rawBpFontSize) && rawBpFontSize > 0
       ? rawBpFontSize <= 3
         ? Math.max(14, Math.min(72, Math.round(baseFontSize * Math.max(0.6, Math.min(1.8, rawBpFontSize)))))
         : Math.max(14, Math.min(72, Math.round(rawBpFontSize)))
       : baseFontSize;
+  let fontSize = Math.max(
+    14,
+    Math.min(82, Math.round(unscaledFontSize * userCaptionScale)),
+  );
 
   const bpCharsEarly = Array.isArray(bpShotForSafeZone?.characters) ? bpShotForSafeZone.characters : [];
   const rawEarlyCaptionVariant = bpShotForSafeZone?.captionVariant
@@ -3845,12 +3986,20 @@ function drawKineticKaraokeCaptions(
   const captionVariant = rawCaptionVariant
     ? normalizeBlueprintCaptionVariant(rawCaptionVariant)
     : undefined;
+  const userPillDesign = normalizeCaptionPillDesign(userCaptionPrefs?.design);
+  const userCaptionPosition = normalizeCaptionPillPosition(userCaptionPrefs?.position) || 'bottom';
+  const userCaptionYOffsetPct = clampCaptionYOffsetPercent(userCaptionPrefs?.yOffsetPercent);
+  const hasCustomUserPosition =
+    userCaptionPosition !== 'bottom' || userCaptionYOffsetPct !== 0;
   const captionAlign = bpShotForSafeZone?.captionAlign || 'center';
   const isComicBubble = captionVariant === 'comic_bubble';
   const isMinimalBar = captionVariant === 'minimal_bar';
-  const isNoneVariant = captionVariant === 'none';
+  const isMinimalTextDesign = userPillDesign === 'minimal_text';
+  const isNoneVariant = captionVariant === 'none' || (isMinimalTextDesign && !captionVariant);
   const isCleanSubtitle = captionVariant === 'clean_subtitle';
-  const isGlassCinema = captionVariant === 'glass_cinema';
+  const isGlassCinema = captionVariant === 'glass_cinema' || (!captionVariant && userPillDesign === 'glass_cinema');
+  const isSolidDarkDesign = userPillDesign === 'solid_dark';
+  const isOutlineGoldDesign = userPillDesign === 'outline_gold';
   const isNeonPill = captionVariant === 'neon_pill';
 
   const baseBoxPadYMult = isNoneVariant ? 0.16 : isComicBubble ? 0.42 : isMinimalBar ? 0.28 : 0.34;
@@ -4138,9 +4287,25 @@ function drawKineticKaraokeCaptions(
     detectedBottomHudTopNorm !== null
       ? Math.min(baseDefaultCaptionFloorY, Math.max(height * 0.64, maxBoxTopY))
       : baseDefaultCaptionFloorY;
-  const boxY = hasExplicitBpCaptionY
-    ? Math.max(minComicCardClearY, Math.min(maxBoxTopY, rawBoxY))
-    : Math.min(maxBoxTopY, Math.max(Math.max(defaultCaptionFloorY, minComicCardClearY), rawBoxY));
+  const clampedUserVertical =
+    hasCustomUserPosition && !isComicBubble
+      ? resolveCaptionVerticalBounds({
+          height,
+          boxH,
+          defaultCenterYNorm,
+          position: userCaptionPosition,
+          yOffsetPercent: userCaptionYOffsetPct,
+          explicitCenterYNorm:
+            userCaptionPosition === 'bottom' && hasExplicitBpCaptionY ? bpCaptionY : undefined,
+          hudTitleBottomY,
+          maxCaptionBottomY,
+        })
+      : null;
+  const boxY = clampedUserVertical
+    ? clampedUserVertical.boxY
+    : hasExplicitBpCaptionY
+      ? Math.max(minComicCardClearY, Math.min(maxBoxTopY, rawBoxY))
+      : Math.min(maxBoxTopY, Math.max(Math.max(defaultCaptionFloorY, minComicCardClearY), rawBoxY));
 
   // High-Contrast Rounded Caption Bar (respects Custom Visual Style captionPillStyle AND all 6 cinema variants)
   const activeCustomStyleObj = scene.scene.customAnim?.cinemaStyleId
@@ -4262,24 +4427,28 @@ function drawKineticKaraokeCaptions(
       drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, cornerR);
       ctx.fillStyle = customBg
         ? customBg
-        : isGlassCinema
-          ? 'rgba(10, 14, 26, 0.78)'
-          : isNeonPill
-            ? 'rgba(9, 11, 22, 0.88)'
-            : isCleanSubtitle
-              ? 'rgba(8, 10, 16, 0.72)'
-              : isMinimalBar
-                ? 'rgba(12, 15, 24, 0.76)'
-                : customPillStyle === 'minimal_dark'
-                  ? 'rgba(8, 10, 16, 0.92)'
-                  : customPillStyle === 'gold_outline'
-                    ? 'rgba(16, 11, 28, 0.9)'
-                    : style.karaokeCardBg;
+        : isSolidDarkDesign
+          ? 'rgba(8, 10, 16, 0.94)'
+          : isOutlineGoldDesign
+            ? 'rgba(16, 11, 28, 0.90)'
+            : isGlassCinema
+              ? 'rgba(10, 14, 26, 0.78)'
+              : isNeonPill
+                ? 'rgba(9, 11, 22, 0.88)'
+                : isCleanSubtitle
+                  ? 'rgba(8, 10, 16, 0.72)'
+                  : isMinimalBar
+                    ? 'rgba(12, 15, 24, 0.76)'
+                    : customPillStyle === 'minimal_dark'
+                      ? 'rgba(8, 10, 16, 0.92)'
+                      : customPillStyle === 'gold_outline'
+                        ? 'rgba(16, 11, 28, 0.9)'
+                        : style.karaokeCardBg;
       ctx.fill();
       ctx.shadowColor = 'transparent';
 
       // Subtle top glass specular bevel highlight for `glass_cinema`
-      if (isGlassCinema) {
+      if (isGlassCinema && !isSolidDarkDesign && !isOutlineGoldDesign) {
         const glassSheen = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH * 0.55);
         glassSheen.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
         glassSheen.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
@@ -4305,16 +4474,21 @@ function drawKineticKaraokeCaptions(
     } else if (!isBorderHidden) {
       ctx.strokeStyle = customBorder
         ? customBorder
-        : isNeonPill
-          ? accentStrokeColor
-          : isGlassCinema
-            ? 'rgba(255, 255, 255, 0.22)'
-            : customPillStyle === 'gold_outline'
-              ? '#F59E0B'
-              : customPillStyle === 'minimal_dark'
-                ? 'rgba(255, 255, 255, 0.16)'
-                : style.cardBorder;
-      ctx.lineWidth = isNeonPill || customPillStyle === 'gold_outline' ? 2.5 : 1.6;
+        : isOutlineGoldDesign
+          ? '#F59E0B'
+          : isSolidDarkDesign
+            ? 'rgba(255, 255, 255, 0.16)'
+            : isNeonPill
+              ? accentStrokeColor
+              : isGlassCinema
+                ? 'rgba(255, 255, 255, 0.22)'
+                : customPillStyle === 'gold_outline'
+                  ? '#F59E0B'
+                  : customPillStyle === 'minimal_dark'
+                    ? 'rgba(255, 255, 255, 0.16)'
+                    : style.cardBorder;
+      ctx.lineWidth =
+        isNeonPill || isOutlineGoldDesign || customPillStyle === 'gold_outline' ? 2.5 : 1.6;
       if (isNeonPill) {
         ctx.shadowColor = withAlpha(accentStrokeColor, 0x88 / 255);
         ctx.shadowBlur = 6;
@@ -4826,7 +5000,8 @@ function drawAnimatedOutroEndScreen(opts: {
   ctx.lineWidth = 5;
   ctx.stroke();
 
-  if (logoImage && logoImage.naturalWidth > 0) {
+  const effectiveOutroBrandName = resolveEffectiveBrandText(brand);
+  if (brand.hideBrandBadge !== true && logoImage && logoImage.naturalWidth > 0) {
     const innerR = emblemR - 6;
     ctx.save();
     ctx.beginPath();
@@ -4844,25 +5019,27 @@ function drawAnimatedOutroEndScreen(opts: {
       drawH,
     );
     ctx.restore();
-  } else {
-    const initial = (brand.brandName || 'P').trim().charAt(0).toUpperCase();
+  } else if (effectiveOutroBrandName) {
+    const initial = effectiveOutroBrandName.charAt(0).toUpperCase();
     ctx.font = `800 ${Math.round(emblemR * 0.9)}px ${STUDIO_FONT_FAMILY}`;
     ctx.fillStyle = style.accent;
     drawOpticallyCenteredText(ctx, initial, width / 2, emblemY);
   }
 
-  // Brand Name Headline
+  // Brand Name Headline (never force-render a hardcoded fallback when cleared or hidden)
   const nameY = emblemY + emblemR + Math.round(minDim * 0.095);
-  const nameSize = Math.round(minDim * 0.068);
-  ctx.font = `800 ${nameSize}px ${STUDIO_FONT_FAMILY}`;
-  ctx.fillStyle = style.ink;
-  drawOpticallyCenteredText(
-    ctx,
-    (brand.brandName || 'Pandit Ji Online').trim(),
-    width / 2,
-    nameY,
-    width * 0.86,
-  );
+  if (effectiveOutroBrandName) {
+    const nameSize = Math.round(minDim * 0.068);
+    ctx.font = `800 ${nameSize}px ${STUDIO_FONT_FAMILY}`;
+    ctx.fillStyle = style.ink;
+    drawOpticallyCenteredText(
+      ctx,
+      effectiveOutroBrandName,
+      width / 2,
+      nameY,
+      width * 0.86,
+    );
+  }
 
   // Pulsing Subscribe / Follow CTA Button
   const btnY = nameY + Math.round(minDim * 0.13);
@@ -4891,7 +5068,7 @@ function drawAnimatedOutroEndScreen(opts: {
   ctx.restore();
 
   // Website CTA Badge
-  const siteCta = (brand.websiteCta || '').trim();
+  const siteCta = resolveEffectiveFooterText(brand);
   if (siteCta) {
     const siteY = btnY + Math.round(minDim * 0.125);
     const siteFont = Math.round(minDim * 0.03);
@@ -4992,8 +5169,9 @@ function drawPeriodicLowerThird(opts: {
   const visibility = Math.min(enter, exit);
   if (visibility <= 0.01) return;
 
-  const handle = (brand.brandName || 'Pandit Ji Online').trim();
-  const sub = (brand.websiteCta || 'Official Channel').trim().slice(0, 34);
+  const handle = resolveEffectiveBrandText(brand);
+  if (!handle) return;
+  const sub = resolveEffectiveFooterText(brand).slice(0, 34);
   const minDim = Math.min(width, height);
   const titleFs = Math.round(minDim * (isBlueprint2d ? 0.020 : 0.025));
   const subFs = Math.round(minDim * (isBlueprint2d ? 0.016 : 0.019));
@@ -5656,6 +5834,8 @@ function drawSingleSceneLayer(opts: {
   hudOverlayOpacity?: number;
   captionOpacity?: number;
   skipCaptions?: boolean;
+  hideCaptionsOverride?: boolean;
+  userCaptionPrefs?: UserCaptionPillPrefs;
   prevBlueprintShot?: import('./mp4DirectorService').BlueprintShotSpec | null;
   renderMode?: BlueprintRenderMode;
   glowIntensityOverride?: number;
@@ -5700,6 +5880,8 @@ function drawSingleSceneLayer(opts: {
     hudOverlayOpacity,
     captionOpacity = 1,
     skipCaptions = false,
+    hideCaptionsOverride = false,
+    userCaptionPrefs,
     prevBlueprintShot = null,
     renderMode,
     glowIntensityOverride,
@@ -6073,7 +6255,9 @@ function drawSingleSceneLayer(opts: {
       ctx,
       width,
       height,
-      shot: blueprintShot,
+      shot: shouldSuppressCaptionsForShot(scene, undefined, hideCaptionsOverride)
+        ? { ...blueprintShot, hideCaption: true }
+        : blueprintShot,
       driverState,
       globalSec: globalTimeSec,
       localSec,
@@ -6118,7 +6302,9 @@ function drawSingleSceneLayer(opts: {
         shotRenderMode: blueprintShot.renderMode,
         savedRenderMode: loadSavedVolumetricRenderMode(),
       }),
-      captionClearanceText: captionClearanceText ?? (scene.cleanCaption || scene.scene.caption || scene.scene.narration || ''),
+      captionClearanceText: shouldSuppressCaptionsForShot(scene, undefined, hideCaptionsOverride)
+        ? ''
+        : (captionClearanceText ?? (scene.cleanCaption || scene.scene.caption || scene.scene.narration || '')),
       hasVisibleFooterHandle,
       reservedBottomFooterTopY,
       isFinalExport,
@@ -6777,6 +6963,11 @@ function drawSingleSceneLayer(opts: {
       Boolean(isHookShot && globalTimeSec < 2.5 && activeHookBannerTitle),
       effectivePulse,
       rich2dSceneEngineEnabled,
+      hasTicker,
+      0,
+      0,
+      hideCaptionsOverride,
+      userCaptionPrefs,
     );
     ctx.restore();
   }
@@ -7112,8 +7303,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
   const resolveShotFooterMetrics = (targetScene: CompiledTimelineScene, sceneLocalSec: number) => {
     const bpHud = targetScene.scene.customAnim?.blueprintShot;
     const hideHud = bpHud?.hideHud === true;
-    const bName = (brand.brandName || '').trim();
-    const ctaTxt = (brand.websiteCta || '').trim();
+    const bName = resolveEffectiveBrandText(brand);
+    const ctaTxt = resolveEffectiveFooterText(brand);
     const pMode: BrandPlacementMode = brand.placementMode || 'always_on';
     const totalScenesCnt = Math.max(1, scenes.length);
     const isLast = targetScene.index >= totalScenesCnt - 1;
@@ -7171,7 +7362,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         .includes(normHost);
     };
     const fCfg = bpHud?.footerHandleConfig;
-    const hideFooterExplicit = fCfg?.show === false;
+    const hideFooterExplicit = fCfg?.show === false || brand.hideBrandBadge === true;
     const willCta = !hideHud && !hideFooterExplicit && vis.showWebsiteCtaPill && Boolean(ctaTxt) && vis.brandOverlayAlpha >= 0.04;
     const willTicker = !hideHud && !hideFooterExplicit && hasTicker && !(vis.showWebsiteCtaPill && tickerText && hasDupUrl(tickerText));
     const tickerHasInd = hasIndicScript(tickerText);
@@ -7213,11 +7404,11 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     visualStyleMode,
     enable3dCharacter,
     visualPreset: brand.visualPreset,
-    brandWebsiteCta: brand.websiteCta,
-    brandName: brand.brandName,
+    brandWebsiteCta: resolveEffectiveFooterText(brand),
+    brandName: resolveEffectiveBrandText(brand),
     brandLanguage: brand.language,
-    brandLogoImage: logoImage,
-    brandLogoUrl: brand.logoUrl || '',
+    brandLogoImage: brand.hideBrandBadge === true ? null : logoImage,
+    brandLogoUrl: brand.hideBrandBadge === true ? '' : brand.logoUrl || '',
     hasVoiceAudio,
     lipSyncTrack,
     activeVisualSkill,
@@ -7230,6 +7421,13 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     captionClearanceText: activeSceneCaptionClearanceText,
     hasVisibleFooterHandle: preSceneFooterMetrics.hasVisibleFooterHandle,
     reservedBottomFooterTopY: preSceneFooterMetrics.reservedBottomFooterTopY,
+    hideCaptionsOverride: brand.hideCaptions === true,
+    userCaptionPrefs: {
+      design: brand.captionPillDesign,
+      scale: brand.captionScale,
+      position: brand.captionPosition,
+      yOffsetPercent: brand.captionYOffsetPercent,
+    },
     isFinalExport,
     allowDebugPills,
   };
@@ -7575,8 +7773,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
   const hideShotTitle = hideShotHud || activeBpHud?.hideTitle === true;
 
   // Persistent & User-Guided Brand Placement Engine (defaults to always_on across every shot unless explicitly hidden)
-  const brandName = (brand.brandName || '').trim();
-  const ctaText = (brand.websiteCta || '').trim();
+  const brandName = resolveEffectiveBrandText(brand);
+  const ctaText = resolveEffectiveFooterText(brand);
   const placementMode: BrandPlacementMode = brand.placementMode || 'always_on';
   const totalScenesCount = Math.max(1, scenes.length);
   const isFirstShot = activeScene.index === 0;
@@ -7656,8 +7854,10 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       : brandName;
   const brandBadgeCfg = activeBpHud?.brandBadge;
   const footerCfg = activeBpHud?.footerHandleConfig;
-  const hideBrandBadgeExplicit = brandBadgeCfg?.show === false;
-  const hideFooterHandleExplicit = footerCfg?.show === false;
+  const hideBrandBadgeExplicit =
+    brandBadgeCfg?.show === false || brand.hideBrandBadge === true;
+  const hideFooterHandleExplicit =
+    footerCfg?.show === false || brand.hideBrandBadge === true;
 
   const hasValidBrandLogo = Boolean(logoImage && logoImage.naturalWidth > 0);
   const willRenderTopBrandPill =
@@ -8023,6 +8223,13 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       hasVisibleFooterHandle,
       measuredHudTopBottomY,
       measuredBottomFooterTopY,
+      brand.hideCaptions === true,
+      {
+        design: brand.captionPillDesign,
+        scale: brand.captionScale,
+        position: brand.captionPosition,
+        yOffsetPercent: brand.captionYOffsetPercent,
+      },
     );
     ctx.restore();
   }
@@ -8122,6 +8329,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
   // Periodic Lower-Third Handle Overlay: strictly suppressed whenever the bottom Website CTA pill is shown
   // so closing CTA shots display AT MOST one top brand badge and one clean bottom URL pill (never 2x/3x URL!).
   const allowLowerThirdForMode =
+    !hideBrandBadgeExplicit &&
+    Boolean(brandName) &&
     !hideFooterHandleExplicit &&
     !showWebsiteCtaPill &&
     !isLastShot &&
@@ -8451,25 +8660,28 @@ export function drawHighContrastCoverThumbnail(params: {
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 
-  const brandName = (brand.brandName || 'Pandit Ji Online').trim();
-  const brandFontSize = Math.round(isSquare ? minDim * 0.038 : isPortrait ? width * 0.037 : height * 0.042);
-  drawPill(ctx, {
-    text: brandName,
-    centerX: width / 2,
-    centerY: isSquare ? height * 0.095 : isPortrait ? height * 0.09 : height * 0.11,
-    font: `800 ${brandFontSize}px ${STUDIO_FONT_FAMILY}`,
-    textColor: style.pillText,
-    bgColor: style.pillBg,
-    borderColor: style.accent,
-    borderWidth: 3,
-    padX: Math.round(brandFontSize * 1.05),
-    padY: Math.round(brandFontSize * 0.42),
-    maxWidth: width * 0.86,
-    logoImg: logoImage,
-    shadowColor: 'rgba(0,0,0,0.45)',
-    frameWidth: width,
-    frameHeight: height,
-  });
+  const brandName = resolveEffectiveBrandText(brand);
+  const hasCoverLogo = brand.hideBrandBadge !== true && Boolean(logoImage && logoImage.naturalWidth > 0);
+  if (brandName || hasCoverLogo) {
+    const brandFontSize = Math.round(isSquare ? minDim * 0.038 : isPortrait ? width * 0.037 : height * 0.042);
+    drawPill(ctx, {
+      text: brandName,
+      centerX: width / 2,
+      centerY: isSquare ? height * 0.095 : isPortrait ? height * 0.09 : height * 0.11,
+      font: `800 ${brandFontSize}px ${STUDIO_FONT_FAMILY}`,
+      textColor: style.pillText,
+      bgColor: style.pillBg,
+      borderColor: style.accent,
+      borderWidth: 3,
+      padX: Math.round(brandFontSize * 1.05),
+      padY: Math.round(brandFontSize * 0.42),
+      maxWidth: width * 0.86,
+      logoImg: hasCoverLogo ? logoImage : null,
+      shadowColor: 'rgba(0,0,0,0.45)',
+      frameWidth: width,
+      frameHeight: height,
+    });
+  }
 
   const artY = isSquare ? height * 0.35 : isPortrait ? height * 0.36 : height * 0.44;
   const artSize = Math.round(isSquare ? minDim * 0.35 : isPortrait ? width * 0.46 : height * 0.42);
@@ -8536,7 +8748,7 @@ export function drawHighContrastCoverThumbnail(params: {
   });
   ctx.restore();
 
-  const ctaText = (brand.websiteCta || '').trim();
+  const ctaText = resolveEffectiveFooterText(brand);
   if (ctaText) {
     const ctaFontSize = Math.round(isSquare ? minDim * 0.033 : isPortrait ? width * 0.034 : height * 0.036);
     drawPill(ctx, {

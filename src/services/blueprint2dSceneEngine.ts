@@ -4343,8 +4343,12 @@ export function collectCompactSkyShapeObstacleBoxes(
         hasTopLeftEdgeBand = true;
       }
     }
-    const dimR = shKind === 'badge' || shKind === 'text' ? 0 : Math.abs(sh.outerRadius ?? sh.r ?? 0);
-    maxBgDim = Math.max(maxBgDim, Math.abs(sh.w ?? 0), Math.abs(sh.h ?? 0), dimR);
+    const isTextOrBadgeBg = shKind === 'badge' || shKind === 'text';
+    const isRectLikeBg = shKind === 'rect' || shKind === 'rounded_rect';
+    const dimR = isTextOrBadgeBg || isRectLikeBg ? 0 : Math.abs(sh.outerRadius ?? sh.r ?? 0);
+    const dimW = isTextOrBadgeBg ? 0 : Math.abs(sh.w ?? 0);
+    const dimH = isTextOrBadgeBg ? 0 : Math.abs(sh.h ?? 0);
+    maxBgDim = Math.max(maxBgDim, dimW, dimH, dimR);
   }
   const hasMeaningfulNegative = minCoordX < -2 || minCoordY < -2;
   const maxAbsCoord = Math.max(Math.abs(minCoordX), Math.abs(maxCoordX), Math.abs(minCoordY), Math.abs(maxCoordY));
@@ -5261,10 +5265,22 @@ export function softenHighShapeSecondaryDecor(
   }
   const limbRoleSet = new Set([
     'left_leg',
+    'left_thigh',
+    'left_shin',
+    'left_foot',
     'right_leg',
+    'right_thigh',
+    'right_shin',
+    'right_foot',
     'pelvis',
     'left_arm',
+    'left_upper_arm',
+    'left_forearm',
+    'left_hand',
     'right_arm',
+    'right_upper_arm',
+    'right_forearm',
+    'right_hand',
     'decor',
     'torso',
   ]);
@@ -9812,7 +9828,8 @@ export function resolveCharacterRigSocketWorld(params: {
     normalizedCustom &&
       normalizedCustom.some((s) => {
         const r = canonicalizeCustomPartRole(s.partRole);
-        return r === 'left_leg' || r === 'right_leg' || r === 'legs';
+        const parentLeg = resolveCanonicalParentLimbRole(r);
+        return parentLeg === 'left_leg' || parentLeg === 'right_leg' || r === 'legs';
       }),
   );
   const isSeatedSock = spec.pose === 'seated' || action === 'driving';
@@ -9832,7 +9849,10 @@ export function resolveCharacterRigSocketWorld(params: {
     if (!isMeditating || spec.lockFeetToGround === false) return 0;
     if (!hasExplicitCustomLegsSock) return 16;
     const legShapesSock = normalizedCustom
-      ? normalizedCustom.filter((s) => s.partRole === 'left_leg' || s.partRole === 'right_leg')
+      ? normalizedCustom.filter((s) => {
+          const parentLeg = resolveCanonicalParentLimbRole(canonicalizeCustomPartRole(s.partRole));
+          return parentLeg === 'left_leg' || parentLeg === 'right_leg';
+        })
       : [];
     if (legShapesSock.length === 0) return 0;
     let maxB = -Infinity;
@@ -9994,7 +10014,9 @@ export function resolveCharacterRigSocketWorld(params: {
     const side: -1 | 1 = params.socket === 'leftHandSocket' ? -1 : 1;
     const armRole: BlueprintCustomShapePartRole = side < 0 ? 'left_arm' : 'right_arm';
     const explicitArmShapes = normalizedCustom
-      ? normalizedCustom.filter((s) => canonicalizeCustomPartRole(s.partRole) === armRole)
+      ? normalizedCustom.filter(
+          (s) => resolveCanonicalParentLimbRole(canonicalizeCustomPartRole(s.partRole)) === armRole,
+        )
       : [];
     const hasExplicitArmDegSock =
       typeof (side < 0 ? spec.leftArmDeg : spec.rightArmDeg) === 'number' &&
@@ -15245,9 +15267,21 @@ const CANONICAL_PART_ROLES_SET = new Set<BlueprintCustomShapePartRole>([
   'body_mid',
   'torso',
   'left_arm',
+  'left_upper_arm',
+  'left_forearm',
+  'left_hand',
   'right_arm',
+  'right_upper_arm',
+  'right_forearm',
+  'right_hand',
   'left_leg',
+  'left_thigh',
+  'left_shin',
+  'left_foot',
   'right_leg',
+  'right_thigh',
+  'right_shin',
+  'right_foot',
   'front_left_leg',
   'front_right_leg',
   'back_left_leg',
@@ -15265,7 +15299,23 @@ const CANONICAL_PART_ROLES_SET = new Set<BlueprintCustomShapePartRole>([
   'decor',
 ]);
 
-function canonicalizeCustomPartRole(raw?: string): BlueprintCustomShapePartRole | undefined {
+const GRANULAR_LEFT_ARM_ROLES = new Set<string>(['left_upper_arm', 'left_forearm', 'left_hand']);
+const GRANULAR_RIGHT_ARM_ROLES = new Set<string>(['right_upper_arm', 'right_forearm', 'right_hand']);
+const GRANULAR_LEFT_LEG_ROLES = new Set<string>(['left_thigh', 'left_shin', 'left_foot']);
+const GRANULAR_RIGHT_LEG_ROLES = new Set<string>(['right_thigh', 'right_shin', 'right_foot']);
+
+function resolveCanonicalParentLimbRole(
+  role?: string,
+): 'left_arm' | 'right_arm' | 'left_leg' | 'right_leg' | undefined {
+  if (!role) return undefined;
+  if (role === 'left_arm' || GRANULAR_LEFT_ARM_ROLES.has(role)) return 'left_arm';
+  if (role === 'right_arm' || GRANULAR_RIGHT_ARM_ROLES.has(role)) return 'right_arm';
+  if (role === 'left_leg' || GRANULAR_LEFT_LEG_ROLES.has(role)) return 'left_leg';
+  if (role === 'right_leg' || GRANULAR_RIGHT_LEG_ROLES.has(role)) return 'right_leg';
+  return undefined;
+}
+
+export function canonicalizeCustomPartRole(raw?: string): BlueprintCustomShapePartRole | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const norm = raw
     .trim()
@@ -15297,47 +15347,59 @@ function canonicalizeCustomPartRole(raw?: string): BlueprintCustomShapePartRole 
     case 'iris':
       return 'eyes';
     case 'arm_left':
-    case 'left_hand':
-    case 'hand_left':
+      return 'left_arm';
     case 'left_upper_arm':
     case 'upper_left_arm':
+      return 'left_upper_arm';
     case 'left_lower_arm':
     case 'lower_left_arm':
     case 'left_forearm':
     case 'forearm_left':
-      return 'left_arm';
+      return 'left_forearm';
+    case 'left_hand':
+    case 'hand_left':
+      return 'left_hand';
     case 'arm_right':
-    case 'right_hand':
-    case 'hand_right':
+      return 'right_arm';
     case 'right_upper_arm':
     case 'upper_right_arm':
+      return 'right_upper_arm';
     case 'right_lower_arm':
     case 'lower_right_arm':
     case 'right_forearm':
     case 'forearm_right':
-      return 'right_arm';
+      return 'right_forearm';
+    case 'right_hand':
+    case 'hand_right':
+      return 'right_hand';
     case 'leg_left':
-    case 'left_foot':
-    case 'foot_left':
+      return 'left_leg';
     case 'left_upper_leg':
     case 'upper_left_leg':
+    case 'left_thigh':
+      return 'left_thigh';
     case 'left_lower_leg':
     case 'lower_left_leg':
-    case 'left_thigh':
     case 'left_calf':
     case 'left_shin':
-      return 'left_leg';
+      return 'left_shin';
+    case 'left_foot':
+    case 'foot_left':
+      return 'left_foot';
     case 'leg_right':
-    case 'right_foot':
-    case 'foot_right':
+      return 'right_leg';
     case 'right_upper_leg':
     case 'upper_right_leg':
+    case 'right_thigh':
+      return 'right_thigh';
     case 'right_lower_leg':
     case 'lower_right_leg':
-    case 'right_thigh':
     case 'right_calf':
     case 'right_shin':
-      return 'right_leg';
+      return 'right_shin';
+    case 'right_foot':
+    case 'foot_right':
+      return 'right_foot';
     case 'throat':
     case 'collar':
       return 'neck';
@@ -15846,10 +15908,7 @@ export function resolveEntityMultiViewShapes(
         r === 'chest' ||
         r === 'pelvis' ||
         r === 'body_mid' ||
-        r === 'left_arm' ||
-        r === 'right_arm' ||
-        r === 'left_leg' ||
-        r === 'right_leg' ||
+        Boolean(resolveCanonicalParentLimbRole(r)) ||
         isWheelPartRole(raw)
       );
     });
@@ -16460,10 +16519,7 @@ function hasArticulatedCustomRigShapes(spec: BlueprintCharacterSpec): boolean {
   for (let i = 0; i < shapes.length; i++) {
     const role = canonicalizeCustomPartRole(shapes[i].partRole);
     if (
-      role === 'left_arm' ||
-      role === 'right_arm' ||
-      role === 'left_leg' ||
-      role === 'right_leg' ||
+      Boolean(resolveCanonicalParentLimbRole(role)) ||
       role === 'front_left_leg' ||
       role === 'front_right_leg' ||
       role === 'back_left_leg' ||
@@ -22253,7 +22309,7 @@ function transformSvgPathD(
  *    into canonical entity rig bounds without distorting aspect ratio or joint pivots.
  * Well-proportioned canonical centered shapes (`-50..+50` / `-90..+90`) pass through untouched.
  */
-function normalizeEntityCustomShapes(
+export function normalizeEntityCustomShapes(
   shapes: BlueprintCustomShape[],
   maxHalfX = 52,
   maxHalfY = 86,
@@ -22277,6 +22333,7 @@ function normalizeEntityCustomShapes(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+  let hasTopLeftEntityRect = false;
 
   const track = (x?: number, y?: number) => {
     if (typeof x === 'number' && Number.isFinite(x)) {
@@ -22309,16 +22366,31 @@ function normalizeEntityCustomShapes(
             : undefined;
     const k = s.kind ?? s.type ?? (s.d ? 'path' : 'circle');
     const radVal = s.outerRadius ?? s.r ?? 0;
-    if (k === 'rect') {
-      const hw = typeof s.w === 'number' && Number.isFinite(s.w) ? Math.abs(s.w) * 0.5 : radVal;
-      const hh = typeof s.h === 'number' && Number.isFinite(s.h) ? Math.abs(s.h) * 0.5 : radVal;
-      if (sx !== undefined) {
-        track(sx - hw, undefined);
-        track(sx + hw, undefined);
-      }
-      if (sy !== undefined) {
-        track(undefined, sy - hh);
-        track(undefined, sy + hh);
+    const isRectLike = k === 'rect' || k === 'rounded_rect';
+    if (isRectLike) {
+      const wAbs = typeof s.w === 'number' && Number.isFinite(s.w) ? Math.abs(s.w) : 0;
+      const hAbs = typeof s.h === 'number' && Number.isFinite(s.h) ? Math.abs(s.h) : 0;
+      if (s.anchor === 'top_left' && s.clipMask !== true) {
+        hasTopLeftEntityRect = true;
+        if (sx !== undefined) {
+          track(sx, undefined);
+          track(sx + wAbs, undefined);
+        }
+        if (sy !== undefined) {
+          track(undefined, sy);
+          track(undefined, sy + hAbs);
+        }
+      } else {
+        const hw = wAbs * 0.5;
+        const hh = hAbs * 0.5;
+        if (sx !== undefined) {
+          track(sx - hw, undefined);
+          track(sx + hw, undefined);
+        }
+        if (sy !== undefined) {
+          track(undefined, sy - hh);
+          track(undefined, sy + hh);
+        }
       }
     } else {
       const hw = typeof s.w === 'number' && Number.isFinite(s.w) ? Math.abs(s.w) * 0.5 : radVal;
@@ -22382,47 +22454,61 @@ function normalizeEntityCustomShapes(
     const isUndersized =
       isUnitNormalizedRig || (shapes.length >= 2 && maxSpan > 6 && maxSpan < 42);
     const isHeavilyOffCenter = Math.abs(midX) > maxHalfX * 0.85 || Math.abs(midY) > maxHalfY * 0.78;
-    if (!isOversized && !isUndersized && !isHeavilyOffCenter) {
+    if (!isOversized && !isUndersized && !isHeavilyOffCenter && !hasTopLeftEntityRect) {
       return cacheAndReturn(shapes);
     }
-    cxShift = Math.abs(midX) > 20 || isOversized ? midX : 0;
-    cyShift = isHeavilyOffCenter || isOversized ? midY : 0;
-    if (isOversized) {
-      fitScale = Math.min(
-        (maxHalfX * 2.15) / Math.max(1, spanX),
-        (maxHalfY * 2.02) / Math.max(1, spanY),
-      );
-    } else if (isUnitNormalizedRig) {
-      const targetUnitMax = Math.min(maxHalfY * 1.85, 165);
-      fitScale = Math.min(180, targetUnitMax / Math.max(0.1, maxSpan));
-    } else if (isUndersized) {
-      const targetMax = Math.min(maxHalfX * 1.4, 72);
-      fitScale = Math.min(2.3, targetMax / Math.max(6, maxSpan));
+    if (isOversized || isUndersized || isHeavilyOffCenter) {
+      cxShift = Math.abs(midX) > 20 || isOversized ? midX : 0;
+      cyShift = isHeavilyOffCenter || isOversized ? midY : 0;
+      if (isOversized) {
+        fitScale = Math.min(
+          (maxHalfX * 2.15) / Math.max(1, spanX),
+          (maxHalfY * 2.02) / Math.max(1, spanY),
+        );
+      } else if (isUnitNormalizedRig) {
+        const targetUnitMax = Math.min(maxHalfY * 1.85, 165);
+        fitScale = Math.min(180, targetUnitMax / Math.max(0.1, maxSpan));
+      } else if (isUndersized) {
+        const targetMax = Math.min(maxHalfX * 1.4, 72);
+        fitScale = Math.min(2.3, targetMax / Math.max(6, maxSpan));
+      }
     }
   }
 
   return cacheAndReturn(
     shapes.map((s) => {
       const next: BlueprintCustomShape = { ...s };
+      const k = s.kind ?? s.type ?? (s.d ? 'path' : 'circle');
+      const isTopLeftRect =
+        (k === 'rect' || k === 'rounded_rect') &&
+        s.anchor === 'top_left' &&
+        s.clipMask !== true;
+      const topLeftCenterOffX =
+        isTopLeftRect && typeof s.w === 'number' && Number.isFinite(s.w) ? s.w * 0.5 : 0;
+      const topLeftCenterOffY =
+        isTopLeftRect && typeof s.h === 'number' && Number.isFinite(s.h) ? s.h * 0.5 : 0;
+      if (isTopLeftRect) {
+        next.anchor = 'center';
+      }
       if (typeof s.x === 'number' && Number.isFinite(s.x)) {
-        next.x = (s.x - cxShift) * fitScale;
+        next.x = (s.x + topLeftCenterOffX - cxShift) * fitScale;
       } else if (typeof s.cx === 'number' && Number.isFinite(s.cx)) {
-        next.x = (s.cx - cxShift) * fitScale;
+        next.x = (s.cx + topLeftCenterOffX - cxShift) * fitScale;
       } else if (typeof s.x1 === 'number' && Number.isFinite(s.x1)) {
         next.x = (s.x1 - cxShift) * fitScale;
       }
       if (typeof s.y === 'number' && Number.isFinite(s.y)) {
-        next.y = (s.y - cyShift) * fitScale;
+        next.y = (s.y + topLeftCenterOffY - cyShift) * fitScale;
       } else if (typeof s.cy === 'number' && Number.isFinite(s.cy)) {
-        next.y = (s.cy - cyShift) * fitScale;
+        next.y = (s.cy + topLeftCenterOffY - cyShift) * fitScale;
       } else if (typeof s.y1 === 'number' && Number.isFinite(s.y1)) {
         next.y = (s.y1 - cyShift) * fitScale;
       }
       if (typeof s.cx === 'number' && Number.isFinite(s.cx)) {
-        next.cx = (s.cx - cxShift) * fitScale;
+        next.cx = (s.cx + topLeftCenterOffX - cxShift) * fitScale;
       }
       if (typeof s.cy === 'number' && Number.isFinite(s.cy)) {
-        next.cy = (s.cy - cyShift) * fitScale;
+        next.cy = (s.cy + topLeftCenterOffY - cyShift) * fitScale;
       }
       if (typeof s.x1 === 'number' && Number.isFinite(s.x1)) {
         next.x1 = (s.x1 - cxShift) * fitScale;
@@ -22821,6 +22907,13 @@ function drawArticulatedCustomCharacter2D(
     const resolvedRole = canonicalizeCustomPartRole(s.partRole);
     if (resolvedRole && buckets[resolvedRole]) {
       buckets[resolvedRole].push(s);
+      // Keep granular limb sub-parts mirrored inside their parent articulated limb bucket
+      // so existing 2-bone IK, gap-snap, harmonization, and grounding pipelines operate seamlessly
+      // while preserving granular buckets intact.
+      const parentLimbRole = resolveCanonicalParentLimbRole(resolvedRole);
+      if (parentLimbRole && parentLimbRole !== resolvedRole) {
+        buckets[parentLimbRole].push(s);
+      }
       if (
         (resolvedRole === 'torso' || resolvedRole === 'chest' || resolvedRole === 'pelvis') &&
         i < firstTorsoOrigIdx
@@ -22935,9 +23028,12 @@ function drawArticulatedCustomCharacter2D(
       const ry = Math.max(1, typeof s.ry === 'number' && Number.isFinite(s.ry) ? s.ry : (s.h ?? (s.r ? s.r * 2 : 12)) * 0.5);
       return { cx: sx, cy: sy, rx, ry };
     }
-    if (k === 'rect') {
-      const rw = Math.max(2, Math.abs(s.w ?? (s.r ? s.r * 2 : 20)));
-      const rh = Math.max(2, Math.abs(s.h ?? (s.r ? s.r * 2 : 20)));
+    if (k === 'rect' || k === 'rounded_rect') {
+      const rw = Math.max(2, Math.abs(typeof s.w === 'number' && Number.isFinite(s.w) ? s.w : 20));
+      const rh = Math.max(2, Math.abs(typeof s.h === 'number' && Number.isFinite(s.h) ? s.h : 20));
+      if (s.anchor === 'top_left' && s.clipMask !== true) {
+        return { cx: sx + rw * 0.5, cy: sy + rh * 0.5, rx: rw * 0.5, ry: rh * 0.5 };
+      }
       return { cx: sx, cy: sy, rx: rw * 0.5, ry: rh * 0.5 };
     }
     const rx = Math.max(1, (s.w ?? (s.r ? s.r * 2 : 20)) * 0.5);
@@ -23918,9 +24014,9 @@ function drawArticulatedCustomCharacter2D(
     if (k === 'circle' || k === 'ring' || k === 'star') {
       return sy + Math.max(2, s.outerRadius ?? s.r ?? 8);
     }
-    if (k === 'rect') {
-      const rh = typeof s.h === 'number' && Number.isFinite(s.h) ? Math.abs(s.h) : (s.outerRadius ?? s.r ?? 8) * 2;
-      return sy + rh * 0.5;
+    if (k === 'rect' || k === 'rounded_rect') {
+      const rh = typeof s.h === 'number' && Number.isFinite(s.h) ? Math.abs(s.h) : (s.outerRadius ?? 8) * 2;
+      return s.anchor === 'top_left' && s.clipMask !== true ? sy + rh : sy + rh * 0.5;
     }
     const halfH = typeof s.h === 'number' && Number.isFinite(s.h) ? Math.abs(s.h) * 0.5 : (s.outerRadius ?? s.r ?? 8);
     return sy + halfH;
@@ -24284,28 +24380,63 @@ function drawArticulatedCustomCharacter2D(
 
   // Auto-heal detached distal limb segments (floating hands, cuffs, knee-pads, shoes with gap > 3 local units)
   // BEFORE grounding `customGroundOffsetY` and BEFORE any joint rotation.
-  if (buckets.left_arm.length > 1) {
+  // Respect authored `style: "custom"` limbs that declare explicit pivotX/pivotY or targeted partKeyframes.
+  const hasExplicitLimbAuthoring = (
+    list: BlueprintCustomShape[],
+    roles: string[],
+  ): boolean => {
+    if (spec.style !== 'custom') return false;
+    const hasPivot = list.some(
+      (s) =>
+        (typeof s.pivotX === 'number' && Number.isFinite(s.pivotX)) ||
+        (typeof s.pivotY === 'number' && Number.isFinite(s.pivotY)),
+    );
+    if (hasPivot) return true;
+    if (Array.isArray(spec.partKeyframes) && spec.partKeyframes.length > 0) {
+      const roleSet = new Set(roles.map((r) => r.toLowerCase()));
+      return spec.partKeyframes.some(
+        (kf) =>
+          kf &&
+          typeof kf.partRole === 'string' &&
+          roleSet.has(kf.partRole.trim().toLowerCase()),
+      );
+    }
+    return false;
+  };
+  if (
+    buckets.left_arm.length > 1 &&
+    !hasExplicitLimbAuthoring(buckets.left_arm, ['left_arm', 'left_upper_arm', 'left_forearm', 'left_hand'])
+  ) {
     buckets.left_arm = snapDistalLimbSegmentGaps(
       buckets.left_arm,
       hasRawGranularLeftArmRole ? 0.5 : 3,
       hasRawGranularLeftArmRole ? 4 : 0,
     );
   }
-  if (buckets.right_arm.length > 1) {
+  if (
+    buckets.right_arm.length > 1 &&
+    !hasExplicitLimbAuthoring(buckets.right_arm, ['right_arm', 'right_upper_arm', 'right_forearm', 'right_hand'])
+  ) {
     buckets.right_arm = snapDistalLimbSegmentGaps(
       buckets.right_arm,
       hasRawGranularRightArmRole ? 0.5 : 3,
       hasRawGranularRightArmRole ? 4 : 0,
     );
   }
-  if (buckets.left_leg.length > 1) {
+  if (
+    buckets.left_leg.length > 1 &&
+    !hasExplicitLimbAuthoring(buckets.left_leg, ['left_leg', 'left_thigh', 'left_shin', 'left_foot'])
+  ) {
     buckets.left_leg = snapDistalLimbSegmentGaps(
       buckets.left_leg,
       hasRawGranularLegRole ? 0.5 : 3,
       hasRawGranularLegRole ? 4 : 0,
     );
   }
-  if (buckets.right_leg.length > 1) {
+  if (
+    buckets.right_leg.length > 1 &&
+    !hasExplicitLimbAuthoring(buckets.right_leg, ['right_leg', 'right_thigh', 'right_shin', 'right_foot'])
+  ) {
     buckets.right_leg = snapDistalLimbSegmentGaps(
       buckets.right_leg,
       hasRawGranularLegRole ? 0.5 : 3,
@@ -24337,14 +24468,22 @@ function drawArticulatedCustomCharacter2D(
       buckets.front_right_leg.length > 0 ||
       buckets.back_left_leg.length > 0 ||
       buckets.back_right_leg.length > 0;
+    const footDecorLabelRe =
+      /(?:^|[^a-z])(shoe|shoes|boot|boots|foot|feet|sole|heel|sandal|paduka|paw|hoof|claw)(?:$|[^a-z])/;
+    const baseDecorLabelRe = /(?:^|[^a-z])base(?:$|[^a-z])/;
     const decorGroundFootShapes =
-      spec.lockFeetToGround === true
+      spec.lockFeetToGround !== false
         ? buckets.decor.filter((s) => {
             if (!s || isAmbientGlowBackdropShape(s)) return false;
-            const roleStr = `${s.partRole || ''} ${s.id || ''}`.toLowerCase();
-            return /\b(shoe|shoes|boot|boots|foot|feet|sole|heel|sandal|paduka|paw|hoof|claw|base)\b/.test(
-              roleStr,
-            );
+            const sMeta = s as BlueprintCustomShape & { name?: string; label?: string };
+            const roleStr = `${s.partRole || ''} ${s.id || ''} ${sMeta.name || ''} ${sMeta.label || ''}`.toLowerCase();
+            const isFootDecor = footDecorLabelRe.test(roleStr);
+            const isBaseDecor = baseDecorLabelRe.test(roleStr);
+            if (!isFootDecor && !isBaseDecor) return false;
+            const b = measureShapeBox(s);
+            const cy = b ? b.cy : (s.y ?? 0);
+            if (detectedHead && cy <= detectedHead.cy + detectedHead.ry + 8) return false;
+            return isBaseDecor && !isFootDecor ? cy >= 20 : cy >= 10;
           })
         : [];
     const groundCandidates = hasQuadLegs
@@ -24471,10 +24610,12 @@ function drawArticulatedCustomCharacter2D(
     while (idx < list.length) {
       const granularRole = normalizeGranularPartRoleKey(list[idx].partRole);
       const canonicalRole = canonicalizeCustomPartRole(list[idx].partRole);
+      const parentLimbRole = resolveCanonicalParentLimbRole(canonicalRole);
       const kf = shouldSuppressHeadAttachedPartKeyframe(canonicalRole, suppressHeadRolePartKf)
         ? undefined
         : (granularRole ? partKfMap.get(granularRole) : undefined) ??
-          (canonicalRole ? partKfMap.get(canonicalRole) : undefined);
+          (canonicalRole ? partKfMap.get(canonicalRole) : undefined) ??
+          (parentLimbRole ? partKfMap.get(parentLimbRole) : undefined);
       let end = idx + 1;
       while (end < list.length && normalizeGranularPartRoleKey(list[end].partRole) === granularRole) {
         end++;
@@ -24879,9 +25020,29 @@ function drawArticulatedCustomCharacter2D(
         }
         return next;
       };
+      const isExplicitlyAuthoredBeltShape = (ts: BlueprintCustomShape): boolean => {
+        if (spec.style !== 'custom') return false;
+        if (
+          (typeof ts.pivotX === 'number' && Number.isFinite(ts.pivotX)) ||
+          (typeof ts.pivotY === 'number' && Number.isFinite(ts.pivotY))
+        ) {
+          return true;
+        }
+        if (Array.isArray(spec.partKeyframes) && spec.partKeyframes.length > 0 && ts.partRole) {
+          const roleLow = String(ts.partRole).trim().toLowerCase();
+          return spec.partKeyframes.some(
+            (kf) =>
+              kf &&
+              typeof kf.partRole === 'string' &&
+              kf.partRole.trim().toLowerCase() === roleLow,
+          );
+        }
+        return false;
+      };
       const shiftedBeltBands: Array<{ origCy: number; dy: number }> = [];
       const shiftedShapes = new WeakSet<BlueprintCustomShape>();
       const clampBeltShape = (ts: BlueprintCustomShape): BlueprintCustomShape | null => {
+        if (isExplicitlyAuthoredBeltShape(ts)) return null;
         const b = measureShapeBox(ts);
         if (!b) return null;
         const bw = b.rx * 2;
@@ -24930,7 +25091,7 @@ function drawArticulatedCustomCharacter2D(
       // Companion pass: shift any small buckle shape (`h <= 12`) sharing a clamped belt's original y (±3u) by exact same dy
       if (shiftedBeltBands.length > 0) {
         const shiftCompanionBuckle = (ts: BlueprintCustomShape): BlueprintCustomShape | null => {
-          if (shiftedShapes.has(ts)) return null;
+          if (shiftedShapes.has(ts) || isExplicitlyAuthoredBeltShape(ts)) return null;
           const b = measureShapeBox(ts);
           if (!b) return null;
           const bh = b.ry * 2;
@@ -30663,8 +30824,12 @@ function drawBackgroundCustomShapes(
     const shKind = sh.kind || sh.type || (sh.d ? 'path' : sh.text ? 'text' : undefined);
     // Border-radius `r` on `kind: "badge"`/`"text"` (e.g. `r: 14` on a footer URL pill at `x: 0.5, y: 0.935`)
     // is in pixels, NOT stage coordinates, and must NEVER break `usesNormalizedUnitCoords` detection!
-    const dimR = shKind === 'badge' || shKind === 'text' ? 0 : Math.abs(sh.outerRadius ?? sh.r ?? 0);
-    maxBgDim = Math.max(maxBgDim, Math.abs(sh.w ?? 0), Math.abs(sh.h ?? 0), dimR);
+    const isTextOrBadgeDim = shKind === 'badge' || shKind === 'text';
+    const isRectLikeDim = shKind === 'rect' || shKind === 'rounded_rect';
+    const dimR = isTextOrBadgeDim || isRectLikeDim ? 0 : Math.abs(sh.outerRadius ?? sh.r ?? 0);
+    const dimW = isTextOrBadgeDim ? 0 : Math.abs(sh.w ?? 0);
+    const dimH = isTextOrBadgeDim ? 0 : Math.abs(sh.h ?? 0);
+    maxBgDim = Math.max(maxBgDim, dimW, dimH, dimR);
   }
   const hasMeaningfulNegative = minCoordX < -2 || minCoordY < -2;
   const maxAbsCoord = Math.max(
@@ -30891,7 +31056,18 @@ function drawBackgroundCustomShapes(
         ry >= 0 &&
         ry - rh * 0.5 < -5 * pctUnit &&
         ry + rh <= 105 * pctUnit;
-      if (!isEdgeToEdgeGroundBand && !isTopLeftPillarOrHeader) {
+      const isFlushLeftEdgeRect =
+        !shAnchor &&
+        !textMatchedTopLeftRects.has(i) &&
+        !textMatchedCenterRects.has(i) &&
+        !isLegacyCenteredSpan &&
+        rx >= -1 * pctUnit &&
+        rx <= 2 * pctUnit &&
+        rx + rw <= 105 * pctUnit &&
+        rx - rw * 0.5 < -2 * pctUnit &&
+        ry >= 0 &&
+        ry + rh <= 105 * pctUnit;
+      if (!isEdgeToEdgeGroundBand && !isTopLeftPillarOrHeader && !isFlushLeftEdgeRect) {
         return sh;
       }
       changed = true;
@@ -32603,7 +32779,15 @@ function drawBackgroundCustomShapes(
     // Elements wholly below the caption pill (e.g. bottom diya bowls at y >= 88%) never overlap captions
     if (!isExplicitDecor && bbox.minY >= 88) return false;
     // Outer left/right margin architecture (e.g. temple roofs at x <= 19% or x >= 79%) sits beside captions, never under them
-    if (!isExplicitDecor && (bbox.maxX <= 19 || bbox.minX >= 79)) return false;
+    if (
+      !isExplicitDecor &&
+      (bbox.maxX <= 19 ||
+        bbox.minX >= 79 ||
+        (bbox.minX <= 1 && bbox.maxX <= 28) ||
+        (bbox.maxX >= 99 && bbox.minX >= 72))
+    ) {
+      return false;
+    }
     // Clamp non-full-bleed central decorative paths/polylines strictly inside [headerBottom + 14, captionTop - 12]
     return true;
   };
@@ -39540,9 +39724,10 @@ export function measureCharacterHeadTopOffsetUnits(
       normalized.some((s) => {
         const k = String(s.kind ?? s.type ?? '').toLowerCase();
         const r = canonicalizeCustomPartRole(s.partRole) || String(s.partRole || '').trim().toLowerCase();
+        const parentLeg = resolveCanonicalParentLimbRole(r);
         return (
           k === 'rect' &&
-          (r === 'left_leg' || r === 'right_leg') &&
+          (parentLeg === 'left_leg' || parentLeg === 'right_leg') &&
           typeof s.y === 'number' &&
           Math.abs((torsoTopLeftCand.y ?? 0) + (torsoTopLeftCand.h ?? 0) - s.y) <= 4
         );
@@ -39774,7 +39959,8 @@ export function measureCharacterHeadTopOffsetUnits(
       if (headRoles.has(rawRole) || headRoles.has(canonRole)) continue;
       if (legRoles.has(rawRole) || legRoles.has(canonRole)) continue;
       if (canonRole === 'torso' || canonRole === 'chest' || canonRole === 'pelvis' || canonRole === 'cape') continue;
-      if (canonRole === 'left_arm' || canonRole === 'right_arm') continue;
+      const parentLimb = resolveCanonicalParentLimbRole(canonRole);
+      if (parentLimb === 'left_arm' || parentLimb === 'right_arm') continue;
       const roleAndIdBlob = `${s.id || ''} ${rawRole}`.toLowerCase();
       if (/\b(aura|halo|glow|ray|rays|sparkle|sparkles|bg|backdrop)\b/.test(roleAndIdBlob)) continue;
       const b = shapeBounds(s);
@@ -39830,7 +40016,10 @@ export function measureCharacterHeadTopOffsetUnits(
     Number.isFinite(bottomRefY) &&
     (hasExplicitLegs || ((!isSeated && !isMeditating) && (isCompactOrVehicleCustom || bottomRefY > 40)))
   ) {
-    customGroundOffsetY = Math.max(-56, Math.min(112, 98.5 - bottomRefY));
+    const targetLocalFootY = spec.lockFeetToGround === true ? 98.0 : 98.5;
+    const minOffsetClamp = spec.lockFeetToGround === true ? -120 : -56;
+    const maxOffsetClamp = spec.lockFeetToGround === true ? 140 : 112;
+    customGroundOffsetY = Math.max(minOffsetClamp, Math.min(maxOffsetClamp, targetLocalFootY - bottomRefY));
   }
   const effectiveWaistBotY =
     coreTorsoBotY !== null ? coreTorsoBotY : Number.isFinite(torsoBotY) ? torsoBotY : 28;
@@ -40059,8 +40248,8 @@ function measureCharacterEffectiveUnitHeight(spec: BlueprintCharacterSpec): numb
       : measureCharacterHeadTopOffsetUnits(resolved).effectiveUnitHeight;
   }
   const hasHumanoidLegs = shapes.some((s) => {
-    const r = canonicalizeCustomPartRole(s.partRole);
-    return r === 'left_leg' || r === 'right_leg';
+    const parentLeg = resolveCanonicalParentLimbRole(canonicalizeCustomPartRole(s.partRole));
+    return parentLeg === 'left_leg' || parentLeg === 'right_leg';
   });
   const hasVehicleParts = shapes.some((s) =>
     /^(chassis|wheel|front_wheel|back_wheel|windshield|bumper|roof)$/i.test(String(s.partRole || '')),

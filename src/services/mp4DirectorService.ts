@@ -4509,11 +4509,9 @@ export function createStarterStoryboard(
   const introTitle = trimAtWordBoundary(topic, isHindi ? 42 : 46);
 
   const ctaTarget =
-    brand.websiteCta.trim() ||
-    (isVedic ? 'www.panditjionline.online' : DEFAULT_BRAND_PROFILE.websiteCta);
+    brand.hideBrandBadge === true ? '' : brand.websiteCta.trim();
   const brandTitleShort =
-    brand.brandName.trim() ||
-    (isVedic && isHindi ? 'पण्डित जी ऑनलाइन' : DEFAULT_BRAND_PROFILE.brandName);
+    brand.hideBrandBadge === true ? '' : brand.brandName.trim();
   const accent: V3AccentKeyword = isVedic ? inferAccentKeyword(topic) : 'budh';
   const primaryHouses = isVedic
     ? preset.defaultHouses.length > 0

@@ -148,10 +148,24 @@ export function StudioPresetBar({
     setToast({
       kind: 'success',
       message: `Saved v5 Master Blueprint JSON "${data.presetName}" (${shotCount} shot${
-        shotCount > 1 ? 's' : ''
+        shotCount !== 1 ? 's' : ''
       }, ${charCount} character asset${charCount !== 1 ? 's' : ''}, shot timings, 2.5D depthPreset, prop carryState & audio.bgmEnabled: ${
         data.audio.bgmEnabled === false ? 'false' : 'true'
       }).`,
+    });
+  };
+
+  const handleDownloadStyleOnlyPreset = () => {
+    const data = onBuildSavePreset({ includeShots: false });
+    const slug = data.presetName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36);
+    triggerJsonFileDownload(`${slug || 'omniflow'}-style-only-v5.json`, data);
+    setToast({
+      kind: 'success',
+      message: `Saved Style-Only Preset JSON "${data.presetName}" (no old shots, topic, or dialogue included).`,
     });
   };
 
@@ -230,6 +244,17 @@ export function StudioPresetBar({
           <Download className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
           <span className="truncate sm:hidden">Save JSON</span>
           <span className="hidden sm:inline">Download / Save My JSON</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleDownloadStyleOnlyPreset}
+          title="Download clean Style-Only JSON (colors, brand, lighting, captions & audio only — zero old shots or script)"
+          className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-teal-500/45 bg-teal-500/12 px-2.5 text-[11px] font-semibold text-teal-100 whitespace-nowrap transition-colors hover:border-teal-400/75 hover:bg-teal-500/20 sm:min-h-[40px] sm:w-auto sm:justify-start sm:px-3.5 sm:text-xs"
+        >
+          <Download className="h-3.5 w-3.5 shrink-0 text-teal-300" />
+          <span className="truncate sm:hidden">Save Style</span>
+          <span className="hidden sm:inline">Save Style-Only</span>
         </button>
 
         <button

@@ -279,7 +279,7 @@ export interface StyleAnimationSceneDirectiveEntry {
 export interface StyleAnimationConfigBlock {
   defaultLayout?: CustomShotDirectiveLayout;
   defaultMotionDirection?: CustomShotMotionDirection;
-  captionMode?: 'rich_phrases' | 'standard_short';
+  captionMode?: 'rich_phrases' | 'standard_short' | 'off';
   sceneDirectives?: StyleAnimationSceneDirectiveEntry[];
 }
 
@@ -520,7 +520,7 @@ export interface OmniFlowSmartPresetFile {
   brandName?: string;
   footerHandle?: string;
   brand?: {
-    name: string;
+    name?: string;
     logo?: string;
     footerUrl?: string;
     placementMode?: BrandPlacementMode;
@@ -545,6 +545,11 @@ export interface OmniFlowSmartPresetFile {
   };
   captionStyle?: {
     pillStyle: BrandCaptionPillStyle;
+    pillDesign?: 'glass_cinema' | 'solid_dark' | 'outline_gold' | 'minimal_text';
+    scale?: number;
+    position?: 'bottom' | 'lower_third' | 'top_safe';
+    yPercent?: number;
+    yOffsetPercent?: number;
     fontWeight: 'bold' | 'extrabold';
     highlightAccent: string;
     hideCaption?: boolean;
@@ -1569,7 +1574,9 @@ export function loadActiveUploadedStyleConfig(): ActiveUploadedStyleConfigSnapsh
         defaultLayout: sanitizeDirectiveLayout(rawAnim.defaultLayout) || 'auto',
         defaultMotionDirection: sanitizeMotionDirection(rawAnim.defaultMotionDirection) || 'auto',
         captionMode:
-          rawAnim.captionMode === 'standard_short' || rawAnim.captionMode === 'rich_phrases'
+          rawAnim.captionMode === 'standard_short' ||
+          rawAnim.captionMode === 'rich_phrases' ||
+          rawAnim.captionMode === 'off'
             ? rawAnim.captionMode
             : 'rich_phrases',
         sceneDirectives: Array.isArray(rawAnim.sceneDirectives)
@@ -2442,16 +2449,78 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       ? rawCaptionStyle.hideCaption
       : typeof rawCaptionStyle?.hide_caption === 'boolean'
         ? rawCaptionStyle.hide_caption
-        : typeof obj.hideCaption === 'boolean'
-          ? obj.hideCaption
-          : typeof obj.hide_caption === 'boolean'
-            ? obj.hide_caption
+        : typeof rawCaptionStyle?.hideCaptions === 'boolean'
+          ? rawCaptionStyle.hideCaptions
+          : typeof rawCaptionStyle?.hide_captions === 'boolean'
+            ? rawCaptionStyle.hide_captions
+            : rawCaptionStyle?.captionMode === 'off' ||
+                rawAnimation?.captionMode === 'off' ||
+                obj.captionMode === 'off' ||
+                rawAnimation?.hideCaptions === true ||
+                rawAnimation?.hide_captions === true
+              ? true
+              : typeof obj.hideCaption === 'boolean'
+                ? obj.hideCaption
+                : typeof obj.hide_caption === 'boolean'
+                  ? obj.hide_caption
+                  : typeof obj.hideCaptions === 'boolean'
+                    ? obj.hideCaptions
+                    : typeof obj.hide_captions === 'boolean'
+                      ? obj.hide_captions
+                      : undefined;
+  const rawPillDesignCandidate = String(
+    rawCaptionStyle?.pillDesign ??
+      rawCaptionStyle?.variant ??
+      rawCaptionStyle?.pillStyle ??
+      rawStyle.captionPillStyle ??
+      obj.captionPillStyle ??
+      '',
+  )
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const parsedRootPillDesign: 'glass_cinema' | 'solid_dark' | 'outline_gold' | 'minimal_text' | undefined =
+    rawPillDesignCandidate === 'glass_cinema'
+      ? 'glass_cinema'
+      : rawPillDesignCandidate === 'solid_dark' || rawPillDesignCandidate === 'minimal_dark'
+        ? 'solid_dark'
+        : rawPillDesignCandidate === 'outline_gold' || rawPillDesignCandidate === 'gold_outline'
+          ? 'outline_gold'
+          : rawPillDesignCandidate === 'minimal_text' ||
+              rawPillDesignCandidate === 'no_box' ||
+              rawPillDesignCandidate === 'text_only'
+            ? 'minimal_text'
             : undefined;
+  const rawRootScale = rawCaptionStyle?.scale ?? rawCaptionStyle?.sizeScale ?? rawCaptionStyle?.fontScale;
+  const parsedRootCaptionScale: number | undefined =
+    typeof rawRootScale === 'number' && Number.isFinite(rawRootScale)
+      ? Number(Math.max(0.75, Math.min(1.35, rawRootScale)).toFixed(2))
+      : undefined;
+  const rawRootPos = String(rawCaptionStyle?.position ?? rawCaptionStyle?.placement ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const parsedRootCaptionPosition: 'bottom' | 'lower_third' | 'top_safe' | undefined =
+    rawRootPos === 'bottom' || rawRootPos === 'lower_third' || rawRootPos === 'top_safe'
+      ? rawRootPos
+      : undefined;
+  const rawRootYPercent = rawCaptionStyle?.yPercent ?? rawCaptionStyle?.y_percent;
+  const parsedRootYPercent: number | undefined =
+    typeof rawRootYPercent === 'number' && Number.isFinite(rawRootYPercent)
+      ? Number(Math.max(10, Math.min(92, rawRootYPercent)).toFixed(1))
+      : undefined;
+  const rawRootYOffsetPct = rawCaptionStyle?.yOffsetPercent ?? rawCaptionStyle?.y_offset_percent;
+  const parsedRootYOffsetPercent: number | undefined =
+    typeof rawRootYOffsetPct === 'number' && Number.isFinite(rawRootYOffsetPct)
+      ? Number(Math.max(-12, Math.min(12, rawRootYOffsetPct)).toFixed(1))
+      : undefined;
   const rawRootCaptionY = rawCaptionStyle?.captionY ?? rawCaptionStyle?.caption_y;
   const parsedRootCaptionY: number | undefined =
     typeof rawRootCaptionY === 'number' && Number.isFinite(rawRootCaptionY)
       ? Number(Math.max(0.10, Math.min(0.94, rawRootCaptionY)).toFixed(3))
-      : undefined;
+      : parsedRootYPercent !== undefined
+        ? Number((parsedRootYPercent / 100).toFixed(3))
+        : undefined;
   const parsedRootCaptionVariant: BlueprintCaptionVariant | undefined = normalizeBlueprintCaptionVariant(
     rawCaptionStyle?.captionVariant ?? rawCaptionStyle?.caption_variant,
   );
@@ -2462,7 +2531,9 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     const defaultLayout = sanitizeDirectiveLayout(rawAnimation.defaultLayout) || 'auto';
     const defaultMotionDirection = sanitizeMotionDirection(rawAnimation.defaultMotionDirection) || 'auto';
     const captionMode =
-      rawAnimation.captionMode === 'standard_short' || rawAnimation.captionMode === 'rich_phrases'
+      rawAnimation.captionMode === 'standard_short' ||
+      rawAnimation.captionMode === 'rich_phrases' ||
+      rawAnimation.captionMode === 'off'
         ? rawAnimation.captionMode
         : undefined;
     const rawSceneDirs = Array.isArray(rawAnimation.sceneDirectives)
@@ -5933,9 +6004,15 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           ? rec.hideCaption
           : typeof rec.hide_caption === 'boolean'
             ? rec.hide_caption
-            : hasExplicitEmptyCaption
-              ? true
-              : undefined;
+            : typeof rec.hideCaptions === 'boolean'
+              ? rec.hideCaptions
+              : typeof rec.hide_captions === 'boolean'
+                ? rec.hide_captions
+                : rec.captionMode === 'off'
+                  ? true
+                  : hasExplicitEmptyCaption
+                    ? true
+                    : undefined;
 
       const layers: BlueprintCustomLayerSpec[] | undefined = sanitizeBlueprintCustomLayers(
         rec.layers ?? recBgObj?.layers,
@@ -6837,13 +6914,13 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
   const rawBrandObj =
     obj.brand && typeof obj.brand === 'object' ? (obj.brand as Record<string, unknown>) : null;
   const parsedBrandName =
-    typeof obj.brandName === 'string' && obj.brandName.trim()
+    typeof obj.brandName === 'string'
       ? obj.brandName.trim()
-      : typeof rawBrandObj?.channelName === 'string' && rawBrandObj.channelName.trim()
+      : typeof rawBrandObj?.channelName === 'string'
         ? rawBrandObj.channelName.trim()
-        : typeof rawBrandObj?.name === 'string' && rawBrandObj.name.trim()
+        : typeof rawBrandObj?.name === 'string'
           ? rawBrandObj.name.trim()
-          : typeof rawBrandObj?.brandName === 'string' && rawBrandObj.brandName.trim()
+          : typeof rawBrandObj?.brandName === 'string'
             ? rawBrandObj.brandName.trim()
             : undefined;
 
@@ -7005,9 +7082,9 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     typeof obj.schemaVersion === 'string' && obj.schemaVersion.trim() ? obj.schemaVersion.trim() : '';
   const uniqueWarnings = Array.from(new Set(warnings));
   const resolvedBrandBlock: OmniFlowSmartPresetFile['brand'] =
-    rawBrandObj || parsedBrandName || parsedFooterHandle !== undefined
+    rawBrandObj || parsedBrandName !== undefined || parsedFooterHandle !== undefined
       ? {
-          name: parsedBrandName || '',
+          ...(parsedBrandName !== undefined ? { name: parsedBrandName } : {}),
           ...(typeof rawBrandObj?.logo === 'string' && rawBrandObj.logo.trim()
             ? { logo: rawBrandObj.logo.trim() }
             : typeof rawBrandObj?.logoUrl === 'string' && rawBrandObj.logoUrl.trim()
@@ -7049,6 +7126,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       : parsedRootCaptionY !== undefined
         ? { captionY: parsedRootCaptionY }
         : {}),
+    ...(sh.captionFontSize !== undefined
+      ? {}
+      : parsedRootCaptionScale !== undefined
+        ? { captionFontSize: parsedRootCaptionScale }
+        : {}),
     ...(sh.captionVariant !== undefined
       ? {}
       : parsedRootCaptionVariant !== undefined
@@ -7066,7 +7148,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     presetName,
     ...(parsedLanguage ? { language: parsedLanguage } : {}),
     ...(topLevelTopic ? { topic: topLevelTopic } : {}),
-    ...(parsedBrandName ? { brandName: parsedBrandName } : {}),
+    ...(parsedBrandName !== undefined ? { brandName: parsedBrandName } : {}),
     ...(parsedFooterHandle !== undefined ? { footerHandle: parsedFooterHandle } : {}),
     ...(resolvedBrandBlock ? { brand: resolvedBrandBlock } : {}),
     ...(rootBrandBadgeCfg ? { brandBadge: rootBrandBadgeCfg } : {}),
@@ -7087,6 +7169,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     },
     captionStyle: {
       pillStyle: parsedPillStyle,
+      ...(parsedRootPillDesign ? { pillDesign: parsedRootPillDesign } : {}),
+      ...(parsedRootCaptionScale !== undefined ? { scale: parsedRootCaptionScale } : {}),
+      ...(parsedRootCaptionPosition ? { position: parsedRootCaptionPosition } : {}),
+      ...(parsedRootYPercent !== undefined ? { yPercent: parsedRootYPercent } : {}),
+      ...(parsedRootYOffsetPercent !== undefined ? { yOffsetPercent: parsedRootYOffsetPercent } : {}),
       fontWeight: parsedFontWeight,
       highlightAccent: parsedHighlightAccent,
       ...(parsedRootHideCaption !== undefined ? { hideCaption: parsedRootHideCaption } : {}),
@@ -7610,16 +7697,20 @@ export function stripBlueprintToStyleOnlyPreset(
  */
 export function resolveBrandProfileOnBlueprintImport(
   prevBrand: CreatorBrandProfile,
-  preset: Pick<OmniFlowSmartPresetFile, 'brand' | 'brandName' | 'footerHandle'>,
+  preset: Pick<OmniFlowSmartPresetFile, 'brand' | 'brandName' | 'footerHandle' | 'captionStyle'>,
   inferredPresetId: VisualPresetId,
   isStyleOnlyImport = false,
   opts?: { preserveBrandWhenOmitted?: boolean },
 ): CreatorBrandProfile {
   const presetBrandBlock = preset.brand;
+  const hasExplicitBrandName =
+    presetBrandBlock?.name !== undefined || preset.brandName !== undefined;
   const resolvedPresetBrandName =
-    (presetBrandBlock?.name && presetBrandBlock.name.trim()) ||
-    (preset.brandName && preset.brandName.trim()) ||
-    '';
+    presetBrandBlock?.name !== undefined
+      ? presetBrandBlock.name.trim()
+      : preset.brandName !== undefined
+        ? preset.brandName.trim()
+        : '';
   const resolvedPresetLogo =
     typeof presetBrandBlock?.logo === 'string' && presetBrandBlock.logo.trim()
       ? presetBrandBlock.logo.trim()
@@ -7635,23 +7726,45 @@ export function resolveBrandProfileOnBlueprintImport(
   const resolvedPresetPlacement = presetBrandBlock?.placementMode;
   const resolvedPresetCustomShots = presetBrandBlock?.customBrandShots;
   const shouldResetOmittedBrandText = !isStyleOnlyImport && !opts?.preserveBrandWhenOmitted;
-
-  return {
-    ...prevBrand,
-    brandName: resolvedPresetBrandName
+  const userHidBrandBadge = prevBrand.hideBrandBadge === true;
+  const userHidCaptions = prevBrand.hideCaptions === true;
+  const nextBrandName = userHidBrandBadge
+    ? ''
+    : hasExplicitBrandName
       ? resolvedPresetBrandName
       : shouldResetOmittedBrandText
         ? ''
-        : prevBrand.brandName,
-    ...(resolvedPresetLogo ? { logoUrl: resolvedPresetLogo } : {}),
-    websiteCta: hasPresetFooterHandle
+        : prevBrand.brandName;
+  const nextFooterHandle = userHidBrandBadge
+    ? ''
+    : hasPresetFooterHandle
       ? resolvedPresetFooter
       : shouldResetOmittedBrandText
         ? ''
-        : prevBrand.websiteCta,
+        : prevBrand.websiteCta;
+
+  return {
+    ...prevBrand,
+    brandName: nextBrandName,
+    ...(resolvedPresetLogo && !userHidBrandBadge ? { logoUrl: resolvedPresetLogo } : {}),
+    websiteCta: nextFooterHandle,
     ...(resolvedPresetPlacement ? { placementMode: resolvedPresetPlacement } : {}),
     ...(resolvedPresetCustomShots !== undefined
       ? { customBrandShots: resolvedPresetCustomShots }
+      : {}),
+    ...(userHidBrandBadge ? { hideBrandBadge: true } : {}),
+    ...(userHidCaptions ? { hideCaptions: true } : {}),
+    ...(preset.captionStyle?.pillDesign
+      ? { captionPillDesign: preset.captionStyle.pillDesign }
+      : {}),
+    ...(preset.captionStyle?.scale !== undefined
+      ? { captionScale: Math.max(0.75, Math.min(1.35, preset.captionStyle.scale)) }
+      : {}),
+    ...(preset.captionStyle?.position
+      ? { captionPosition: preset.captionStyle.position }
+      : {}),
+    ...(preset.captionStyle?.yOffsetPercent !== undefined
+      ? { captionYOffsetPercent: Math.max(-12, Math.min(12, preset.captionStyle.yOffsetPercent)) }
       : {}),
     visualPreset: inferredPresetId,
   };
@@ -7751,8 +7864,9 @@ export function buildCurrentStudioPresetFile(params: {
         )
         .filter((item): item is StyleAnimationSceneDirectiveEntry => Boolean(item))
     : [];
-  const sceneDirectives: StyleAnimationSceneDirectiveEntry[] =
-    explicitSceneDirectives !== undefined
+  const sceneDirectives: StyleAnimationSceneDirectiveEntry[] = !includeShots
+    ? []
+    : explicitSceneDirectives !== undefined
       ? explicitSceneDirectives
       : style.sceneDirectives && style.sceneDirectives.length > 0
         ? style.sceneDirectives
@@ -7764,10 +7878,7 @@ export function buildCurrentStudioPresetFile(params: {
           storyboardSceneToBlueprintShot(sc, idx, effectiveVisualPreset),
         )
       : [];
-  const exportedShots: BlueprintShotSpec[] =
-    mappedStoryboardShots.length > 0
-      ? mappedStoryboardShots
-      : createSampleMasterBlueprintFile().shots || [];
+  const exportedShots: BlueprintShotSpec[] = includeShots ? mappedStoryboardShots : [];
 
   const resolvedBlueprintConfig =
     explicitBlueprintConfig ||
@@ -9065,6 +9176,8 @@ export function sanitizeBlueprintCustomShapes(
       'right_thigh',
       'left_shin',
       'right_shin',
+      'left_foot',
+      'right_foot',
       'front_left_leg',
       'front_right_leg',
       'back_left_leg',
@@ -9096,10 +9209,34 @@ export function sanitizeBlueprintCustomShapes(
       shape.partRole = 'left_arm';
     } else if (rawPartRole === 'arm_right') {
       shape.partRole = 'right_arm';
-    } else if (rawPartRole === 'leg_left' || rawPartRole === 'left_foot') {
+    } else if (rawPartRole === 'upper_left_arm') {
+      shape.partRole = 'left_upper_arm';
+    } else if (rawPartRole === 'upper_right_arm') {
+      shape.partRole = 'right_upper_arm';
+    } else if (rawPartRole === 'left_lower_arm' || rawPartRole === 'lower_left_arm' || rawPartRole === 'forearm_left') {
+      shape.partRole = 'left_forearm';
+    } else if (rawPartRole === 'right_lower_arm' || rawPartRole === 'lower_right_arm' || rawPartRole === 'forearm_right') {
+      shape.partRole = 'right_forearm';
+    } else if (rawPartRole === 'hand_left') {
+      shape.partRole = 'left_hand';
+    } else if (rawPartRole === 'hand_right') {
+      shape.partRole = 'right_hand';
+    } else if (rawPartRole === 'leg_left') {
       shape.partRole = 'left_leg';
-    } else if (rawPartRole === 'leg_right' || rawPartRole === 'right_foot') {
+    } else if (rawPartRole === 'leg_right') {
       shape.partRole = 'right_leg';
+    } else if (rawPartRole === 'left_upper_leg' || rawPartRole === 'upper_left_leg') {
+      shape.partRole = 'left_thigh';
+    } else if (rawPartRole === 'right_upper_leg' || rawPartRole === 'upper_right_leg') {
+      shape.partRole = 'right_thigh';
+    } else if (rawPartRole === 'left_lower_leg' || rawPartRole === 'lower_left_leg' || rawPartRole === 'left_calf') {
+      shape.partRole = 'left_shin';
+    } else if (rawPartRole === 'right_lower_leg' || rawPartRole === 'lower_right_leg' || rawPartRole === 'right_calf') {
+      shape.partRole = 'right_shin';
+    } else if (rawPartRole === 'foot_left') {
+      shape.partRole = 'left_foot';
+    } else if (rawPartRole === 'foot_right') {
+      shape.partRole = 'right_foot';
     } else if (rawPartRole === 'ornament' || rawPartRole === 'crown' || rawPartRole === 'tilak' || rawPartRole === 'accessory') {
       shape.partRole = 'decor';
     } else if (rawPartRole === 'horn' || rawPartRole === 'crest' || rawPartRole === 'spikes') {
