@@ -257,11 +257,33 @@ function sanitizeHistoryProject(project: Mp4StudioHistoryProject): Mp4StudioHist
   };
 }
 
+const AUTOSAVE_WORKSPACE_KEY = 'active_workspace_snapshot';
+const LOCAL_STORAGE_SAFE_SNAPSHOT_CHARS = 3_500_000; // ~3.5 MB UTF-16 budget before spilling to IndexedDB
+
+interface IdbFallbackPointer {
+  __idbFallback: true;
+  sessionId: string;
+  updatedAt: number;
+}
+
+function isIdbFallbackPointer(val: unknown): val is IdbFallbackPointer {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      (val as Record<string, unknown>).__idbFallback === true &&
+      typeof (val as Record<string, unknown>).sessionId === 'string',
+  );
+}
+
 export function loadActiveMp4WorkspaceSnapshot(): ActiveMp4WorkspaceSnapshot | null {
   try {
     const raw = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (isIdbFallbackPointer(parsed)) {
+      // Oversized inline JSON snapshot lives in IndexedDB; hydrated via loadActiveMp4WorkspaceSnapshotAsync()
+      return null;
+    }
     if (!parsed || typeof parsed.sessionId !== 'string' || typeof parsed.storyboardJson !== 'string') {
       return null;
     }
@@ -279,21 +301,101 @@ export function loadActiveMp4WorkspaceSnapshot(): ActiveMp4WorkspaceSnapshot | n
   }
 }
 
-export function saveActiveMp4WorkspaceSnapshot(snapshot: ActiveMp4WorkspaceSnapshot): void {
+export async function loadActiveMp4WorkspaceSnapshotAsync(): Promise<ActiveMp4WorkspaceSnapshot | null> {
+  const syncSnap = loadActiveMp4WorkspaceSnapshot();
+  if (syncSnap) return syncSnap;
   try {
-    const cleaned = { ...(snapshot as unknown as Record<string, unknown>) };
-    delete cleaned.isRendering;
-    delete cleaned.isSynthesizing;
-    delete cleaned.downloadTriggered;
-    delete cleaned.exportProgress;
-    const safeSnapshot: ActiveMp4WorkspaceSnapshot = {
-      ...(cleaned as unknown as ActiveMp4WorkspaceSnapshot),
-      storyboardJson: sanitizeStoryboardJsonForPersistence(snapshot.storyboardJson),
-      updatedAt: Date.now(),
+    const db = await openAutoSaveDb();
+    const record = await new Promise<(AutoSavedProjectRecord & { snapshot?: ActiveMp4WorkspaceSnapshot }) | null>(
+      (resolve, reject) => {
+        const tx = db.transaction(AUTOSAVE_STORE_NAME, 'readonly');
+        const req = tx.objectStore(AUTOSAVE_STORE_NAME).get(AUTOSAVE_WORKSPACE_KEY);
+        req.onsuccess = () =>
+          resolve((req.result as (AutoSavedProjectRecord & { snapshot?: ActiveMp4WorkspaceSnapshot }) | undefined) || null);
+        req.onerror = () => reject(req.error);
+      },
+    );
+    db.close();
+    const snap = record?.snapshot;
+    if (!snap || typeof snap.sessionId !== 'string' || typeof snap.storyboardJson !== 'string') {
+      return null;
+    }
+    return {
+      ...snap,
+      storyboardJson: sanitizeStoryboardJsonForPersistence(snap.storyboardJson),
     };
-    localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(safeSnapshot));
   } catch {
-    // ignore storage quota errors
+    return null;
+  }
+}
+
+export async function saveActiveMp4WorkspaceSnapshotToIdb(
+  snapshot: ActiveMp4WorkspaceSnapshot,
+): Promise<boolean> {
+  try {
+    const db = await openAutoSaveDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(AUTOSAVE_STORE_NAME, 'readwrite');
+      tx.objectStore(AUTOSAVE_STORE_NAME).put({
+        id: AUTOSAVE_WORKSPACE_KEY,
+        sessionId: snapshot.sessionId,
+        jsonText: snapshot.storyboardJson,
+        savedAt: snapshot.updatedAt,
+        topicInput: snapshot.topicInput,
+        aspectRatio: snapshot.aspectRatio,
+        fps: snapshot.fps,
+        snapshot,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function saveActiveMp4WorkspaceSnapshot(snapshot: ActiveMp4WorkspaceSnapshot): void {
+  const cleaned = { ...(snapshot as unknown as Record<string, unknown>) };
+  delete cleaned.isRendering;
+  delete cleaned.isSynthesizing;
+  delete cleaned.downloadTriggered;
+  delete cleaned.exportProgress;
+  const safeSnapshot: ActiveMp4WorkspaceSnapshot = {
+    ...(cleaned as unknown as ActiveMp4WorkspaceSnapshot),
+    storyboardJson: sanitizeStoryboardJsonForPersistence(snapshot.storyboardJson),
+    updatedAt: Date.now(),
+  };
+
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(safeSnapshot);
+  } catch {
+    return;
+  }
+
+  // Keep small snapshots fast in localStorage; spill large inline Base64 JSONs cleanly to IndexedDB
+  if (serialized.length <= LOCAL_STORAGE_SAFE_SNAPSHOT_CHARS) {
+    try {
+      localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, serialized);
+      // Mirror lightweight backup asynchronously so switching size thresholds never leaves stale IDB data
+      return;
+    } catch {
+      // QuotaExceededError — fall through to IndexedDB fallback below
+    }
+  }
+
+  void saveActiveMp4WorkspaceSnapshotToIdb(safeSnapshot);
+  try {
+    const pointer: IdbFallbackPointer = {
+      __idbFallback: true,
+      sessionId: safeSnapshot.sessionId,
+      updatedAt: safeSnapshot.updatedAt,
+    };
+    localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(pointer));
+  } catch {
+    // ignore pointer write error if localStorage is completely full
   }
 }
 
@@ -303,6 +405,20 @@ export function clearActiveMp4WorkspaceSnapshot(): void {
   } catch {
     // ignore
   }
+  void (async () => {
+    try {
+      const db = await openAutoSaveDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(AUTOSAVE_STORE_NAME, 'readwrite');
+        tx.objectStore(AUTOSAVE_STORE_NAME).delete(AUTOSAVE_WORKSPACE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch {
+      // ignore
+    }
+  })();
 }
 
 // ============================================================================

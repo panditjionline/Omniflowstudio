@@ -719,7 +719,33 @@ export type BlueprintCustomShapeKind =
   | 'wedge'
   | 'connector'
   | 'image'
+  | 'perspective_road'
   | 'group';
+
+export interface BlueprintSpriteSheetConfig {
+  /** Optional media source (`#/assetLibrary/media/<key>`, `data:image/*`, `https://`, `blob:`, `idb://`) */
+  src?: string;
+  /** Number of columns in the sprite atlas grid (1..64) */
+  cols: number;
+  /** Number of rows in the sprite atlas grid (1..64) */
+  rows: number;
+  /** Optional total active frames in the atlas (defaults to `cols * rows`) */
+  frameCount?: number;
+  /** Playback frame rate in frames/second (default 12) */
+  fps?: number;
+  /** Loop continuously (default true) */
+  loop?: boolean;
+  /** Reverse direction at ends instead of jumping back to start (default false) */
+  pingPong?: boolean;
+  /** Optional inclusive start frame index (0-based, default 0) */
+  startFrame?: number;
+  /** Optional inclusive end frame index (0-based, default `frameCount - 1`) */
+  endFrame?: number;
+  /** When true, clock uses `globalSec` instead of `localSec` so cycles continue across shot cuts */
+  useGlobalTime?: boolean;
+  /** Mirror frame horizontally when blitting */
+  flipX?: boolean;
+}
 
 export interface BlueprintShapeGradient {
   type: 'linear' | 'radial';
@@ -812,7 +838,21 @@ export interface BlueprintCustomShape {
   d?: string;
   /** Optional media source for `kind: "image"` (`#/assetLibrary/media/<id>`, inline `<svg...>`, `data:image/*`, or `https://`) */
   src?: string;
+  /** Optional sprite-sheet atlas playback config for `kind: "image"` */
+  spriteSheet?: BlueprintSpriteSheetConfig;
   fit?: 'contain' | 'cover';
+  /** Optional `kind: "perspective_road"` configuration fields */
+  horizonY?: number;
+  roadWidthBottom?: number;
+  roadWidthTop?: number;
+  lanes?: number;
+  speed?: number;
+  curve?: number;
+  asphaltColor?: string;
+  stripeColor?: string;
+  shoulderColor?: string;
+  useGlobalTime?: boolean;
+  segments?: number;
   coordMode?: 'local' | 'percent';
   /** Hex `#RRGGBB`, `rgba(...)`, CSS gradient string, gradient object, or `'none'` for hollow stroked outlines */
   fill?: string | BlueprintShapeGradient;
@@ -1315,6 +1355,8 @@ export interface BlueprintCharacterSpec {
     rightFoot?: { x: number; y: number };
   };
   spriteUrl?: string;
+  /** Optional sprite-sheet atlas animation config (reuses unified LRU image cache) */
+  spriteSheet?: BlueprintSpriteSheetConfig;
   /** Optional Custom Character Library base sprite pack ID (e.g. "1000453462") resolved to `<id>_<pose>` PNGs first */
   baseSpriteId?: string;
   /** Alias for `baseSpriteId` pointing to a saved 4/8-pose Custom Character Library pack */
@@ -1514,6 +1556,10 @@ export interface BlueprintPropSpec {
   /** Set true to carry recurring data prop state forward; set false to explicitly reset state on this shot */
   carryState?: boolean;
   customShapes?: BlueprintCustomShape[];
+  /** Optional prop sprite image URL (`#/assetLibrary/media/<key>`, `data:image/*`, `https://`, `blob:`, `idb://`) */
+  spriteUrl?: string;
+  /** Optional prop sprite-sheet atlas animation config */
+  spriteSheet?: BlueprintSpriteSheetConfig;
   /** Optional multi-angle custom shapes (`front`, `side`, `back`) switched automatically by `facing` / `turnDeg` */
   views?: BlueprintMultiViewShapes;
   /** Optional per-partRole keyframe overrides (`t`: 0..1) applied to matching customShapes */
@@ -1783,6 +1829,8 @@ export interface BlueprintCameraKeyframe {
   orbitTargetY?: number;
   /** Optional 2.5D camera vertical tilt angle in degrees (-30..30) */
   tiltDeg?: number;
+  /** Optional explicit coordinate mode for x/y/targetX/targetY ('percent': 0..100, 'normalized': 0..1). Omitted keeps legacy auto-heuristic. */
+  coordMode?: 'percent' | 'normalized';
   easing?: BlueprintMotionEasing;
 }
 
@@ -1805,6 +1853,14 @@ export interface BlueprintShotCameraConfig {
   orbitTargetX?: number;
   targetY?: number;
   orbitTargetY?: number;
+  /** Optional deterministic camera smoothing/damping factor (0..1; 0/omitted = exact legacy behavior) */
+  smoothing?: number;
+  /** Optional deterministic speaker auto-focus damping factor (0..1; 0/omitted = exact legacy behavior) */
+  autoFocusDamping?: number;
+  /** Optional smooth opening camera carry blend from the previous shot's end frame (default false) */
+  carryFromPrevShot?: boolean;
+  /** Optional explicit coordinate mode for keyframe/target coordinates ('percent': 0..100, 'normalized': 0..1) */
+  coordMode?: 'percent' | 'normalized';
   easing?: BlueprintMotionEasing;
   keyframes?: BlueprintCameraKeyframe[];
   cameraKeyframes?: BlueprintCameraKeyframe[];
@@ -1981,6 +2037,14 @@ export interface BlueprintShotSpec {
   depthOfField?: boolean | { focusZ?: number; blurPx?: number };
   /** Optional directional camera motion blur strength (`0..1` or `boolean`) */
   motionBlur?: boolean | number;
+  /** Optional deterministic camera smoothing/damping factor (0..1; 0/omitted = exact legacy behavior) */
+  cameraSmoothing?: number;
+  /** Optional deterministic speaker auto-focus damping factor (0..1; 0/omitted = exact legacy behavior) */
+  autoFocusDamping?: number;
+  /** Optional smooth opening camera carry blend from the previous shot's end frame (default false) */
+  carryFromPrevShot?: boolean;
+  /** Optional explicit coordinate mode for camera keyframe/target coordinates ('percent': 0..100, 'normalized': 0..1) */
+  cameraCoordMode?: 'percent' | 'normalized';
   focusTarget?: BlueprintFocusTarget;
   lightingMood?: BlueprintLightingMood;
   /** Optional directional light angle in degrees (0..360; 0=right, 90=bottom, 180=left, 270=top; default ~315 top-left) or cardinal string */

@@ -58,9 +58,9 @@ export const BLUEPRINT_CONTRACT_BOUNDS = {
   maxAssetLibraryBackgrounds: 128,
   maxAssetLibraryCharacters: 128,
   maxAssetLibraryProps: 200,
-  maxAssetLibraryMedia: 96,
+  maxAssetLibraryMedia: 250,
   maxAssetLibraryFonts: 32,
-  maxInlineMediaBytes: 2_097_152, // 2048 KB (2 MB) per inline SVG/data-URI asset
+  maxInlineMediaBytes: 10_485_760, // 10 MB per inline SVG/data-URI asset (kept inline for portable JSON)
   softWarnActiveFrameShapes: 2000,
   softWarnShadowBlurShapes: 25,
 } as const;
@@ -258,6 +258,7 @@ export interface AiBuilderContractSpec {
     image: string;
     connector: string;
     group: string;
+    perspective_road?: string;
     fillGradient: string;
     compositing: string;
     partRoles: string[];
@@ -436,9 +437,10 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       line: '{kind:"line",x1,y1,x2,y2,stroke,strokeWidth?|lineWidth?,lineCap?,lineDash?}',
       text: '{kind:"text",text,x,y,fontSize,fontFamily?,fill|textColor,strokeColor?,strokeWidth?,textOutline?,align?} (center x,y)',
       badge: '{kind:"badge",text,x,y,w?,h?,borderRadius?,fill,textColor?,stroke?,fontSize?} (center x,y)',
-      image: '{kind:"image",src:"#/assetLibrary/media/id|data:image/... (preferred offline-safe) | https://...png/.webp",x,y,w,h,fit?,partRole?,pivotX?,pivotY?}',
+      image: '{kind:"image",src:"#/assetLibrary/media/id|data:image/... (preferred offline-safe) | https://...png/.webp",x,y,w,h,fit?,partRole?,pivotX?,pivotY?,spriteSheet?}',
       connector: '{kind:"connector",fromId,toId,connectorStyle,stroke,strokeWidth?|lineWidth?,drawStartT?,drawEndT?,arrowHead?}',
       group: '{kind:"group",x?,y?,cx?,cy?,pivotX?,pivotY?,scale?,rotationDeg?,opacity?,motion?,keyframes?,atWord?,children:Shape[]} (local coordinate container, recursive nesting up to depth 4)',
+      perspective_road: '{kind:"perspective_road",horizonY?,roadWidthBottom?,roadWidthTop?,lanes?,speed?,curve?,asphaltColor?,stripeColor?,shoulderColor?,useGlobalTime?,segments?} (8..14 flat quads, 60fps mobile-safe)',
       fillGradient: '{type:"linear"|"radial",angleDeg?,x1?,y1?,x2?,y2?,cx?,cy?,r?,stops:[{offset,color}]}',
       compositing: `per-shape & layer blendMode ("source-over"|"screen"|"multiply"|"overlay"|"lighter"), shadowBlur (0..18), shadowColor, shadowOffsetX, shadowOffsetY, clipToPrevious:true (clips to immediately preceding zIndex-sorted shape; supported kinds: ${CLIP_TO_PREVIOUS_SUPPORTED_KINDS.join('|')}; open/text/image kinds line|arrow|bezier|arc|text|badge|image|connector fall back unclipped) | clipMask:true+clipChildren[] (keyframes[] on clipMask shape evaluate BEFORE ctx.clip() for smooth reveal animations)`,
       partRoles: [
@@ -672,6 +674,9 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       optionalPlantWind: 'Optional on tree/plant/grass/leaf props: plantWind?: { enabled: true, mode: "calm"|"breeze"|"gust", strength?: number, swaySpeed?: number, phaseOffset?: number, growthReveal?: boolean }',
       optionalVehicleRig: 'Optional on car/bike/chariot/vehicle props: vehicleRig?: { enabled: true, wheelSpeed?: number, suspensionAmp?: number, doorOpenT?: number }',
       optionalLights: 'Optional per-shot lights[]: [{ id?, enabled?:true, type:"radial"|"cone"|"directional", color:"#RRGGBB", opacity?:0..0.85, x?, y?, attachTo?, offsetX?, offsetY? (entity-relative px scaled with entity scale @1080px short edge when attachTo is set; % of frame when unattached), radius?, angleDeg?, spreadDeg?, layer?:"behind_all"|"behind_target"|"overlay", blendMode?:"screen"|"soft-light"|"lighter", keyframes?:[{t,x?,y?,offsetX?,offsetY?,angleDeg?,radius?,opacity?,color?,easing?}], motion?:{type:"pulse"|"flicker"|"sweep"|"drift",amp?,speedHz?,phase?} }] — 3-layer rule: global mood (type:"directional", layer:"overlay", opacity:0.18..0.35, blendMode:"screen" on dark canvases for visible glow/pulse or "soft-light" for subtle tint on light canvases); hero focus sun/moon/spotlight (type:"radial", layer:"behind_target"|"behind_all", radius:45..75, opacity:0.45..0.75, or type:"cone" with y:0 for top-edge spotlights or attachTo with prop-local offsetX/offsetY); keep 1–3 lights/shot and max opacity<=0.85 (zero change when omitted)',
+      optionalCameraControls: 'Optional Phase 2 camera smoothing & coordinate controls (on shot.camera / shot or cameraKeyframes[]): smoothing? | cameraSmoothing? (0..1 critically damped easing), autoFocusDamping? (0..1 active-speaker zoom/pan damping), carryFromPrevShot? (boolean seamless camera carry across cuts), coordMode? | cameraCoordMode? ("percent" | "normalized"). Legacy defaults apply when omitted.',
+      optionalSpriteSheet: 'Optional sprite-sheet atlas animation on kind:"image", characters[], and props[] (reuses unified LRU image cache & rolling preload window): spriteSheet?: { src: string, cols: number, rows: number, frameCount?: number, fps?: number, loop?: boolean, pingPong?: boolean, startFrame?: number, endFrame?: number, useGlobalTime?: boolean, flipX?: boolean }.',
+      optionalPerspectiveRoad: 'Optional 60fps flat-quad perspective road inside backgroundShapes[]: { kind: "perspective_road", horizonY?: number, roadWidthBottom?: number, roadWidthTop?: number, lanes?: number (1..8), speed?: number, curve?: number, asphaltColor?: "#RRGGBB", stripeColor?: "#RRGGBB", shoulderColor?: "#RRGGBB", useGlobalTime?: boolean, segments?: number (clamped 8..14 flat quads, zero shadowBlur/gradients) }.',
     } as AiBuilderContractSpec['extremeFeatures'] & {
       optionalRigConstraints: string;
       optionalSurfaceMaterial: string;
@@ -680,6 +685,9 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       optionalPlantWind: string;
       optionalVehicleRig: string;
       optionalLights: string;
+      optionalCameraControls: string;
+      optionalSpriteSheet: string;
+      optionalPerspectiveRoad: string;
     },
     minimalExample: {
       shotId: 'shot_1',
@@ -1557,7 +1565,7 @@ export function normalizeBlueprint<T = unknown>(
       for (const [k, v] of Object.entries(media)) {
         if (typeof v === 'string' && v.trim()) {
           const trimmed = v.trim();
-          media[k] = /^https?:\/\//i.test(trimmed)
+          media[k] = /^(https?:\/\/|blob:|idb:\/\/)/i.test(trimmed)
             ? { url: trimmed }
             : trimmed.startsWith('<svg')
               ? { svg: trimmed }
@@ -2006,6 +2014,45 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
       preflightCheckAtWordKeyframeClash(sh, sPath, pushFinding);
       preflightCheckMediaRef(sh.src, `${sPath}.src`, mediaRefSet, pushFinding);
       preflightCheckMediaRef(sh.imageUrl, `${sPath}.imageUrl`, mediaRefSet, pushFinding);
+      if (sh.spriteSheet && typeof sh.spriteSheet === 'object' && !Array.isArray(sh.spriteSheet)) {
+        const ss = sh.spriteSheet as Record<string, unknown>;
+        preflightCheckMediaRef(ss.src, `${sPath}.spriteSheet.src`, mediaRefSet, pushFinding);
+        const cols = Number(ss.cols);
+        const rows = Number(ss.rows);
+        if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1 || cols > 64 || rows > 64) {
+          pushFinding({
+            severity: 'warning',
+            code: 'SPRITE_SHEET_INVALID_GRID',
+            path: `${sPath}.spriteSheet`,
+            message: `spriteSheet requires integer cols/rows in 1..64 (got cols=${ss.cols}, rows=${ss.rows}).`,
+          });
+        } else if (typeof ss.frameCount === 'number' && Number.isFinite(ss.frameCount) && ss.frameCount > cols * rows) {
+          pushFinding({
+            severity: 'warning',
+            code: 'SPRITE_SHEET_INVALID_GRID',
+            path: `${sPath}.spriteSheet.frameCount`,
+            message: `spriteSheet.frameCount (${ss.frameCount}) exceeds cols*rows (${cols * rows}); clamped safely at runtime.`,
+          });
+        }
+      }
+      if (typeof sh.kind === 'string' && sh.kind.toLowerCase() === 'perspective_road') {
+        if (typeof sh.segments === 'number' && Number.isFinite(sh.segments) && sh.segments > 14) {
+          pushFinding({
+            severity: 'warning',
+            code: 'PERSPECTIVE_ROAD_SEGMENTS_HIGH',
+            path: `${sPath}.segments`,
+            message: `perspective_road.segments (${sh.segments}) exceeds the mobile 60 FPS cap of 14 flat quads and will be clamped.`,
+          });
+        }
+        if (typeof sh.lanes === 'number' && Number.isFinite(sh.lanes) && (sh.lanes < 1 || sh.lanes > 8)) {
+          pushFinding({
+            severity: 'warning',
+            code: 'PERSPECTIVE_ROAD_LANES_RANGE',
+            path: `${sPath}.lanes`,
+            message: `perspective_road.lanes (${sh.lanes}) is outside recommended range 1..8 and will be clamped.`,
+          });
+        }
+      }
 
       if (isBackgroundLayer && depth === 0) {
         preflightCheckBackgroundNegativeY(sh, sPath, pushFinding);
@@ -2144,6 +2191,10 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
         preflightCheckKeyframeOrder(ch.keyframes, `${cPath}.keyframes`, pushFinding, false);
         preflightCheckKeyframeOrder(ch.partKeyframes, `${cPath}.partKeyframes`, pushFinding, true);
         preflightCheckAtWordKeyframeClash(ch, cPath, pushFinding);
+        if (ch.spriteSheet && typeof ch.spriteSheet === 'object' && !Array.isArray(ch.spriteSheet)) {
+          const ss = ch.spriteSheet as Record<string, unknown>;
+          preflightCheckMediaRef(ss.src, `${cPath}.spriteSheet.src`, mediaRefSet, pushFinding);
+        }
         if (Array.isArray(ch.customShapes)) {
           inspectShapeArray(ch.customShapes, `${cPath}.customShapes`, false, 0);
         }
@@ -2170,6 +2221,10 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
         preflightCheckKeyframeOrder(pr.keyframes, `${pPath}.keyframes`, pushFinding, false);
         preflightCheckKeyframeOrder(pr.partKeyframes, `${pPath}.partKeyframes`, pushFinding, true);
         preflightCheckAtWordKeyframeClash(pr, pPath, pushFinding);
+        if (pr.spriteSheet && typeof pr.spriteSheet === 'object' && !Array.isArray(pr.spriteSheet)) {
+          const ss = pr.spriteSheet as Record<string, unknown>;
+          preflightCheckMediaRef(ss.src, `${pPath}.spriteSheet.src`, mediaRefSet, pushFinding);
+        }
 
         if (!isGroundAnchoredPropRecord(pr) && typeof pr.y === 'number' && Number.isFinite(pr.y)) {
           const yPct = pr.y >= 0 && pr.y <= 1.2 ? pr.y * 100 : pr.y;
@@ -2368,6 +2423,8 @@ const KNOWN_SHAPE_KEYS = new Set([
   'surfaceDeform', 'deformAmp', 'deformSpeed', 'jitterAmp', 'clipMask', 'clipChildren', 'children', 'keyframes', 'clipToPrevious', 'fromId', 'toId', 'connectorStyle', 'zIndex',
   'coordMode', 'vectorAnim', 'label', 'blendMode', 'extrudeDepth',
   'drawStartT', 'drawEndT', 'arrowHead', 'atWord',
+  'spriteSheet', 'horizonY', 'roadWidthBottom', 'roadWidthTop', 'lanes', 'speed', 'curve',
+  'asphaltColor', 'stripeColor', 'shoulderColor', 'useGlobalTime', 'segments',
 ]);
 
 function normalizeRefSlug(raw: unknown): string {
@@ -3470,8 +3527,17 @@ export function validateAndAutoFixBlueprint(
   if (propMap) stats.assetLibraryEntries += Object.keys(propMap).length;
   if (fontsMap) stats.assetLibraryEntries += Object.keys(fontsMap).length;
   if (mediaMap) {
-    stats.assetLibraryEntries += Object.keys(mediaMap).length;
-    for (const [mKey, mVal] of Object.entries(mediaMap)) {
+    const mediaEntries = Object.entries(mediaMap);
+    stats.assetLibraryEntries += mediaEntries.length;
+    if (mediaEntries.length > BLUEPRINT_CONTRACT_BOUNDS.maxAssetLibraryMedia) {
+      warnings.push({
+        severity: 'warning',
+        path: '$.assetLibrary.media',
+        code: 'ASSET_LIBRARY_MEDIA_COUNT_HIGH',
+        message: `assetLibrary.media has ${mediaEntries.length} entries (recommended ≤ ${BLUEPRINT_CONTRACT_BOUNDS.maxAssetLibraryMedia} for smooth mobile RAM; rolling preload keeps export safe, no entries were removed).`,
+      });
+    }
+    for (const [mKey, mVal] of mediaEntries) {
       const strVal =
         typeof mVal === 'string'
           ? mVal

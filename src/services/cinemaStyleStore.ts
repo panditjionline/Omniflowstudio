@@ -53,6 +53,7 @@ import {
   BlueprintCustomLayerSpec,
   BlueprintCustomShape,
   BlueprintCustomShapeKind,
+  BlueprintSpriteSheetConfig,
   BlueprintCustomShapePartRole,
   BlueprintDepthPreset,
   BlueprintDialogueTurn,
@@ -586,7 +587,7 @@ export interface OmniFlowSmartPresetFile {
   shots?: BlueprintShotSpec[];
   /** Optional portable Custom Character Library PNG/WebP sprites (<400KB each) auto-synced with localStorage */
   customCharacters?: CustomCharacterSpriteEntry[];
-  /** Non-blocking import warnings (e.g., dropped >2 MB inline media or repaired contract fields) */
+  /** Non-blocking import warnings (e.g., oversized inline media or repaired contract fields) */
   importWarnings?: string[];
   /** Legacy optional field (accepted if importing older JSONs) */
   content?: {
@@ -3068,13 +3069,16 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     const trimmed = raw.trim();
     if (!trimmed) return undefined;
     if (trimmed.length > BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes) {
+      const limitMb = Math.round(BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes / (1024 * 1024));
       warnings.push(
-        `Inline media "${assetLabel}" (${formatInlineSizeMb(trimmed.length)}) exceeds 2 MB inline limit and was skipped — compress image under 2 MB or use an HTTPS URL.`,
+        `Inline media "${assetLabel}" (${formatInlineSizeMb(trimmed.length)}) exceeds ${limitMb} MB inline limit and was skipped — compress image under ${limitMb} MB or use an HTTPS URL.`,
       );
       return undefined;
     }
     if (/^data:image\/(png|jpeg|jpg|webp|svg\+xml)(;base64)?,/i.test(trimmed)) return trimmed;
-    if (/^https:\/\/[^\s"'<>]+$/i.test(trimmed)) return trimmed;
+    if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) return trimmed;
+    if (/^blob:[^\s"'<>]+$/i.test(trimmed)) return trimmed;
+    if (/^idb:\/\/[^\s"'<>]+$/i.test(trimmed)) return trimmed;
     return undefined;
   };
 
@@ -3604,6 +3608,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       `character #${charIdx + 1}`;
     const customShapes = sanitizeCustomShapes(rec.customShapes, 'entity', charAssetLabel);
     const spriteUrl = sanitizeSpriteUrl(rec.spriteUrl, `${charAssetLabel}.spriteUrl`);
+    const spriteSheet = sanitizeBlueprintSpriteSheet(rec.spriteSheet, `${charAssetLabel}.spriteSheet`, warnings);
     const baseSpriteId =
       typeof rec.baseSpriteId === 'string' && rec.baseSpriteId.trim()
         ? rec.baseSpriteId.trim().slice(0, 80)
@@ -3990,6 +3995,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         return {};
       })(),
       ...(spriteUrl ? { spriteUrl } : {}),
+      ...(spriteSheet ? { spriteSheet } : {}),
       ...(baseSpriteId ? { baseSpriteId } : {}),
       ...(libraryPosePackId ? { libraryPosePackId } : {}),
       ...(spritePose ? { spritePose } : {}),
@@ -4767,6 +4773,8 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       (typeof rec.propId === 'string' && rec.propId.trim()) ||
       `prop #${propIdx + 1}`;
     const customShapes = sanitizeCustomShapes(rec.customShapes ?? rec.shapes, 'entity', propAssetLabel);
+    const propSpriteUrl = sanitizeSpriteUrl(rec.spriteUrl, `${propAssetLabel}.spriteUrl`);
+    const propSpriteSheet = sanitizeBlueprintSpriteSheet(rec.spriteSheet, `${propAssetLabel}.spriteSheet`, warnings);
     const propViews = sanitizeMultiViewShapes(rec.views);
     const propPartKeyframes = sanitizePartKeyframes(rec.partKeyframes ?? rec.part_keyframes);
     const propKeyframes = sanitizeEntityKeyframes(rec.keyframes);
@@ -4826,6 +4834,8 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         return c ? { color: c } : {};
       })(),
       ...(propId ? { propId } : {}),
+      ...(propSpriteUrl ? { spriteUrl: propSpriteUrl } : {}),
+      ...(propSpriteSheet ? { spriteSheet: propSpriteSheet } : {}),
       ...(propSpecies ? { species: propSpecies } : {}),
       ...(rec.horses !== undefined ? { horses: rec.horses as BlueprintPropSpec['horses'] } : {}),
       ...(typeof rec.label === 'string' && rec.label.trim() ? { label: rec.label.trim().slice(0, 40) } : {}),
@@ -6043,6 +6053,39 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
             .filter((em): em is BlueprintParticleEmitterSpec => Boolean(em))
         : undefined;
 
+      const rawShotCoordMode = String(rec.cameraCoordMode ?? rec.coordMode ?? cameraObj?.coordMode ?? '')
+        .trim()
+        .toLowerCase();
+      const shotCoordMode: 'percent' | 'normalized' | undefined =
+        rawShotCoordMode === 'percent' || rawShotCoordMode === 'normalized'
+          ? rawShotCoordMode
+          : undefined;
+
+      const rawShotSmoothing = rec.cameraSmoothing ?? rec.smoothing ?? cameraObj?.smoothing;
+      const shotCameraSmoothing =
+        typeof rawShotSmoothing === 'number' && Number.isFinite(rawShotSmoothing)
+          ? Number(Math.max(0, Math.min(1, rawShotSmoothing)).toFixed(3))
+          : undefined;
+
+      const rawAutoFocusDamping = rec.autoFocusDamping ?? cameraObj?.autoFocusDamping;
+      const shotAutoFocusDamping =
+        typeof rawAutoFocusDamping === 'number' && Number.isFinite(rawAutoFocusDamping)
+          ? Number(Math.max(0, Math.min(1, rawAutoFocusDamping)).toFixed(3))
+          : undefined;
+
+      const rawCarryFromPrevShot = rec.carryFromPrevShot ?? cameraObj?.carryFromPrevShot;
+      const shotCarryFromPrevShot =
+        typeof rawCarryFromPrevShot === 'boolean' ? rawCarryFromPrevShot : undefined;
+
+      const normalizeSanitizedCamCoord = (
+        val: number,
+        mode?: 'percent' | 'normalized',
+      ): number => {
+        if (mode === 'percent') return Number(Math.max(0, Math.min(100, val)).toFixed(2));
+        if (mode === 'normalized') return Number(Math.max(0, Math.min(100, val * 100)).toFixed(2));
+        return Number(Math.max(0, Math.min(100, val > 0 && val <= 1 ? val * 100 : val)).toFixed(2));
+      };
+
       const cameraKeyframes: BlueprintCameraKeyframe[] | undefined = Array.isArray(rec.cameraKeyframes)
         ? rec.cameraKeyframes
             .slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxCameraKeyframes)
@@ -6065,14 +6108,30 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
               const kfEasing = validEasings.includes(kfEaseRaw as BlueprintMotionEasing)
                 ? (kfEaseRaw as BlueprintMotionEasing)
                 : undefined;
+              const rawKfCoordMode = String(kRec.coordMode ?? '').trim().toLowerCase();
+              const kfCoordMode: 'percent' | 'normalized' | undefined =
+                rawKfCoordMode === 'percent' || rawKfCoordMode === 'normalized'
+                  ? rawKfCoordMode
+                  : undefined;
+              const effectiveKfCoordMode = kfCoordMode ?? shotCoordMode;
               return {
                 t: normKfT,
                 timePct: normKfT,
                 ...(typeof kRec.x === 'number' && Number.isFinite(kRec.x)
-                  ? { x: Number(Math.max(0, Math.min(100, kRec.x)).toFixed(2)) }
+                  ? {
+                      x:
+                        effectiveKfCoordMode === 'normalized'
+                          ? Number(Math.max(0, Math.min(1, kRec.x)).toFixed(4))
+                          : Number(Math.max(0, Math.min(100, kRec.x)).toFixed(2)),
+                    }
                   : {}),
                 ...(typeof kRec.y === 'number' && Number.isFinite(kRec.y)
-                  ? { y: Number(Math.max(0, Math.min(100, kRec.y)).toFixed(2)) }
+                  ? {
+                      y:
+                        effectiveKfCoordMode === 'normalized'
+                          ? Number(Math.max(0, Math.min(1, kRec.y)).toFixed(4))
+                          : Number(Math.max(0, Math.min(100, kRec.y)).toFixed(2)),
+                    }
                   : {}),
                 ...(typeof kRec.zoom === 'number' && Number.isFinite(kRec.zoom)
                   ? { zoom: Number(Math.max(0.6, Math.min(3.5, kRec.zoom)).toFixed(3)) }
@@ -6096,20 +6155,21 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
                   ? { toOrbitDeg: Number(Math.max(-360, Math.min(360, kRec.toOrbitDeg)).toFixed(2)) }
                   : {}),
                 ...(typeof kRec.targetX === 'number' && Number.isFinite(kRec.targetX)
-                  ? { targetX: Number(Math.max(0, Math.min(100, kRec.targetX > 0 && kRec.targetX <= 1 ? kRec.targetX * 100 : kRec.targetX)).toFixed(2)) }
+                  ? { targetX: normalizeSanitizedCamCoord(kRec.targetX, effectiveKfCoordMode) }
                   : {}),
                 ...(typeof kRec.orbitTargetX === 'number' && Number.isFinite(kRec.orbitTargetX)
-                  ? { orbitTargetX: Number(Math.max(0, Math.min(100, kRec.orbitTargetX > 0 && kRec.orbitTargetX <= 1 ? kRec.orbitTargetX * 100 : kRec.orbitTargetX)).toFixed(2)) }
+                  ? { orbitTargetX: normalizeSanitizedCamCoord(kRec.orbitTargetX, effectiveKfCoordMode) }
                   : {}),
                 ...(typeof kRec.targetY === 'number' && Number.isFinite(kRec.targetY)
-                  ? { targetY: Number(Math.max(0, Math.min(100, kRec.targetY > 0 && kRec.targetY <= 1 ? kRec.targetY * 100 : kRec.targetY)).toFixed(2)) }
+                  ? { targetY: normalizeSanitizedCamCoord(kRec.targetY, effectiveKfCoordMode) }
                   : {}),
                 ...(typeof kRec.orbitTargetY === 'number' && Number.isFinite(kRec.orbitTargetY)
-                  ? { orbitTargetY: Number(Math.max(0, Math.min(100, kRec.orbitTargetY > 0 && kRec.orbitTargetY <= 1 ? kRec.orbitTargetY * 100 : kRec.orbitTargetY)).toFixed(2)) }
+                  ? { orbitTargetY: normalizeSanitizedCamCoord(kRec.orbitTargetY, effectiveKfCoordMode) }
                   : {}),
                 ...(typeof kRec.tiltDeg === 'number' && Number.isFinite(kRec.tiltDeg)
                   ? { tiltDeg: Number(Math.max(-30, Math.min(30, kRec.tiltDeg)).toFixed(2)) }
                   : {}),
+                ...(kfCoordMode ? { coordMode: kfCoordMode } : {}),
                 ...(kfEasing ? { easing: kfEasing } : {}),
               };
             })
@@ -6144,12 +6204,12 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
       const rawTargetX = rec.targetX ?? rec.orbitTargetX ?? cameraObj?.targetX ?? cameraObj?.orbitTargetX;
       const shotTargetX =
         typeof rawTargetX === 'number' && Number.isFinite(rawTargetX)
-          ? Number(Math.max(0, Math.min(100, rawTargetX > 0 && rawTargetX <= 1 ? rawTargetX * 100 : rawTargetX)).toFixed(2))
+          ? normalizeSanitizedCamCoord(rawTargetX, shotCoordMode)
           : undefined;
       const rawTargetY = rec.targetY ?? rec.orbitTargetY ?? cameraObj?.targetY ?? cameraObj?.orbitTargetY;
       const shotTargetY =
         typeof rawTargetY === 'number' && Number.isFinite(rawTargetY)
-          ? Number(Math.max(0, Math.min(100, rawTargetY > 0 && rawTargetY <= 1 ? rawTargetY * 100 : rawTargetY)).toFixed(2))
+          ? normalizeSanitizedCamCoord(rawTargetY, shotCoordMode)
           : undefined;
       const rawShotTiltDeg = rec.tiltDeg ?? cameraObj?.tiltDeg;
       const shotTiltDeg =
@@ -6310,6 +6370,10 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         ...(shotTiltDeg !== undefined ? { tiltDeg: shotTiltDeg } : {}),
         ...(shotDepthOfField !== undefined ? { depthOfField: shotDepthOfField } : {}),
         ...(shotMotionBlur !== undefined ? { motionBlur: shotMotionBlur } : {}),
+        ...(shotCameraSmoothing !== undefined ? { cameraSmoothing: shotCameraSmoothing } : {}),
+        ...(shotAutoFocusDamping !== undefined ? { autoFocusDamping: shotAutoFocusDamping } : {}),
+        ...(shotCarryFromPrevShot !== undefined ? { carryFromPrevShot: shotCarryFromPrevShot } : {}),
+        ...(shotCoordMode ? { cameraCoordMode: shotCoordMode } : {}),
         ...(dialogueTurns && dialogueTurns.length > 0 ? { dialogueTurns } : {}),
         ...(() => {
           const vis = sanitizeBlueprintVisemes(rec.visemes);
@@ -6622,7 +6686,14 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
     const libMedia: NonNullable<BlueprintAssetLibrary['media']> = {};
     if (rawAssetLib.media && typeof rawAssetLib.media === 'object' && !Array.isArray(rawAssetLib.media)) {
       const maxInlineBytes = BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes;
-      for (const [key, val] of Object.entries(rawAssetLib.media as Record<string, unknown>).slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxAssetLibraryMedia)) {
+      const maxInlineMb = Math.round(maxInlineBytes / (1024 * 1024));
+      const allMediaEntries = Object.entries(rawAssetLib.media as Record<string, unknown>);
+      if (allMediaEntries.length > BLUEPRINT_CONTRACT_BOUNDS.maxAssetLibraryMedia) {
+        warnings.push(
+          `assetLibrary.media has ${allMediaEntries.length} entries (recommended ≤ ${BLUEPRINT_CONTRACT_BOUNDS.maxAssetLibraryMedia} for smooth mobile RAM; all entries preserved via rolling preload).`,
+        );
+      }
+      for (const [key, val] of allMediaEntries) {
         const cleanKey = key.trim().slice(0, 64);
         if (!cleanKey || !val) continue;
         if (typeof val === 'string') {
@@ -6630,11 +6701,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           if (!trimmed) continue;
           if (trimmed.length > maxInlineBytes) {
             warnings.push(
-              `assetLibrary.media["${cleanKey}"] (${formatInlineSizeMb(trimmed.length)}) exceeds 2 MB inline limit and was dropped — compress media under 2 MB or use an HTTPS URL.`,
+              `assetLibrary.media["${cleanKey}"] (${formatInlineSizeMb(trimmed.length)}) exceeds ${maxInlineMb} MB inline limit and was dropped — compress media under ${maxInlineMb} MB or use an HTTPS URL.`,
             );
             continue;
           }
-          if (/^https?:\/\//i.test(trimmed)) {
+          if (/^(https?:\/\/|blob:|idb:\/\/)/i.test(trimmed)) {
             libMedia[cleanKey] = { url: trimmed.slice(0, 2048) };
           } else if (trimmed.startsWith('<svg')) {
             libMedia[cleanKey] = { svg: trimmed.slice(0, maxInlineBytes) };
@@ -6648,7 +6719,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         const rawDataUri = typeof mRec.dataUri === 'string' ? mRec.dataUri.trim() : '';
         if (rawDataUri && rawDataUri.length > maxInlineBytes) {
           warnings.push(
-            `assetLibrary.media["${cleanKey}"].dataUri (${formatInlineSizeMb(rawDataUri.length)}) exceeds 2 MB inline limit and was dropped — compress image under 2 MB or use an HTTPS URL.`,
+            `assetLibrary.media["${cleanKey}"].dataUri (${formatInlineSizeMb(rawDataUri.length)}) exceeds ${maxInlineMb} MB inline limit and was dropped — compress image under ${maxInlineMb} MB or use an HTTPS URL.`,
           );
         }
         const dataUri =
@@ -6658,7 +6729,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         const rawSvg = typeof mRec.svg === 'string' ? mRec.svg.trim() : '';
         if (rawSvg && rawSvg.length > maxInlineBytes) {
           warnings.push(
-            `assetLibrary.media["${cleanKey}"].svg (${formatInlineSizeMb(rawSvg.length)}) exceeds 2 MB inline limit and was dropped.`,
+            `assetLibrary.media["${cleanKey}"].svg (${formatInlineSizeMb(rawSvg.length)}) exceeds ${maxInlineMb} MB inline limit and was dropped.`,
           );
         }
         const svg =
@@ -6666,7 +6737,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
             ? rawSvg
             : undefined;
         const url =
-          typeof mRec.url === 'string' && /^https?:\/\//i.test(mRec.url.trim())
+          typeof mRec.url === 'string' && /^(https?:\/\/|blob:|idb:\/\/)/i.test(mRec.url.trim())
             ? mRec.url.trim().slice(0, 2048)
             : undefined;
         if (dataUri || svg || url) {
@@ -8546,6 +8617,56 @@ export function sanitizeEntityKeyframes(rawKfs: unknown): BlueprintEntityKeyfram
 }
 
 /**
+ * Canonical sanitizer for optional sprite-sheet atlas playback config (`spriteSheet`).
+ * Keeps full backward compatibility and enforces the Phase 1 inline media limit.
+ */
+function sanitizeBlueprintSpriteSheet(
+  raw: unknown,
+  contextLabel?: string,
+  warningsOut?: string[],
+): BlueprintSpriteSheetConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const rawCols = Number(r.cols);
+  const rawRows = Number(r.rows);
+  if (!Number.isFinite(rawCols) || !Number.isFinite(rawRows) || rawCols < 1 || rawRows < 1) {
+    return undefined;
+  }
+  const cols = Math.max(1, Math.min(64, Math.floor(rawCols)));
+  const rows = Math.max(1, Math.min(64, Math.floor(rawRows)));
+  const totalCells = cols * rows;
+  const out: BlueprintSpriteSheetConfig = { cols, rows };
+  if (typeof r.src === 'string' && r.src.trim()) {
+    const trimmedSrc = r.src.trim();
+    if (trimmedSrc.length <= BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes) {
+      out.src = trimmedSrc;
+    } else if (warningsOut) {
+      const limitMb = Math.round(BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes / (1024 * 1024));
+      warningsOut.push(
+        `Sprite sheet "${contextLabel || 'spriteSheet'}" (${(trimmedSrc.length / (1024 * 1024)).toFixed(2)} MB) exceeds ${limitMb} MB inline limit and was dropped.`,
+      );
+    }
+  }
+  if (typeof r.frameCount === 'number' && Number.isFinite(r.frameCount) && r.frameCount >= 1) {
+    out.frameCount = Math.max(1, Math.min(totalCells, Math.floor(r.frameCount)));
+  }
+  if (typeof r.fps === 'number' && Number.isFinite(r.fps) && r.fps > 0) {
+    out.fps = Number(Math.max(0.1, Math.min(120, r.fps)).toFixed(2));
+  }
+  if (typeof r.loop === 'boolean') out.loop = r.loop;
+  if (typeof r.pingPong === 'boolean') out.pingPong = r.pingPong;
+  if (typeof r.startFrame === 'number' && Number.isFinite(r.startFrame)) {
+    out.startFrame = Math.max(0, Math.min(totalCells - 1, Math.floor(r.startFrame)));
+  }
+  if (typeof r.endFrame === 'number' && Number.isFinite(r.endFrame)) {
+    out.endFrame = Math.max(0, Math.min(totalCells - 1, Math.floor(r.endFrame)));
+  }
+  if (typeof r.useGlobalTime === 'boolean') out.useGlobalTime = r.useGlobalTime;
+  if (typeof r.flipX === 'boolean') out.flipX = r.flipX;
+  return out;
+}
+
+/**
  * Canonical sanitizer for all v4/v5 white-screen vector primitives (`backgroundShapes`, `customShapes`, `layers[].shapes`).
  * Preserves all 15 kinds, multi-stop gradients, soft drop shadows, SVG paths, typography, `zIndex`, and per-shape motion.
  */
@@ -8575,6 +8696,7 @@ export function sanitizeBlueprintCustomShapes(
     'wedge',
     'connector',
     'image',
+    'perspective_road',
     'group',
   ];
   const isBgOrLayer = mode === 'background' || mode === 'layer';
@@ -8634,7 +8756,9 @@ export function sanitizeBlueprintCustomShapes(
                               ? 'wedge'
                               : rawKind === 'img' || rawKind === 'sprite' || rawKind === 'bitmap'
                                 ? 'image'
-                                : (rawKind as BlueprintCustomShapeKind);
+                                : rawKind === 'road_perspective' || rawKind === 'pseudo3d_road'
+                                  ? 'perspective_road'
+                                  : (rawKind as BlueprintCustomShapeKind);
     if (!validKinds.includes(normalizedKind as BlueprintCustomShapeKind)) continue;
     const kind = normalizedKind as BlueprintCustomShapeKind;
     const shape: BlueprintCustomShape = {
@@ -8728,18 +8852,53 @@ export function sanitizeBlueprintCustomShapes(
       if (trimmedSrc.length <= BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes) {
         shape.src = trimmedSrc;
       } else if (warningsOut) {
+        const limitMb = Math.round(BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes / (1024 * 1024));
         const shapeId =
           (typeof rec.id === 'string' && rec.id.trim()) ||
           (typeof rec.label === 'string' && rec.label.trim()) ||
           `${kind} #${i + 1}`;
         const label = contextLabel ? `${contextLabel} (${shapeId})` : shapeId;
         warningsOut.push(
-          `Inline image "${label}" (${(trimmedSrc.length / (1024 * 1024)).toFixed(2)} MB) exceeds 2 MB inline limit and was dropped — compress image under 2 MB or use an HTTPS URL.`,
+          `Inline image "${label}" (${(trimmedSrc.length / (1024 * 1024)).toFixed(2)} MB) exceeds ${limitMb} MB inline limit and was dropped — compress image under ${limitMb} MB or use an HTTPS URL.`,
         );
       }
     }
+    const shapeSpriteSheet = sanitizeBlueprintSpriteSheet(rec.spriteSheet, contextLabel, warningsOut);
+    if (shapeSpriteSheet) {
+      shape.spriteSheet = shapeSpriteSheet;
+    }
     if (rec.fit === 'contain' || rec.fit === 'cover') {
       shape.fit = rec.fit;
+    }
+    if (typeof rec.horizonY === 'number' && Number.isFinite(rec.horizonY)) {
+      shape.horizonY = Number(Math.max(0, Math.min(100, rec.horizonY)).toFixed(4));
+    }
+    if (typeof rec.roadWidthBottom === 'number' && Number.isFinite(rec.roadWidthBottom)) {
+      shape.roadWidthBottom = Number(Math.max(0.05, Math.min(250, rec.roadWidthBottom)).toFixed(4));
+    }
+    if (typeof rec.roadWidthTop === 'number' && Number.isFinite(rec.roadWidthTop)) {
+      shape.roadWidthTop = Number(Math.max(0.01, Math.min(100, rec.roadWidthTop)).toFixed(4));
+    }
+    if (typeof rec.lanes === 'number' && Number.isFinite(rec.lanes)) {
+      shape.lanes = Math.max(1, Math.min(8, Math.round(rec.lanes)));
+    }
+    if (typeof rec.speed === 'number' && Number.isFinite(rec.speed)) {
+      shape.speed = Number(Math.max(-20, Math.min(20, rec.speed)).toFixed(3));
+    }
+    if (typeof rec.curve === 'number' && Number.isFinite(rec.curve)) {
+      shape.curve = Number(Math.max(-2, Math.min(2, rec.curve)).toFixed(3));
+    }
+    const asphaltCol = sanitizeBlueprintColorValue(rec.asphaltColor, false);
+    if (asphaltCol) shape.asphaltColor = asphaltCol;
+    const stripeCol = sanitizeBlueprintColorValue(rec.stripeColor, false);
+    if (stripeCol) shape.stripeColor = stripeCol;
+    const shoulderCol = sanitizeBlueprintColorValue(rec.shoulderColor, false);
+    if (shoulderCol) shape.shoulderColor = shoulderCol;
+    if (typeof rec.useGlobalTime === 'boolean') {
+      shape.useGlobalTime = rec.useGlobalTime;
+    }
+    if (typeof rec.segments === 'number' && Number.isFinite(rec.segments)) {
+      shape.segments = Math.max(8, Math.min(14, Math.round(rec.segments)));
     }
     if (rec.coordMode === 'percent' || rec.coordMode === 'local') {
       shape.coordMode = rec.coordMode;
@@ -9193,8 +9352,9 @@ export function sanitizeBlueprintCustomLayers(
         if (typeof layerRec.imageUrl !== 'string' || !layerRec.imageUrl.trim()) return {};
         const trimmedImgUrl = layerRec.imageUrl.trim();
         if (trimmedImgUrl.length > BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes) {
+          const limitMb = Math.round(BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes / (1024 * 1024));
           warningsOut?.push(
-            `Layer imageUrl "${layerContext}" (${(trimmedImgUrl.length / (1024 * 1024)).toFixed(2)} MB) exceeds 2 MB inline limit and was dropped — compress image under 2 MB or use an HTTPS URL.`,
+            `Layer imageUrl "${layerContext}" (${(trimmedImgUrl.length / (1024 * 1024)).toFixed(2)} MB) exceeds ${limitMb} MB inline limit and was dropped — compress image under ${limitMb} MB or use an HTTPS URL.`,
           );
           return {};
         }

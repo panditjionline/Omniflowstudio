@@ -399,15 +399,33 @@ export function resolveBlueprintAssetLibraryShots(
         if (!Array.isArray(list) || list.length === 0 || depth > BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth) return list;
         return list.map((sh) => {
           const nextSrc = resolveMediaSrc(sh.src);
+          const nextSheetSrc = sh.spriteSheet?.src ? resolveMediaSrc(sh.spriteSheet.src) : undefined;
+          const nextSpriteSheet =
+            sh.spriteSheet && nextSheetSrc !== sh.spriteSheet.src
+              ? { ...sh.spriteSheet, src: nextSheetSrc }
+              : sh.spriteSheet;
           const nextClip =
             depth < BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth && sh.clipChildren
               ? mapShapeList(sh.clipChildren, depth + 1)
               : undefined;
-          if (nextSrc === sh.src && !nextClip) return sh;
+          const nextChildren =
+            depth < BLUEPRINT_CONTRACT_BOUNDS.maxClipDepth && sh.children
+              ? mapShapeList(sh.children, depth + 1)
+              : undefined;
+          if (
+            nextSrc === sh.src &&
+            nextSpriteSheet === sh.spriteSheet &&
+            !nextClip &&
+            !nextChildren
+          ) {
+            return sh;
+          }
           return {
             ...sh,
             ...(nextSrc !== undefined ? { src: nextSrc } : {}),
+            ...(nextSpriteSheet !== undefined ? { spriteSheet: nextSpriteSheet } : {}),
             ...(nextClip ? { clipChildren: nextClip } : {}),
+            ...(nextChildren ? { children: nextChildren } : {}),
           };
         });
       };
@@ -423,18 +441,38 @@ export function resolveBlueprintAssetLibraryShots(
         nextShot.backgroundShapes = mapShapeList(nextShot.backgroundShapes);
       }
       if (nextShot.characters?.length) {
-        nextShot.characters = nextShot.characters.map((ch) => ({
-          ...ch,
-          ...(ch.customShapes?.length ? { customShapes: mapShapeList(ch.customShapes) } : {}),
-          ...(ch.views ? { views: mapMultiViews(ch.views) } : {}),
-        }));
+        nextShot.characters = nextShot.characters.map((ch) => {
+          const nextSpriteUrl = ch.spriteUrl ? resolveMediaSrc(ch.spriteUrl) : ch.spriteUrl;
+          const nextSheetSrc = ch.spriteSheet?.src ? resolveMediaSrc(ch.spriteSheet.src) : undefined;
+          const nextSpriteSheet =
+            ch.spriteSheet && nextSheetSrc !== ch.spriteSheet.src
+              ? { ...ch.spriteSheet, src: nextSheetSrc }
+              : ch.spriteSheet;
+          return {
+            ...ch,
+            ...(nextSpriteUrl !== undefined ? { spriteUrl: nextSpriteUrl } : {}),
+            ...(nextSpriteSheet !== undefined ? { spriteSheet: nextSpriteSheet } : {}),
+            ...(ch.customShapes?.length ? { customShapes: mapShapeList(ch.customShapes) } : {}),
+            ...(ch.views ? { views: mapMultiViews(ch.views) } : {}),
+          };
+        });
       }
       if (nextShot.props?.length) {
-        nextShot.props = nextShot.props.map((pr) => ({
-          ...pr,
-          ...(pr.customShapes?.length ? { customShapes: mapShapeList(pr.customShapes) } : {}),
-          ...(pr.views ? { views: mapMultiViews(pr.views) } : {}),
-        }));
+        nextShot.props = nextShot.props.map((pr) => {
+          const nextSpriteUrl = pr.spriteUrl ? resolveMediaSrc(pr.spriteUrl) : pr.spriteUrl;
+          const nextSheetSrc = pr.spriteSheet?.src ? resolveMediaSrc(pr.spriteSheet.src) : undefined;
+          const nextSpriteSheet =
+            pr.spriteSheet && nextSheetSrc !== pr.spriteSheet.src
+              ? { ...pr.spriteSheet, src: nextSheetSrc }
+              : pr.spriteSheet;
+          return {
+            ...pr,
+            ...(nextSpriteUrl !== undefined ? { spriteUrl: nextSpriteUrl } : {}),
+            ...(nextSpriteSheet !== undefined ? { spriteSheet: nextSpriteSheet } : {}),
+            ...(pr.customShapes?.length ? { customShapes: mapShapeList(pr.customShapes) } : {}),
+            ...(pr.views ? { views: mapMultiViews(pr.views) } : {}),
+          };
+        });
       }
       if (nextShot.layers?.length) {
         nextShot.layers = nextShot.layers.map((ly) => ({

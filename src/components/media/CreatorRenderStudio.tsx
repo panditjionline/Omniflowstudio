@@ -220,6 +220,7 @@ import {
   deleteMp4HistoryProject,
   listMp4HistoryProjects,
   loadActiveMp4WorkspaceSnapshot,
+  loadActiveMp4WorkspaceSnapshotAsync,
   loadActiveSessionBlobs,
   loadAutoSaveProjectJson,
   MP4_STUDIO_HISTORY_CHANGED_EVENT,
@@ -1369,6 +1370,18 @@ export function CreatorRenderStudio({
       setHasAutoSaveBackup(true);
       setAutoSavedAtMs(rec.savedAt);
     });
+    if (!initialSessionSnapshotRef.current) {
+      void loadActiveMp4WorkspaceSnapshotAsync().then((idbSnap) => {
+        if (!active || !idbSnap) return;
+        setActiveSessionId(idbSnap.sessionId);
+        if (idbSnap.brand) setBrand(idbSnap.brand);
+        if (idbSnap.storyboardJson) setJsonText(idbSnap.storyboardJson);
+        if (idbSnap.topicInput) setTopicInput(idbSnap.topicInput);
+        if (idbSnap.aspectRatio) setAspectRatio(idbSnap.aspectRatio);
+        if (idbSnap.fps === 30 || idbSnap.fps === 60) setFps(idbSnap.fps);
+        setStoryboardNotice('Restored large inline-image workspace from IndexedDB.');
+      });
+    }
     return () => {
       active = false;
     };

@@ -12,6 +12,18 @@
 
 import { DriverFrameOutput } from './animationDriverRegistry';
 import {
+  BlueprintDecodedImage,
+  beginBlueprintImageFrame,
+  endBlueprintImageFrame,
+  getDecodedImageDimensions,
+  getOrRequestBlueprintImage,
+  preloadBlueprintImageUrl,
+  registerBlueprintMediaRefAlias,
+  releaseUnusedBlueprintImages,
+  resolveBlueprintMediaRefAlias,
+  subscribeBlueprintImageLoads,
+} from './blueprintImageCache';
+import {
   computeProceduralFaceCenterX,
   isForeheadBindiOrTilakShape,
   isHeadRegionAttachment2D,
@@ -87,6 +99,7 @@ import {
   applyCinematicCameraTransform,
   computeCinematicCameraFrame,
   computeCompactBadgeDimensions,
+  computeLayerParallaxProjection,
   computeLightningStrikeState,
   deriveSkyLightPalette,
   drawBlueprintCustomLayers,
@@ -119,12 +132,10 @@ import {
   evaluateSquashStretchPhysics,
   evaluateAutoTransitionSquashStretch,
   extractRepresentativeHexColor,
-  getCachedBlueprintLayerImage,
   isClipToPreviousSupportedKind,
   normalizeBlueprintBlendMode,
   normalizeBlueprintImageSrc,
   normalizeUniversalBlueprintGradient,
-  preloadBlueprintLayerImages,
   refineCloseUpCameraFrameForSubjectHead,
   registerBlueprintAssetFonts,
   renderWithMobileSafeBlur,
@@ -166,6 +177,12 @@ import {
   resolveModularExpressionMix,
   type BlendedExpressionPose,
 } from './blueprintFaceExpressionRig';
+import {
+  drawPerspectiveRoad,
+  drawSpriteSheetFrame,
+  projectRoadPoint,
+  resolveSpriteSheetFrame,
+} from './spriteAndRoadRenderer';
 export {
   computeCompactBadgeDimensions,
   ensureBlueprintFontLoaded,
@@ -173,6 +190,12 @@ export {
   renderWithMobileSafeBlur,
   resolveLightDirectionVector,
 } from './blueprintCinematicFx';
+export {
+  drawPerspectiveRoad,
+  drawSpriteSheetFrame,
+  projectRoadPoint,
+  resolveSpriteSheetFrame,
+} from './spriteAndRoadRenderer';
 import {
   chooseBalancedCaptionLineSplitIndex,
   computeIndicVerticalMetrics,
@@ -293,38 +316,6 @@ function getShapePointXY(pt: { x: number; y: number } | [number, number] | unkno
   return { x: 0, y: 0 };
 }
 
-/**
- * In-memory CORS-safe cache for optional user-owned character spriteUrl assets.
- * Never blocks 60fps rendering: falls back cleanly to procedural vector art if loading or blocked.
- */
-const MAX_SPRITE_CACHE_LRU = 96;
-const blueprintSpriteCache = new Map<string, HTMLImageElement | 'loading' | 'error'>();
-const blueprintSpriteListeners = new Set<() => void>();
-
-function evictOldestSpriteCacheEntryIfNeeded(): void {
-  while (blueprintSpriteCache.size >= MAX_SPRITE_CACHE_LRU) {
-    const oldestKey = blueprintSpriteCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const evicted = blueprintSpriteCache.get(oldestKey);
-    blueprintSpriteCache.delete(oldestKey);
-    if (evicted instanceof HTMLImageElement) {
-      try {
-        evicted.onload = null;
-        evicted.onerror = null;
-        evicted.src = '';
-      } catch {
-        // ignore cleanup errors
-      }
-    }
-  }
-}
-
-/**
- * Bounded LRU cache (max 96 decoded entries) for `kind: "image"` shapes
- * supporting `data:image/*`, inline `<svg>...</svg>`, and HTTPS URLs.
- */
-const MAX_SHAPE_IMAGE_LRU = 96;
-const blueprintShapeImageCache = new Map<string, HTMLImageElement | 'loading' | 'error'>();
 const loadedBlueprintGoogleFonts = new Set<string>();
 
 /**
@@ -372,60 +363,11 @@ function getCachedPath2D(d: string): Path2D | null {
   return created;
 }
 
-function notifyBlueprintSpriteLoaded(): void {
-  blueprintSpriteListeners.forEach((cb) => {
-    try {
-      cb();
-    } catch {
-      // ignore listener errors
-    }
-  });
-}
-
-function getCachedBlueprintShapeImage(rawSrc?: string): HTMLImageElement | null {
-  if (!rawSrc || typeof rawSrc !== 'string' || typeof Image === 'undefined') return null;
-  const resolvedUrl = normalizeBlueprintImageSrc(rawSrc);
+function getCachedBlueprintShapeImage(rawSrc?: string): BlueprintDecodedImage | null {
+  if (!rawSrc || typeof rawSrc !== 'string') return null;
+  const resolvedUrl = normalizeBlueprintImageSrc(rawSrc) || resolveBlueprintMediaRefAlias(rawSrc);
   if (!resolvedUrl) return null;
-
-  const existing = blueprintShapeImageCache.get(resolvedUrl);
-  if (existing instanceof HTMLImageElement) {
-    // Refresh LRU recency
-    blueprintShapeImageCache.delete(resolvedUrl);
-    blueprintShapeImageCache.set(resolvedUrl, existing);
-    return existing.complete && existing.naturalWidth > 0 ? existing : null;
-  }
-  // Share preloaded images from blueprintCinematicFx's layerImageCache so frame 0 never misses!
-  const sharedLayerImg = getCachedBlueprintLayerImage(resolvedUrl);
-  if (sharedLayerImg) {
-    blueprintShapeImageCache.set(resolvedUrl, sharedLayerImg);
-    return sharedLayerImg;
-  }
-  if (existing === 'loading' || existing === 'error') return null;
-
-  // Evict oldest entry when over mobile-safe LRU limit
-  while (blueprintShapeImageCache.size >= MAX_SHAPE_IMAGE_LRU) {
-    const oldestKey = blueprintShapeImageCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      blueprintShapeImageCache.delete(oldestKey);
-    } else {
-      break;
-    }
-  }
-
-  blueprintShapeImageCache.set(resolvedUrl, 'loading');
-  const img = new Image();
-  if (/^https?:\/\//i.test(resolvedUrl)) {
-    img.crossOrigin = 'anonymous';
-  }
-  img.onload = () => {
-    blueprintShapeImageCache.set(resolvedUrl, img);
-    notifyBlueprintSpriteLoaded();
-  };
-  img.onerror = () => {
-    blueprintShapeImageCache.set(resolvedUrl, 'error');
-  };
-  img.src = resolvedUrl;
-  return img.complete && img.naturalWidth > 0 ? img : null;
+  return getOrRequestBlueprintImage(resolvedUrl);
 }
 
 // Reused via `ensureBlueprintFontLoaded` imported from `./blueprintCinematicFx` (single source of truth).
@@ -436,78 +378,79 @@ void loadedBlueprintGoogleFonts;
  * immediately repaint with the transparent PNG instead of staying on vector fallback.
  */
 export function subscribeBlueprintSpriteLoads(listener: () => void): () => void {
-  blueprintSpriteListeners.add(listener);
-  const unsubLayer = subscribeBlueprintLayerImageLoads(listener);
-  return () => {
-    blueprintSpriteListeners.delete(listener);
-    unsubLayer();
-  };
+  return subscribeBlueprintImageLoads(listener);
 }
 
-function getCachedBlueprintSprite(url?: string): HTMLImageElement | null {
-  if (!url || typeof Image === 'undefined') return null;
-  const cached = blueprintSpriteCache.get(url);
-  if (cached && cached !== 'loading' && cached !== 'error') {
-    blueprintSpriteCache.delete(url);
-    blueprintSpriteCache.set(url, cached);
-    return cached.complete && cached.naturalWidth > 0 ? cached : null;
-  }
-  if (cached === 'loading' || cached === 'error') return null;
-  evictOldestSpriteCacheEntryIfNeeded();
-  blueprintSpriteCache.set(url, 'loading');
-  try {
-    const img = new Image();
-    if (!url.startsWith('data:')) {
-      img.crossOrigin = 'anonymous';
-    }
-    img.onload = () => {
-      evictOldestSpriteCacheEntryIfNeeded();
-      blueprintSpriteCache.set(url, img);
-      notifyBlueprintSpriteLoaded();
-    };
-    img.onerror = () => {
-      blueprintSpriteCache.set(url, 'error');
-    };
-    img.src = url;
-  } catch {
-    blueprintSpriteCache.set(url, 'error');
-  }
-  return null;
+function getCachedBlueprintSprite(url?: string): BlueprintDecodedImage | null {
+  if (!url) return null;
+  const resolvedUrl =
+    normalizeBlueprintImageSrc(url) || resolveBlueprintMediaRefAlias(url) || url;
+  return getOrRequestBlueprintImage(resolvedUrl);
 }
 
-/**
- * Preloads all optional `spriteUrl` character images across a storyboard before MP4 or Cover PNG export
- * so sprites are ready on frame 0 without ever hanging on broken/CORS-blocked URLs.
- */
-export async function preloadBlueprintSprites(
-  storyboard?: NormalizedStoryboardDoc | null,
-): Promise<void> {
-  if (!storyboard || typeof Image === 'undefined') return;
-  const urls = new Set<string>();
-  const shapeImageUrls = new Set<string>();
-  const logoCandidate = (storyboard.brand?.logo || storyboard.brand?.logoUrl || '').trim();
-  if (logoCandidate) {
-    urls.add(logoCandidate);
-  }
-  const allowGlobalOverride = loadCustomCharacterLibraryOverrideEnabled();
-  if (allowGlobalOverride) {
-    for (const overrideUrl of getActiveCustomCharacterSpriteUrls()) {
-      urls.add(overrideUrl);
+type StoryboardAssetLibraryLike = {
+  media?: Record<string, string | { dataUri?: string; svg?: string; url?: string }>;
+  characters?: Record<
+    string,
+    {
+      customShapes?: BlueprintCustomShape[];
+      views?: {
+        front?: BlueprintCustomShape[];
+        side?: BlueprintCustomShape[];
+        back?: BlueprintCustomShape[];
+      };
+      spriteUrl?: string;
     }
-  }
-
-  const rawAssetLib = (
-    storyboard as NormalizedStoryboardDoc & {
-      assetLibrary?: {
-        media?: Record<string, string | { dataUri?: string; svg?: string; url?: string }>;
-        characters?: Record<string, { customShapes?: BlueprintCustomShape[]; views?: { front?: BlueprintCustomShape[]; side?: BlueprintCustomShape[]; back?: BlueprintCustomShape[] }; spriteUrl?: string }>;
-        props?: Record<string, { customShapes?: BlueprintCustomShape[]; views?: { front?: BlueprintCustomShape[]; side?: BlueprintCustomShape[]; back?: BlueprintCustomShape[] } }>;
-        backgrounds?: Record<string, { backgroundShapes?: BlueprintCustomShape[]; layers?: Array<{ kind?: string; imageUrl?: string; shapes?: BlueprintCustomShape[] }> }>;
+  >;
+  props?: Record<
+    string,
+    {
+      customShapes?: BlueprintCustomShape[];
+      views?: {
+        front?: BlueprintCustomShape[];
+        side?: BlueprintCustomShape[];
+        back?: BlueprintCustomShape[];
       };
     }
+  >;
+  backgrounds?: Record<
+    string,
+    {
+      backgroundShapes?: BlueprintCustomShape[];
+      layers?: Array<{ kind?: string; imageUrl?: string; shapes?: BlueprintCustomShape[] }>;
+    }
+  >;
+};
+
+/**
+ * Collect normalized image URLs used by a specific shot (including `#/assetLibrary/media/<key>`
+ * references and optional character/prop/background library entries referenced by that shot).
+ */
+export function collectBlueprintShotImageUrls(
+  storyboard: NormalizedStoryboardDoc | null | undefined,
+  shotIndex: number,
+): Set<string> {
+  const out = new Set<string>();
+  if (!storyboard) return out;
+  const sc = storyboard.scenes?.[shotIndex];
+  const bpShot = sc?.customAnim?.blueprintShot;
+  const rawAssetLib = (
+    storyboard as NormalizedStoryboardDoc & { assetLibrary?: StoryboardAssetLibraryLike }
   ).assetLibrary;
-  const assetLibFull = mergeVaultIntoAssetLibrary(rawAssetLib as never) as typeof rawAssetLib;
+  const assetLibFull = mergeVaultIntoAssetLibrary(rawAssetLib as never) as StoryboardAssetLibraryLike | undefined;
   const assetLibMedia = assetLibFull?.media;
+  if (assetLibMedia) {
+    for (const [mKey, entry] of Object.entries(assetLibMedia)) {
+      if (!entry) continue;
+      const resolved = typeof entry === 'string' ? entry : (entry.dataUri || entry.svg || entry.url);
+      const norm = normalizeBlueprintImageSrc(resolved);
+      if (norm) {
+        registerBlueprintMediaRefAlias(mKey, norm);
+      }
+    }
+  }
+  const allowGlobalOverride = loadCustomCharacterLibraryOverrideEnabled();
+
   const resolveInlineMediaUrl = (raw?: string): string | null => {
     if (!raw || typeof raw !== 'string') return null;
     const trimmed = raw.trim();
@@ -523,299 +466,202 @@ export async function preloadBlueprintSprites(
           Object.entries(assetLibMedia).find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1];
         if (entry) {
           const resolved = typeof entry === 'string' ? entry : (entry.dataUri || entry.svg || entry.url);
-          return normalizeBlueprintImageSrc(resolved);
+          const norm = normalizeBlueprintImageSrc(resolved);
+          if (norm) {
+            registerBlueprintMediaRefAlias(key, norm);
+            return norm;
+          }
         }
       }
     }
-    return normalizeBlueprintImageSrc(trimmed);
+    return normalizeBlueprintImageSrc(trimmed) || resolveBlueprintMediaRefAlias(trimmed);
   };
 
-  if (assetLibMedia) {
-    for (const entry of Object.values(assetLibMedia)) {
-      const rawVal = typeof entry === 'string' ? entry : (entry?.dataUri || entry?.svg || entry?.url);
-      const norm = normalizeBlueprintImageSrc(rawVal);
-      if (norm) shapeImageUrls.add(norm);
-    }
-  }
+  const addUrl = (raw?: string | null) => {
+    const norm = resolveInlineMediaUrl(raw ?? undefined);
+    if (norm) out.add(norm);
+  };
 
   const collectShapeImages = (list?: BlueprintCustomShape[], depth = 0) => {
     if (!Array.isArray(list) || depth > 4) return;
     for (const sh of list) {
       if (!sh) continue;
-      if (typeof sh.src === 'string' && sh.src.trim()) {
-        const norm = resolveInlineMediaUrl(sh.src);
-        if (norm) shapeImageUrls.add(norm);
+      if (typeof sh.src === 'string' && sh.src.trim()) addUrl(sh.src);
+      if (sh.spriteSheet && typeof sh.spriteSheet.src === 'string' && sh.spriteSheet.src.trim()) {
+        addUrl(sh.spriteSheet.src);
       }
-      if (Array.isArray(sh.clipChildren) && depth < 4) {
-        collectShapeImages(sh.clipChildren, depth + 1);
+      if (Array.isArray(sh.clipChildren) && depth < 4) collectShapeImages(sh.clipChildren, depth + 1);
+      if (Array.isArray(sh.children) && depth < 4) collectShapeImages(sh.children, depth + 1);
+    }
+  };
+
+  const collectEntityDef = (def?: {
+    spriteUrl?: string;
+    spriteSheet?: { src?: string };
+    customShapes?: BlueprintCustomShape[];
+    views?: {
+      front?: BlueprintCustomShape[];
+      side?: BlueprintCustomShape[];
+      back?: BlueprintCustomShape[];
+    };
+  }) => {
+    if (!def) return;
+    if (typeof def.spriteUrl === 'string' && def.spriteUrl.trim()) addUrl(def.spriteUrl);
+    if (def.spriteSheet && typeof def.spriteSheet.src === 'string' && def.spriteSheet.src.trim()) {
+      addUrl(def.spriteSheet.src);
+    }
+    collectShapeImages(def.customShapes);
+    if (def.views) {
+      collectShapeImages(def.views.front);
+      collectShapeImages(def.views.side);
+      collectShapeImages(def.views.back);
+    }
+  };
+
+  if (!bpShot) return out;
+  collectShapeImages(bpShot.backgroundShapes);
+
+  const bgRef = typeof (bpShot as unknown as { backgroundRef?: string }).backgroundRef === 'string'
+    ? (bpShot as unknown as { backgroundRef?: string }).backgroundRef
+    : undefined;
+  if (bgRef && assetLibFull?.backgrounds?.[bgRef]) {
+    const bgDef = assetLibFull.backgrounds[bgRef];
+    collectShapeImages(bgDef.backgroundShapes);
+    if (Array.isArray(bgDef.layers)) {
+      for (const l of bgDef.layers) {
+        if (l?.kind === 'image' && l.imageUrl) addUrl(l.imageUrl);
+        if (l?.shapes) collectShapeImages(l.shapes);
       }
-      if (Array.isArray(sh.children) && depth < 4) {
-        collectShapeImages(sh.children, depth + 1);
+    }
+  }
+
+  const collectChars = (chars?: BlueprintShotSpec['characters']) => {
+    if (!Array.isArray(chars)) return;
+    for (let cIdx = 0; cIdx < chars.length; cIdx++) {
+      const ch = chars[cIdx];
+      if (!ch) continue;
+      collectEntityDef(ch);
+      const chRef = (ch as unknown as { assetRef?: string; characterRef?: string }).assetRef ||
+        (ch as unknown as { characterRef?: string }).characterRef;
+      if (chRef && assetLibFull?.characters?.[chRef]) {
+        collectEntityDef(assetLibFull.characters[chRef]);
+      }
+      const variants = resolveSavedCustomSpriteVariants(ch, {
+        allowGlobalOverride,
+        charIndex: cIdx,
+      });
+      for (const u of variants.allUrls) addUrl(u);
+    }
+  };
+
+  const collectProps = (props?: BlueprintShotSpec['props']) => {
+    if (!Array.isArray(props)) return;
+    for (const pr of props) {
+      if (!pr) continue;
+      const pRec = pr as unknown as { imageUrl?: string; spriteUrl?: string; assetRef?: string };
+      if (pRec.imageUrl) addUrl(pRec.imageUrl);
+      if (pRec.spriteUrl) addUrl(pRec.spriteUrl);
+      collectEntityDef(pr);
+      if (pRec.assetRef && assetLibFull?.props?.[pRec.assetRef]) {
+        collectEntityDef(assetLibFull.props[pRec.assetRef]);
       }
     }
   };
 
-  if (assetLibFull?.characters) {
-    for (const chDef of Object.values(assetLibFull.characters)) {
-      if (!chDef) continue;
-      if (typeof chDef.spriteUrl === 'string' && chDef.spriteUrl.trim()) {
-        const norm = resolveInlineMediaUrl(chDef.spriteUrl);
-        if (norm) urls.add(norm);
-      }
-      collectShapeImages(chDef.customShapes);
-      if (chDef.views) {
-        collectShapeImages(chDef.views.front);
-        collectShapeImages(chDef.views.side);
-        collectShapeImages(chDef.views.back);
-      }
-    }
-  }
-  if (assetLibFull?.props) {
-    for (const prDef of Object.values(assetLibFull.props)) {
-      if (!prDef) continue;
-      collectShapeImages(prDef.customShapes);
-      if (prDef.views) {
-        collectShapeImages(prDef.views.front);
-        collectShapeImages(prDef.views.side);
-        collectShapeImages(prDef.views.back);
-      }
-    }
-  }
-  if (assetLibFull?.backgrounds) {
-    for (const bgDef of Object.values(assetLibFull.backgrounds)) {
-      if (!bgDef) continue;
-      collectShapeImages(bgDef.backgroundShapes);
-      if (Array.isArray(bgDef.layers)) {
-        for (const l of bgDef.layers) {
-          if (l?.shapes) collectShapeImages(l.shapes);
-        }
-      }
+  collectChars(bpShot.characters);
+  collectProps(bpShot.props);
+
+  if (Array.isArray(bpShot.layers)) {
+    for (const l of bpShot.layers) {
+      if (!l) continue;
+      if (l.kind === 'image' && typeof l.imageUrl === 'string' && l.imageUrl.trim()) addUrl(l.imageUrl);
+      if (Array.isArray(l.shapes)) collectShapeImages(l.shapes);
     }
   }
 
-  const layerUrls: string[] = [];
-  const collectShotAssets = (bpShot: BlueprintShotSpec | undefined) => {
-    if (!bpShot) return;
-    collectShapeImages(bpShot.backgroundShapes);
-    const chars = bpShot.characters;
-    if (Array.isArray(chars)) {
-      for (let cIdx = 0; cIdx < chars.length; cIdx++) {
-        const ch = chars[cIdx];
-        if (!ch) continue;
-        collectShapeImages(ch.customShapes);
-        if (ch.views) {
-          collectShapeImages(ch.views.front);
-          collectShapeImages(ch.views.side);
-          collectShapeImages(ch.views.back);
-        }
-        const variants = resolveSavedCustomSpriteVariants(ch, {
-          allowGlobalOverride,
-          charIndex: cIdx,
-        });
-        for (const u of variants.allUrls) {
-          urls.add(u);
-        }
-      }
+  if (bpShot.splitScreen && Array.isArray(bpShot.splitScreen.panels)) {
+    for (const panel of bpShot.splitScreen.panels) {
+      if (!panel) continue;
+      collectShapeImages(panel.backgroundShapes);
+      collectChars(panel.characters);
+      collectProps(panel.props);
     }
-    if (Array.isArray(bpShot.props)) {
-      for (const pr of bpShot.props) {
-        if (pr?.customShapes) collectShapeImages(pr.customShapes);
-        if (pr?.views) {
-          collectShapeImages(pr.views.front);
-          collectShapeImages(pr.views.side);
-          collectShapeImages(pr.views.back);
-        }
-      }
-    }
-    const layers = bpShot.layers;
-    if (Array.isArray(layers)) {
-      for (const l of layers) {
-        if (!l) continue;
-        if (l.kind === 'image' && typeof l.imageUrl === 'string' && l.imageUrl.trim()) {
-          const norm = resolveInlineMediaUrl(l.imageUrl);
-          if (norm) layerUrls.push(norm);
-        }
-        if (Array.isArray(l.shapes)) {
-          collectShapeImages(l.shapes);
-          for (const sh of l.shapes) {
-            if (sh?.src) {
-              const norm = resolveInlineMediaUrl(sh.src);
-              if (norm) layerUrls.push(norm);
-            }
-          }
-        }
-      }
-    }
-    if (bpShot.splitScreen && Array.isArray(bpShot.splitScreen.panels)) {
-      for (const panel of bpShot.splitScreen.panels) {
-        if (!panel) continue;
-        collectShapeImages(panel.backgroundShapes);
-        if (Array.isArray(panel.characters)) {
-          for (let cIdx = 0; cIdx < panel.characters.length; cIdx++) {
-            const pch = panel.characters[cIdx];
-            if (!pch) continue;
-            collectShapeImages(pch.customShapes);
-            if (pch.views) {
-              collectShapeImages(pch.views.front);
-              collectShapeImages(pch.views.side);
-              collectShapeImages(pch.views.back);
-            }
-            const pVariants = resolveSavedCustomSpriteVariants(pch, {
-              allowGlobalOverride,
-              charIndex: cIdx,
-            });
-            for (const u of pVariants.allUrls) {
-              urls.add(u);
-            }
-          }
-        }
-        if (Array.isArray(panel.props)) {
-          for (const ppr of panel.props) {
-            if (ppr?.customShapes) collectShapeImages(ppr.customShapes);
-            if (ppr?.views) {
-              collectShapeImages(ppr.views.front);
-              collectShapeImages(ppr.views.side);
-              collectShapeImages(ppr.views.back);
-            }
-          }
-        }
-      }
-    }
-  };
-
-  for (const sc of storyboard.scenes || []) {
-    collectShotAssets(sc.customAnim?.blueprintShot);
   }
 
-  // Preload both 2.5D/3D layer image cache and 2D shape image cache (awaiting img.onload & img.decode before Frame 0)
-  const preloadPromises: Promise<void>[] = [];
-  const allLayerUrls = Array.from(new Set([...layerUrls, ...Array.from(shapeImageUrls)]));
-  if (allLayerUrls.length > 0) {
-    preloadPromises.push(preloadBlueprintLayerImages(allLayerUrls));
-  }
-  if (shapeImageUrls.size > 0) {
-    preloadPromises.push(
-      Promise.all(
-        Array.from(shapeImageUrls).map(
-          (resolvedUrl) =>
-            new Promise<void>((resolve) => {
-              const existing = blueprintShapeImageCache.get(resolvedUrl);
-              if (existing instanceof HTMLImageElement && existing.complete && existing.naturalWidth > 0) {
-                resolve();
-                return;
-              }
-              if (existing === 'error') {
-                resolve();
-                return;
-              }
-              let done = false;
-              const finish = () => {
-                if (!done) {
-                  done = true;
-                  resolve();
-                }
-              };
-              const timer = window.setTimeout(finish, 6000);
-              const finalizeDecoded = (img: HTMLImageElement) => {
-                blueprintShapeImageCache.set(resolvedUrl, img);
-                const settle = () => {
-                  notifyBlueprintSpriteLoaded();
-                  window.clearTimeout(timer);
-                  finish();
-                };
-                if (typeof img.decode === 'function') {
-                  img.decode().then(settle).catch(settle);
-                } else {
-                  settle();
-                }
-              };
-              try {
-                while (blueprintShapeImageCache.size >= MAX_SHAPE_IMAGE_LRU) {
-                  const oldestKey = blueprintShapeImageCache.keys().next().value;
-                  if (oldestKey !== undefined) blueprintShapeImageCache.delete(oldestKey);
-                  else break;
-                }
-                blueprintShapeImageCache.set(resolvedUrl, 'loading');
-                const img = new Image();
-                if (/^https?:\/\//i.test(resolvedUrl)) {
-                  img.crossOrigin = 'anonymous';
-                }
-                img.onload = () => {
-                  finalizeDecoded(img);
-                };
-                img.onerror = () => {
-                  blueprintShapeImageCache.set(resolvedUrl, 'error');
-                  window.clearTimeout(timer);
-                  finish();
-                };
-                img.src = resolvedUrl;
-                if (img.complete && img.naturalWidth > 0) {
-                  finalizeDecoded(img);
-                }
-              } catch {
-                blueprintShapeImageCache.set(resolvedUrl, 'error');
-                window.clearTimeout(timer);
-                finish();
-              }
-            }),
-        ),
-      ).then(() => undefined),
-    );
-  }
-  if (urls.size > 0) {
-    preloadPromises.push(
-      Promise.all(
-        Array.from(urls).map(
-          (rawUrl) =>
-            new Promise<void>((resolve) => {
-              const url = normalizeBlueprintImageSrc(rawUrl) || rawUrl;
-              const existing = blueprintSpriteCache.get(url);
-              if (existing && existing !== 'loading' && existing !== 'error') {
-                resolve();
-                return;
-              }
-              if (existing === 'error') {
-                resolve();
-                return;
-              }
-              let done = false;
-              const finish = () => {
-                if (!done) {
-                  done = true;
-                  resolve();
-                }
-              };
-              const timer = window.setTimeout(finish, 3500);
-              try {
-                const img = new Image();
-                if (/^https?:\/\//i.test(url)) img.crossOrigin = 'anonymous';
-                img.onload = () => {
-                  blueprintSpriteCache.set(url, img);
-                  if (url !== rawUrl) blueprintSpriteCache.set(rawUrl, img);
-                  notifyBlueprintSpriteLoaded();
-                  window.clearTimeout(timer);
-                  finish();
-                };
-                img.onerror = () => {
-                  blueprintSpriteCache.set(url, 'error');
-                  window.clearTimeout(timer);
-                  finish();
-                };
-                img.src = url;
-              } catch {
-                blueprintSpriteCache.set(url, 'error');
-                window.clearTimeout(timer);
-                finish();
-              }
-            }),
-        ),
-      ).then(() => undefined),
-    );
-  }
+  return out;
+}
 
-  if (preloadPromises.length > 0) {
-    await Promise.all(preloadPromises);
+function collectGlobalBlueprintImageUrls(storyboard: NormalizedStoryboardDoc): Set<string> {
+  const out = new Set<string>();
+  const logoCandidate = (storyboard.brand?.logo || storyboard.brand?.logoUrl || '').trim();
+  if (logoCandidate) {
+    const norm = normalizeBlueprintImageSrc(logoCandidate);
+    if (norm) out.add(norm);
   }
+  if (loadCustomCharacterLibraryOverrideEnabled()) {
+    for (const overrideUrl of getActiveCustomCharacterSpriteUrls()) {
+      const norm = normalizeBlueprintImageSrc(overrideUrl) || overrideUrl;
+      if (norm) out.add(norm);
+    }
+  }
+  return out;
+}
+
+/**
+ * Rolling Preload Window for mobile-safe memory usage:
+ *   - Decodes & preloads Shot `activeShotIndex` (awaited when `awaitActive` is true)
+ *     plus Shot `activeShotIndex + 1` in the background.
+ *   - Keeps Shot `activeShotIndex - 1` alive for seamless cross-dissolve transitions.
+ *   - Releases decoded bitmaps from Shot `<= activeShotIndex - 2` (or distant shots).
+ */
+export async function preloadBlueprintShotWindow(
+  storyboard: NormalizedStoryboardDoc | null | undefined,
+  activeShotIndex: number,
+  options?: { awaitActive?: boolean },
+): Promise<void> {
+  if (!storyboard || (typeof Image === 'undefined' && typeof createImageBitmap === 'undefined')) return;
+  const totalShots = storyboard.scenes?.length || 0;
+  if (totalShots === 0) return;
+  const safeIdx = Math.max(0, Math.min(totalShots - 1, Math.floor(activeShotIndex)));
+  const awaitActive = options?.awaitActive !== false;
+
+  const globalUrls = collectGlobalBlueprintImageUrls(storyboard);
+  const activeUrls = collectBlueprintShotImageUrls(storyboard, safeIdx);
+  const nextUrls =
+    safeIdx + 1 < totalShots ? collectBlueprintShotImageUrls(storyboard, safeIdx + 1) : new Set<string>();
+  const prevUrls =
+    safeIdx - 1 >= 0 ? collectBlueprintShotImageUrls(storyboard, safeIdx - 1) : new Set<string>();
+
+  const keepKeys = new Set<string>([
+    ...globalUrls,
+    ...prevUrls,
+    ...activeUrls,
+    ...nextUrls,
+  ]);
+  releaseUnusedBlueprintImages(keepKeys);
+
+  const urgentLoads = Array.from(new Set([...globalUrls, ...activeUrls]));
+  const nextLoads = Array.from(nextUrls).filter((u) => !activeUrls.has(u) && !globalUrls.has(u));
+
+  const urgentPromise = Promise.all(urgentLoads.map((u) => preloadBlueprintImageUrl(u, 6000)));
+  if (nextLoads.length > 0) {
+    // Kick off Shot i+1 decode immediately without blocking Frame 0 when wait isn't needed
+    void Promise.all(nextLoads.map((u) => preloadBlueprintImageUrl(u, 6000)));
+  }
+  if (awaitActive) {
+    await urgentPromise;
+  }
+}
+
+/**
+ * Backward-compatible entrypoint: preloads the rolling initial window (`Shot i + Shot i+1`,
+ * defaulting to Shot 0 + Shot 1) instead of decoding every shot upfront before Frame 0.
+ */
+export async function preloadBlueprintSprites(
+  storyboard?: NormalizedStoryboardDoc | null,
+  activeShotIndex = 0,
+): Promise<void> {
+  await preloadBlueprintShotWindow(storyboard, activeShotIndex, { awaitActive: true });
 }
 
 export interface Blueprint2dRenderParams {
@@ -11028,7 +10874,10 @@ function drawBlueprintCharacter2D(
       activeSpriteUrl = closedSpeechPoseUrl;
     }
   }
+  const charSpriteSheet = spec.spriteSheet;
+  const charSheetUrl = charSpriteSheet?.src?.trim() || undefined;
   const loadedSprite =
+    (charSheetUrl ? getCachedBlueprintSprite(charSheetUrl) : null) ||
     (activeSpriteUrl ? getCachedBlueprintSprite(activeSpriteUrl) : null) ||
     (spriteVariants.baseUrl ? getCachedBlueprintSprite(spriteVariants.baseUrl) : null) ||
     (spriteVariants.idleUrl ? getCachedBlueprintSprite(spriteVariants.idleUrl) : null);
@@ -11054,7 +10903,16 @@ function drawBlueprintCharacter2D(
     const safeEffScale = Math.max(0.25, effectiveScale);
     const maxW = explicitWidth ? explicitWidth / safeEffScale : 208;
     const maxH = explicitHeight ? explicitHeight / safeEffScale : 236;
-    const imgRatio = loadedSprite.naturalWidth / Math.max(1, loadedSprite.naturalHeight);
+    const spriteDims = getDecodedImageDimensions(loadedSprite);
+    const fullSpriteW = spriteDims.width || maxW;
+    const fullSpriteH = spriteDims.height || maxH;
+    const sheetClockSec = charSpriteSheet?.useGlobalTime ? globalSec : localSec;
+    const activeSheetRect = charSpriteSheet
+      ? resolveSpriteSheetFrame(charSpriteSheet, fullSpriteW, fullSpriteH, sheetClockSec)
+      : null;
+    const cellW = activeSheetRect ? activeSheetRect.sw : fullSpriteW;
+    const cellH = activeSheetRect ? activeSheetRect.sh : fullSpriteH;
+    const imgRatio = cellW / Math.max(1, cellH);
     let drawW = maxW;
     let drawH = drawW / imgRatio;
     if (drawH > maxH) {
@@ -11147,7 +11005,23 @@ function drawBlueprintCharacter2D(
     const walkStepSquashX = isWalking ? 1 - Math.abs(Math.sin(stride)) * 0.015 : 1;
     ctx.scale(breathScaleX * talkSquashX * walkStepSquashX, breathScaleY * talkStretchY * walkStepStretchY);
     ctx.rotate(torsoSwayRad * 0.68 + talkTilt + actionTilt + jumpState.torsoLeanRad * 0.45);
-    ctx.drawImage(loadedSprite, -drawW / 2, -drawH, drawW, drawH);
+    if (charSpriteSheet) {
+      const sheetClockSec = charSpriteSheet.useGlobalTime ? globalSec : localSec;
+      drawSpriteSheetFrame(
+        ctx,
+        loadedSprite,
+        charSpriteSheet,
+        spriteDims.width || maxW,
+        spriteDims.height || maxH,
+        sheetClockSec,
+        -drawW / 2,
+        -drawH,
+        drawW,
+        drawH,
+      );
+    } else {
+      ctx.drawImage(loadedSprite, -drawW / 2, -drawH, drawW, drawH);
+    }
 
     // Subtle directional 3D studio key-light kiss over uploaded PNG sprite (zero ctx.filter, zero rectangular edge)
     if (activeVolOpts?.enabled) {
@@ -21299,8 +21173,17 @@ function drawClampedCustomShapes(
           if (isNeonEyeEllipse) clearShapeShadow();
         }
       }
-    } else if (shapeKind === 'image' && s.src) {
-      const img = getCachedBlueprintShapeImage(s.src);
+    } else if (shapeKind === 'perspective_road') {
+      // Lightweight 8–14 depth-bucketed flat quad road (zero shadowBlur, zero per-frame gradients)
+      ctx.save();
+      ctx.translate(clipRect[0] - tx, clipRect[1] - ty);
+      const roadClockSec = s.useGlobalTime === false ? localSec : globalSec;
+      drawPerspectiveRoad(ctx, s, clipRect[2], clipRect[3], roadClockSec);
+      ctx.restore();
+      clearShapeShadow();
+    } else if (shapeKind === 'image' && (s.src || s.spriteSheet?.src)) {
+      const resolvedSrc = s.spriteSheet?.src?.trim() || s.src?.trim() || '';
+      const img = resolvedSrc ? getCachedBlueprintShapeImage(resolvedSrc) : null;
       const drawW = Math.max(4, Math.abs(wPx));
       const drawH = Math.max(4, Math.abs(hPx));
       if (img) {
@@ -21315,8 +21198,15 @@ function drawClampedCustomShapes(
           ctx.rect(-drawW / 2, -drawH / 2, drawW, drawH);
           ctx.clip();
         }
-        const iw = img.naturalWidth || drawW;
-        const ih = img.naturalHeight || drawH;
+        const imgDims = getDecodedImageDimensions(img);
+        const fullW = imgDims.width || drawW;
+        const fullH = imgDims.height || drawH;
+        const sheetClockSec = s.spriteSheet?.useGlobalTime ? globalSec : localSec;
+        const activeFrame = s.spriteSheet
+          ? resolveSpriteSheetFrame(s.spriteSheet, fullW, fullH, sheetClockSec)
+          : null;
+        const iw = activeFrame ? activeFrame.sw : fullW;
+        const ih = activeFrame ? activeFrame.sh : fullH;
         const imgAspect = iw / Math.max(1, ih);
         const boxAspect = drawW / Math.max(1, drawH);
         let dw = drawW;
@@ -21334,7 +21224,11 @@ function drawClampedCustomShapes(
             dh = drawW / imgAspect;
           }
         }
-        ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+        if (s.spriteSheet) {
+          drawSpriteSheetFrame(ctx, img, s.spriteSheet, fullW, fullH, sheetClockSec, -dw / 2, -dh / 2, dw, dh);
+        } else {
+          ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+        }
         ctx.restore();
         clearShapeShadow();
       } else if (s.fill && fillStyle) {
@@ -34892,6 +34786,45 @@ function drawBlueprintProp2D(
     ctx.fill();
     ctx.restore();
   }
+  // Optional prop-level sprite or sprite-sheet atlas blitting (reuses Phase 1 unified LRU cache)
+  if (prop.type !== 'brand_logo' && layerPass !== 'front_overlay') {
+    const propSheet = prop.spriteSheet;
+    const propSpriteSrc = propSheet?.src?.trim() || prop.spriteUrl?.trim();
+    const propSpriteImg = propSpriteSrc ? getCachedBlueprintSprite(propSpriteSrc) : null;
+    if (propSpriteImg) {
+      const dims = getDecodedImageDimensions(propSpriteImg);
+      const box = size * 0.92;
+      const fullW = dims.width || box;
+      const fullH = dims.height || box;
+      const sheetClockSec = propSheet?.useGlobalTime ? globalSec : localSec;
+      const cell = propSheet
+        ? resolveSpriteSheetFrame(propSheet, fullW, fullH, sheetClockSec)
+        : null;
+      const cellW = cell ? cell.sw : fullW;
+      const cellH = cell ? cell.sh : fullH;
+      const imgAspect = cellW / Math.max(1, cellH);
+      const drawW = imgAspect >= 1 ? box : box * imgAspect;
+      const drawH = imgAspect >= 1 ? box / Math.max(0.01, imgAspect) : box;
+      if (propSheet) {
+        drawSpriteSheetFrame(
+          ctx,
+          propSpriteImg,
+          propSheet,
+          fullW,
+          fullH,
+          sheetClockSec,
+          -drawW / 2,
+          -drawH / 2,
+          drawW,
+          drawH,
+        );
+      } else {
+        ctx.drawImage(propSpriteImg, -drawW / 2, -drawH / 2, drawW, drawH);
+      }
+      ctx.restore();
+      return;
+    }
+  }
   const quadPropRenderInfo = shouldRenderProceduralQuadrupedProp(prop);
   const renderPropProceduralQuadruped = (offsetXLocal = 0, scaleMult = 1.0) => {
     if (!quadPropRenderInfo) return;
@@ -38280,13 +38213,14 @@ function drawBlueprintProp2D(
       ctx.lineWidth = 3.2;
       ctx.stroke();
 
-      if (resolvedImg && resolvedImg.naturalWidth > 0) {
+      const resolvedImgDims = getDecodedImageDimensions(resolvedImg);
+      if (resolvedImg && resolvedImgDims.width > 0) {
         const innerR = emblemR - 5;
         ctx.save();
         ctx.beginPath();
         ctx.arc(0, 0, innerR, 0, Math.PI * 2);
         ctx.clip();
-        const imgRatio = resolvedImg.naturalWidth / Math.max(1, resolvedImg.naturalHeight);
+        const imgRatio = resolvedImgDims.width / Math.max(1, resolvedImgDims.height);
         const box = innerR * 2;
         const drawW = imgRatio >= 1 ? box * imgRatio : box;
         const drawH = imgRatio >= 1 ? box : box / Math.max(0.01, imgRatio);
@@ -41829,6 +41763,15 @@ export function computeDialogueBubbleMinY(params: {
  * - Bottom caption zone (y: 81%–94%): reserved for karaoke captions & footer URL
  */
 export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
+  beginBlueprintImageFrame();
+  try {
+    drawBlueprint2dSceneInner(params);
+  } finally {
+    endBlueprintImageFrame();
+  }
+}
+
+function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
   const {
     ctx,
     width,
@@ -42235,7 +42178,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     dialogueTimeline: dialogueTurnResolution,
   });
 
-  let camFrame = computeCinematicCameraFrame({
+  const baseCamFrame = computeCinematicCameraFrame({
     width,
     height,
     shot,
@@ -42243,7 +42186,101 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     pulse,
     globalSec,
     speakerAutoFocus,
+    prevShot,
   });
+
+  // Hoist high-zoom close-up head framing guardrail BEFORE `renderBgStage()` so background,
+  // mid, parallax layers, characters, and foreground ALL share one immutable `camFrame` per frame.
+  const camFrame: typeof baseCamFrame = (() => {
+    if (baseCamFrame.stageScale < 1.35 || !Array.isArray(shot.characters) || shot.characters.length === 0) {
+      return baseCamFrame;
+    }
+    const charsPre = shot.characters;
+    const hideHudPre = shot.hideHud === true;
+    const hasCaptionPre = !hideHudPre && shot.hideCaption !== true;
+    const maxOverrideFootYNormPre = hideHudPre ? 0.90 : hasCaptionPre ? 0.77 : 0.85;
+    const defaultFootYNormPre = isPortrait
+      ? hideHudPre
+        ? 0.82
+        : 0.752
+      : hideHudPre
+        ? 0.86
+        : 0.805;
+    const overrideFootYNormPre =
+      typeof shot.customOverride?.footYNorm === 'number' && Number.isFinite(shot.customOverride.footYNorm)
+        ? Math.max(0.54, Math.min(maxOverrideFootYNormPre, shot.customOverride.footYNorm))
+        : defaultFootYNormPre;
+    const footYPre = height * overrideFootYNormPre;
+    const isPortraitSoloHeroPre = isPortrait && charsPre.length === 1;
+    const maxSafeCharHeightPre = isPortraitSoloHeroPre
+      ? height * 0.56
+      : isPortrait
+        ? charsPre.length === 2
+          ? height * 0.46
+          : height * 0.39
+        : charsPre.length === 1
+          ? height * 0.54
+          : height * 0.48;
+    const baseScalePre =
+      Math.min(
+        (minDim / 620) * (isPortraitSoloHeroPre ? 2.26 : isPortrait ? (charsPre.length === 2 ? 1.92 : 1.62) : 1.72),
+        maxSafeCharHeightPre / 198,
+      ) * baseCamFrame.subjectScaleMultiplier;
+    const camCenterStageX =
+      baseCamFrame.pivotX -
+      (baseCamFrame.offsetX + (baseCamFrame.orbitParallaxX || 0)) / Math.max(0.5, baseCamFrame.stageScale);
+    const resolvePreCoord = (val: unknown, dim: number): number | undefined => {
+      if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+      if (val >= 0 && val <= 1.5) return val * dim;
+      if (val > 1.5 && val <= 100) return (val / 100) * dim;
+      return val;
+    };
+    const activeTurnSpeakerId =
+      dialogueTurnResolution?.turn?.speakerCharacterId ||
+      dialogueTurnResolution?.turn?.speakerId ||
+      shot.speakerCharacterId ||
+      '';
+    const candidates = charsPre.map((ch, idx) => {
+      const resolvedX = resolvePreCoord(ch.x, width);
+      const laneNormX =
+        ch.position === 'left' ? 0.28 : ch.position === 'right' ? 0.72 : charsPre.length === 2 ? (idx === 0 ? 0.30 : 0.70) : 0.5;
+      const cx = resolvedX !== undefined ? resolvedX : width * laneNormX;
+      const resolvedY = resolvePreCoord(ch.y, height);
+      const charFootY = resolvedY !== undefined ? resolvedY : footYPre;
+      const explicitScale =
+        typeof ch.scale === 'number' && Number.isFinite(ch.scale) ? Math.max(0.25, Math.min(3.5, ch.scale)) : 1.0;
+      const charScale = Math.max(0.25, baseScalePre * explicitScale);
+      const headMetrics = measureCharacterHeadTopOffsetUnits(ch, {
+        cameraOrbitDeg: baseCamFrame.orbitDeg,
+      });
+      const headTopY = charFootY - headMetrics.headTopUnitsFromFoot * charScale;
+      const headCenterOffsetX = headMetrics.headCenterLocalX * charScale;
+      const isSpeaker = Boolean(
+        activeTurnSpeakerId &&
+          (ch.id === activeTurnSpeakerId || ch.characterId === activeTurnSpeakerId || ch.name === activeTurnSpeakerId),
+      );
+      return { cx, headTopY, headCenterOffsetX, charScale, isSpeaker };
+    });
+    const focal =
+      candidates.find((c) => c.isSpeaker) ||
+      (candidates.length === 1
+        ? candidates[0]
+        : candidates.reduce((best, cur) =>
+            Math.abs(cur.cx - camCenterStageX) < Math.abs(best.cx - camCenterStageX) ? cur : best,
+          ));
+    if (!focal) return baseCamFrame;
+    const refined = refineCloseUpCameraFrameForSubjectHead({
+      frame: baseCamFrame,
+      width,
+      height,
+      headCenterX: focal.cx + focal.headCenterOffsetX,
+      headTopY: focal.headTopY,
+      charScale: focal.charScale,
+      hideCaption: shot.hideCaption,
+      hideHud: hideHudPre,
+    });
+    return refined.adjusted ? refined.frame : baseCamFrame;
+  })();
 
   // 1. Background Stage (camera-framed with bgScale >= 1.04, 2.5D orbit/tilt parallax depth=0.42 & mobile-safe downscaled DoF blur — zero ctx.filter!)
   let bgLighting!: ReturnType<typeof drawBlueprintBackground>;
@@ -42615,27 +42652,35 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           const hasTopBadge = Boolean(
             shot.badge && shot.badge.trim() && !SHOT_ONLY_BADGE_RE.test(shot.badge.trim()),
           );
-          const depthDriftFactor = Math.max(0.55, camFrame.parallaxBoost || 1.0);
-          const moveName = (shot.cameraMove || 'slow_dolly').toLowerCase();
-          const panSign = moveName === 'pan_left' ? -1 : 1;
-          const baseDriftX = camFrame.hasCameraKeyframes
-            ? camFrame.offsetX + camFrame.orbitParallaxX
-            : camFrame.offsetX + camFrame.orbitParallaxX + panSign * sceneProgress * width * 0.048 * depthDriftFactor;
-          const baseDriftY = camFrame.hasCameraKeyframes
-            ? camFrame.offsetY + camFrame.tiltParallaxY
-            : camFrame.offsetY + camFrame.tiltParallaxY + Math.sin(sceneProgress * Math.PI) * height * 0.016 * depthDriftFactor;
-          return { hasTopBadge, baseDriftX, baseDriftY };
+          const proj = computeLayerParallaxProjection(camFrame, 1.0);
+          return {
+            hasTopBadge,
+            baseDriftX: proj.baseDriftX,
+            baseDriftY: proj.baseDriftY,
+            zoomDelta: proj.zoomDelta,
+            perspectiveSkewX: proj.perspectiveSkewX,
+            rotationRad: proj.rotationRad,
+            pivotX: proj.pivotX,
+            pivotY: proj.pivotY,
+          };
         })()
       : null;
+
+  const applyParallaxRigTransform = (targetCtx: CanvasRenderingContext2D) => {
+    if (!bgParallaxShared) return;
+    const hasRot = Math.abs(bgParallaxShared.rotationRad) > 0.0001;
+    const hasSkew = Math.abs(bgParallaxShared.perspectiveSkewX) > 0.0005;
+    if (!hasRot && !hasSkew) return;
+    targetCtx.translate(bgParallaxShared.pivotX, bgParallaxShared.pivotY);
+    if (hasRot) targetCtx.rotate(bgParallaxShared.rotationRad);
+    if (hasSkew) targetCtx.transform(1, 0, bgParallaxShared.perspectiveSkewX, 1, 0, 0);
+    targetCtx.translate(-bgParallaxShared.pivotX, -bgParallaxShared.pivotY);
+  };
 
   if (shot.backgroundShapes && shot.backgroundShapes.length > 0 && bgParallaxShared) {
     const renderParallaxBackMid = (pCtx: CanvasRenderingContext2D) => {
       pCtx.save();
-      if (Math.abs(camFrame.rotationRad) > 0.0001) {
-        pCtx.translate(camFrame.pivotX, camFrame.pivotY);
-        pCtx.rotate(camFrame.rotationRad);
-        pCtx.translate(-camFrame.pivotX, -camFrame.pivotY);
-      }
+      applyParallaxRigTransform(pCtx);
       drawBackgroundCustomShapes(
         pCtx,
         width,
@@ -42647,9 +42692,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         bgParallaxShared.hasTopBadge,
         bgParallaxShared.baseDriftX,
         bgParallaxShared.baseDriftY,
-        camFrame.stageScale - 1,
-        camFrame.pivotX,
-        camFrame.pivotY,
+        bgParallaxShared.zoomDelta,
+        bgParallaxShared.pivotX,
+        bgParallaxShared.pivotY,
         1.0,
         fgAlpha,
         {
@@ -43001,7 +43046,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       .every((p) => p.position === 'left' || p.position === 'top_left');
 
   // Camera-aware inverse-projected Safe-Zone Guardrail bounds (strictly below Top HUD & above Bottom Caption HUD!)
-  let camStageScale = Math.max(0.5, camFrame.stageScale);
+  const camStageScale = Math.max(0.5, camFrame.stageScale);
   const screenToStageX = (sx: number) =>
     camFrame.pivotX + (sx - (camFrame.pivotX + camFrame.offsetX + (camFrame.orbitParallaxX || 0))) / camStageScale;
   const screenToStageY = (sy: number) =>
@@ -47855,40 +47900,8 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     });
   }
 
-  // AWAKENING / HIGH-ZOOM CLOSE-UP HEAD FRAMING GUARDRAIL:
-  // When `stageScale >= 1.35` (e.g. dramatic glowing-eyes close-up shots like `shot_3`), verify that the
-  // focal character's actual rendered head, brow, and glowing eyes sit cleanly in the upper/mid viewport
-  // rather than dipping near the bottom edge or clipping above the top margin.
-  if (camFrame.stageScale >= 1.35 && solvedChars.length > 0) {
-    const camCenterStageX =
-      camFrame.pivotX - (camFrame.offsetX + (camFrame.orbitParallaxX || 0)) / Math.max(0.5, camFrame.stageScale);
-    const focalChar =
-      solvedChars.find((sc) => sc.isActiveSpeaker) ||
-      (solvedChars.length === 1
-        ? solvedChars[0]
-        : solvedChars.reduce((best, cur) =>
-            Math.abs(cur.cx - camCenterStageX) < Math.abs(best.cx - camCenterStageX) ? cur : best,
-          ));
-    if (focalChar) {
-      const refined = refineCloseUpCameraFrameForSubjectHead({
-        frame: camFrame,
-        width,
-        height,
-        headCenterX: focalChar.cx + focalChar.headCenterOffsetX,
-        headTopY: focalChar.headTopY,
-        charScale: focalChar.finalCharScale,
-        hideCaption: shot.hideCaption,
-        hideHud: hideHudMode,
-      });
-      if (refined.adjusted) {
-        camFrame = refined.frame;
-        camStageScale = Math.max(0.5, camFrame.stageScale);
-        ctx.restore();
-        ctx.save();
-        applyCinematicCameraTransform(ctx, camFrame, camFrame.stageScale);
-      }
-    }
-  }
+  // Close-up head framing refinement is now hoisted BEFORE `renderBgStage()` so background,
+  // mid, parallax layers, characters, and foreground always share one immutable `camFrame` per frame.
 
   // UNIFIED DETERMINISTIC Z-INDEX STAGE LAYERING (PASS 1–5):
   // Combines props & characters into one deterministic depth-sorted draw queue:
@@ -48957,11 +48970,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
       if (bgParallaxShared) {
         ctx.restore();
         ctx.save();
-        if (Math.abs(camFrame.rotationRad) > 0.0001) {
-          ctx.translate(camFrame.pivotX, camFrame.pivotY);
-          ctx.rotate(camFrame.rotationRad);
-          ctx.translate(-camFrame.pivotX, -camFrame.pivotY);
-        }
+        applyParallaxRigTransform(ctx);
         drawBackgroundCustomShapes(
           ctx,
           width,
@@ -48973,9 +48982,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
           midTopBadge,
           bgParallaxShared.baseDriftX,
           bgParallaxShared.baseDriftY,
-          camFrame.stageScale - 1,
-          camFrame.pivotX,
-          camFrame.pivotY,
+          bgParallaxShared.zoomDelta,
+          bgParallaxShared.pivotX,
+          bgParallaxShared.pivotY,
           1.0,
           fgAlpha,
           {
@@ -49508,11 +49517,7 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
     const renderFgCoverStage = (fgCtx: CanvasRenderingContext2D) => {
       fgCtx.save();
       if (bgParallaxShared) {
-        if (Math.abs(camFrame.rotationRad) > 0.0001) {
-          fgCtx.translate(camFrame.pivotX, camFrame.pivotY);
-          fgCtx.rotate(camFrame.rotationRad);
-          fgCtx.translate(-camFrame.pivotX, -camFrame.pivotY);
-        }
+        applyParallaxRigTransform(fgCtx);
       } else {
         applyCinematicCameraTransform(fgCtx, camFrame, camFrame.stageScale);
       }
@@ -49527,9 +49532,9 @@ export function drawBlueprint2dScene(params: Blueprint2dRenderParams): void {
         fgTopBadge,
         bgParallaxShared?.baseDriftX ?? 0,
         bgParallaxShared?.baseDriftY ?? 0,
-        bgParallaxShared ? camFrame.stageScale - 1 : 0,
-        camFrame.pivotX,
-        camFrame.pivotY,
+        bgParallaxShared ? bgParallaxShared.zoomDelta : 0,
+        bgParallaxShared ? bgParallaxShared.pivotX : camFrame.pivotX,
+        bgParallaxShared ? bgParallaxShared.pivotY : camFrame.pivotY,
         bgParallaxShared ? 1.0 : 0,
         fgAlpha,
         {

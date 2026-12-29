@@ -123,7 +123,7 @@ export type UniversalImportResult =
   | UniversalImportFailure;
 
 export const MAX_TEXT_IMPORT_BYTES = 4 * 1024 * 1024; // 4 MB safety cap for txt/md/csv/srt/vtt
-export const MAX_VISUAL_IMPORT_BYTES = BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes; // 2 MB
+export const MAX_VISUAL_IMPORT_BYTES = BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes; // 10 MB
 export const MAX_RASTER_INPUT_BEFORE_RESIZE_BYTES = 16 * 1024 * 1024; // 16 MB raw drop limit
 
 const VALID_LIGHTING_MOODS = new Set<BlueprintLightingMood>([
@@ -1305,7 +1305,10 @@ export function sanitizeSvgMarkupStrict(rawSvg: string):
     return { ok: false, error: 'Invalid SVG: binary null bytes detected.' };
   }
   if (rawSvg.length > MAX_VISUAL_IMPORT_BYTES) {
-    return { ok: false, error: 'SVG exceeds the 2 MB inline media size limit.' };
+    return {
+      ok: false,
+      error: `SVG exceeds the ${Math.round(MAX_VISUAL_IMPORT_BYTES / (1024 * 1024))} MB inline media size limit.`,
+    };
   }
 
   let work = stripBomAndNormalizeNewlines(rawSvg).trim();
@@ -1462,7 +1465,7 @@ export function sanitizeSvgMarkupStrict(rawSvg: string):
   if (dataUri.length > MAX_VISUAL_IMPORT_BYTES) {
     return {
       ok: false,
-      error: 'Sanitized SVG exceeds the 2 MB inline limit. Simplify paths or reduce embedded data.',
+      error: `Sanitized SVG exceeds the ${Math.round(MAX_VISUAL_IMPORT_BYTES / (1024 * 1024))} MB inline limit. Simplify paths or reduce embedded data.`,
     };
   }
 
@@ -1848,7 +1851,7 @@ export function importRasterBytesToAsset(
       ok: false,
       fileName,
       format: expectedFormat,
-      error: `Image "${fileName}" exceeds the 2 MB inline blueprint asset limit (${(dataUri.length / (1024 * 1024)).toFixed(2)} MB encoded).`,
+      error: `Image "${fileName}" exceeds the ${Math.round(MAX_VISUAL_IMPORT_BYTES / (1024 * 1024))} MB inline blueprint asset limit (${(dataUri.length / (1024 * 1024)).toFixed(2)} MB encoded).`,
     };
   }
 
@@ -2025,8 +2028,9 @@ export async function importUniversalFile(
     }
 
     let resizedWarning: string | null = null;
-    // Base64 adds ~33% overhead, so anything > 1.45 MB binary risks exceeding 2 MB data URI limit
-    if (bytes.byteLength > 1_450_000) {
+    // Base64 adds ~33% overhead, so keep binary <= ~72% of the inline data URI limit
+    const maxBinaryBeforeResize = Math.floor(MAX_VISUAL_IMPORT_BYTES * 0.72);
+    if (bytes.byteLength > maxBinaryBeforeResize) {
       const scaled = await downscaleRasterInBrowserIfOversized(bytes, format, checked);
       if (scaled) {
         const rechecked = validateRasterImageBinary(scaled.bytes, scaled.bytes[0] === 0x52 ? 'webp' : 'png');
@@ -2036,13 +2040,13 @@ export async function importUniversalFile(
           const res = importRasterBytesToAsset(bytes, file.name, outFmt, options);
           if (res.ok) {
             res.warnings.push(
-              `Auto-resized oversized image cleanly to ${scaled.width}×${scaled.height} to stay within the 2 MB inline blueprint budget.`,
+              `Auto-resized oversized image cleanly to ${scaled.width}×${scaled.height} to stay within the ${Math.round(MAX_VISUAL_IMPORT_BYTES / (1024 * 1024))} MB inline blueprint budget.`,
             );
           }
           return res;
         }
       }
-      resizedWarning = `Image "${file.name}" exceeds 1.45 MB binary (~2 MB base64 budget) — please compress or resize slightly.`;
+      resizedWarning = `Image "${file.name}" exceeds ${(maxBinaryBeforeResize / (1024 * 1024)).toFixed(1)} MB binary (~${Math.round(MAX_VISUAL_IMPORT_BYTES / (1024 * 1024))} MB base64 budget) — please compress or resize slightly.`;
     }
 
     const result = importRasterBytesToAsset(bytes, file.name, format, options);

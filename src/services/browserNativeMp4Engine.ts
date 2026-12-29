@@ -82,6 +82,7 @@ import { disposeDigitalHuman3dRenderer } from './digitalHuman3dEngine';
 import { clampEvenDimension, encodeAudioBufferToWavBlob } from './customExportPresetStore';
 import {
   clearStaticBackgroundCache,
+  preloadBlueprintShotWindow,
   preloadBlueprintSprites,
 } from './blueprint2dSceneEngine';
 import {
@@ -4000,11 +4001,12 @@ export async function exportBrowserNativeMp4(
 
       // Ensure active shot is decoded and kick off background preload for next shot
       const activeLoad = loadSceneImageIfNeeded(activeShotIdx);
+      const bpWindowLoad = preloadBlueprintShotWindow(storyboard, activeShotIdx, { awaitActive });
       if (activeShotIdx + 1 < rawScenes.length) {
         void loadSceneImageIfNeeded(activeShotIdx + 1);
       }
       if (awaitActive) {
-        await activeLoad;
+        await Promise.all([activeLoad, bpWindowLoad]);
       }
     };
     for (const [idx, vid] of shotVideoEntries) {
@@ -4190,8 +4192,8 @@ export async function exportBrowserNativeMp4(
       }
     }
 
-    // Preload any optional user-owned character spriteUrl images before frame 0
-    await preloadBlueprintSprites(storyboard);
+    // Preload only the rolling window (Shot 0 + Shot 1) before Frame 0 to keep mobile RAM low
+    await preloadBlueprintShotWindow(storyboard, 0, { awaitActive: true });
 
     const totalDurationSec = enableOutro ? mainDurationSec + OUTRO_DURATION_SEC : mainDurationSec;
     const effectiveSfxEnabled = resolveEffectiveSfxEnabled(enableAutoSfx, storyboard.audio);
