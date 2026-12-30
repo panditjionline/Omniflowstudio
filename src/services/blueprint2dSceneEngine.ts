@@ -4962,7 +4962,12 @@ export function solveClampedBubblePosition(params: {
       if (overlapArea(primarySlotBox, ob, effObstaclePad) <= 0) continue;
       // Minimum vertical clearance directly above the overlapping obstacle (without sky jumps)
       const exactClearY = clampBY(ob.y - boxH - effObstaclePad - 1);
-      if (aboveCrownY - exactClearY <= maxConsistentLift) {
+      const effLiftAllowance = Math.max(
+        maxConsistentLift,
+        Math.round(boxH * 1.45),
+        Math.round((safeMaxY - safeMinY) * 0.24),
+      );
+      if (aboveCrownY - exactClearY <= effLiftAllowance) {
         candidates.push({ x: centeredX, y: exactClearY, bias: 4 });
       }
       // Same-half horizontal nudge at `aboveCrownY` to skirt past a compact obstacle without lifting upward
@@ -11561,7 +11566,19 @@ function drawBlueprintCharacter2D(
     ctx.stroke();
 
     if (isBackView) {
-      // Clean rear-of-head silhouette (no facial features or floating arcs when facing away!)
+      // Clean rear-of-head silhouette with subtle crown rim & nape contour so stickman back views don't collapse to a flat black oval
+      ctx.save();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.34)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, -22, 15.2, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, -18, 10.5, Math.PI * 0.2, Math.PI * 0.8);
+      ctx.stroke();
+      ctx.restore();
     } else {
       ctx.save();
       ctx.beginPath();
@@ -13261,15 +13278,15 @@ function drawBlueprintCharacter2D(
             })()
           : false;
         const backHairBaseFill =
-          backHairIsDark && backHairHex ? mixHexColor(backHairHex, '#5C4D46', 0.34) : rearHairColor;
+          backHairIsDark && backHairHex ? mixHexColor(backHairHex, '#6B5A52', 0.44) : rearHairColor;
         const backHairMidFill =
-          backHairIsDark && backHairHex ? mixHexColor(backHairHex, '#8B7366', 0.22) : rearHairColor;
+          backHairIsDark && backHairHex ? mixHexColor(backHairHex, '#9A8274', 0.34) : rearHairColor;
         const rearGrad = ctx.createRadialGradient(-headR * 0.22, -34, 2, 0, -20, headR * 1.15);
         rearGrad.addColorStop(0, backHairMidFill);
         rearGrad.addColorStop(0.65, backHairBaseFill);
         rearGrad.addColorStop(1, rearHairColor);
         ctx.fillStyle = rearGrad;
-        ctx.strokeStyle = backHairIsDark ? mixHexColor(outlineColor, '#64748B', 0.28) : outlineColor;
+        ctx.strokeStyle = backHairIsDark ? mixHexColor(outlineColor, '#64748B', 0.38) : outlineColor;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(0, -24, headR * 0.98, Math.PI * 0.84, Math.PI * 2.16);
@@ -13297,11 +13314,6 @@ function drawBlueprintCharacter2D(
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.arc(0, -24, headR * 0.82, Math.PI * 1.12, Math.PI * 1.88);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(255, 240, 214, 0.18)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(0, -22, headR * 0.62, Math.PI * 0.2, Math.PI * 0.8);
         ctx.stroke();
         ctx.restore();
         // Rear braids / ponytail / bun / curly attachments aligned to exact headAnchor
@@ -13717,7 +13729,9 @@ function drawBlueprintCharacter2D(
   // (skipped when `artStyle === "custom"` because it already rendered cleanly as the primary silhouette!)
   if (!isPureCustomShapes && spec.customShapes && spec.customShapes.length > 0) {
     const cleanNonCustomAccentShapes = spec.customShapes.filter(
-      (sh) => !isStrayCharacterCrossMarkerShape(sh, { allowDivineSparkles: isDivineAuraActive }),
+      (sh) =>
+        !isStrayCharacterCrossMarkerShape(sh, { allowDivineSparkles: isDivineAuraActive }) &&
+        !(isBackView && isExplicitFacialFeatureShape(sh)),
     );
     if (cleanNonCustomAccentShapes.length > 0) {
       drawCharacterCustomShapes(
@@ -21952,21 +21966,25 @@ function drawClampedCustomShapes(
         }
         ctx.restore();
       } else {
-        ctx.beginPath();
-        if (isNoseStrokeRole && !fillStyle && polyPtsLocal.length === 3) {
-          const [n0, n1, n2] = polyPtsLocal;
-          const t = 0.42;
-          ctx.moveTo(n0.x, n0.y);
-          ctx.lineTo(n1.x + (n0.x - n1.x) * t, n1.y + (n0.y - n1.y) * t);
-          ctx.quadraticCurveTo(n1.x, n1.y, n1.x + (n2.x - n1.x) * t, n1.y + (n2.y - n1.y) * t);
-          ctx.lineTo(n2.x, n2.y);
-        } else {
-          polyPtsLocal.forEach((pt, idx) => {
-            if (idx === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
-          });
-          ctx.closePath();
-        }
+        const tracePolygonPath = () => {
+          ctx.beginPath();
+          if (isNoseStrokeRole && !fillStyle && polyPtsLocal.length === 3) {
+            const [n0, n1, n2] = polyPtsLocal;
+            const t = 0.42;
+            ctx.moveTo(n0.x, n0.y);
+            ctx.lineTo(n1.x + (n0.x - n1.x) * t, n1.y + (n0.y - n1.y) * t);
+            ctx.quadraticCurveTo(n1.x, n1.y, n1.x + (n2.x - n1.x) * t, n1.y + (n2.y - n1.y) * t);
+            ctx.lineTo(n2.x, n2.y);
+          } else {
+            polyPtsLocal.forEach((pt, idx) => {
+              if (idx === 0) ctx.moveTo(pt.x, pt.y);
+              else ctx.lineTo(pt.x, pt.y);
+            });
+            ctx.closePath();
+          }
+        };
+        tracePolygonPath();
+        let pathClobberedByRim = false;
         if (fillStyle) {
           if (effVolOpts?.enabled && solidShapeHex && !surfMode && Number.isFinite(pMinX)) {
             ctx.fillStyle = createVolumetricDirectionalFill(ctx, {
@@ -21996,9 +22014,14 @@ function drawClampedCustomShapes(
               shape: 'rect',
             });
             ctx.restore();
+            // Canvas 2D save()/restore() does not restore the current path; re-trace before stroking.
+            pathClobberedByRim = true;
           }
         }
-        if (strokeCol) ctx.stroke();
+        if (strokeCol) {
+          if (pathClobberedByRim) tracePolygonPath();
+          ctx.stroke();
+        }
       }
     } else if (shapeKind === 'star') {
       const rawSpikes =
@@ -29648,8 +29671,11 @@ function drawArticulatedCustomCharacter2D(
     // Back view (90° < |yaw| < 270° or facing: "back") or single-shape head:
     // Render head -> full back-of-head hair coverage dome -> frontHair -> backHair -> crown headgear
     // so back view NEVER shows a blank skin oval while crowns/headgear remain cleanly visible on top!
-    if (headBehindFaceDecorShapes.length > 0) {
-      drawBucket(headBehindFaceDecorShapes);
+    const backSafeHeadBehindShapes = isBackView
+      ? headBehindFaceDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s))
+      : headBehindFaceDecorShapes;
+    if (backSafeHeadBehindShapes.length > 0) {
+      drawBucket(backSafeHeadBehindShapes);
     }
     if (
       detectedHead &&
@@ -29669,7 +29695,10 @@ function drawArticulatedCustomCharacter2D(
         entityFlipX: customFlipX,
       });
     }
-    drawBucket(buckets.head);
+    const backSafeHeadShapes = isBackView
+      ? buckets.head.filter((s) => !isExplicitFacialFeatureShape(s))
+      : buckets.head;
+    drawBucket(backSafeHeadShapes);
     if (
       detectedHead &&
       hasCustomDirectionalLighting &&
@@ -29681,7 +29710,7 @@ function drawArticulatedCustomCharacter2D(
       ctx.ellipse(detectedHead.cx, detectedHead.cy, detectedHead.rx * 0.96, detectedHead.ry * 0.96, 0, 0, Math.PI * 2);
       ctx.clip();
       if (threePointLighting) {
-        const backHeadHasOwnGradient = buckets.head.some((s) =>
+        const backHeadHasOwnGradient = backSafeHeadShapes.some((s) =>
           Boolean(
             s.fillGradient ||
               (s as unknown as { gradient?: unknown }).gradient ||
@@ -29803,11 +29832,6 @@ function drawArticulatedCustomCharacter2D(
       ctx.beginPath();
       ctx.ellipse(hCx, hCy - hRy * 0.04, hRx * 0.82, hRy * 0.82, 0, Math.PI * 1.12, Math.PI * 1.88);
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(255, 240, 214, 0.18)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.ellipse(hCx, hCy + hRy * 0.04, hRx * 0.62, hRy * 0.62, 0, Math.PI * 0.2, Math.PI * 0.8);
-      ctx.stroke();
       ctx.restore();
       ctx.restore();
     }
@@ -29816,21 +29840,30 @@ function drawArticulatedCustomCharacter2D(
         !isBackView && !isCreatureCustomRig && Math.abs(customFaceShiftX) > 0.005
           ? customFaceShiftX * Math.max(14, detectedHead?.rx ?? 20) * 0.72
           : 0;
-      const fittedSingleHeadFrontHair = !isBackView ? fitFrontHairShapes(frontHairShapes) : frontHairShapes;
-      if (Math.abs(frontHairShiftPx) > 0.05) {
-        ctx.save();
-        ctx.translate(frontHairShiftPx, 0);
-        drawBucket(fittedSingleHeadFrontHair, undefined, false, true);
-        ctx.restore();
-      } else {
-        drawBucket(fittedSingleHeadFrontHair, undefined, false, true);
+      const fittedSingleHeadFrontHair = !isBackView
+        ? fitFrontHairShapes(frontHairShapes)
+        : frontHairShapes.filter((s) => !isExplicitFacialFeatureShape(s));
+      if (fittedSingleHeadFrontHair.length > 0) {
+        if (Math.abs(frontHairShiftPx) > 0.05) {
+          ctx.save();
+          ctx.translate(frontHairShiftPx, 0);
+          drawBucket(fittedSingleHeadFrontHair, undefined, false, true);
+          ctx.restore();
+        } else {
+          drawBucket(fittedSingleHeadFrontHair, undefined, false, true);
+        }
       }
     }
     if (isBackView && backHairShapes.length > 0) {
-      drawBucket(backHairShapes, undefined, false, true);
+      const backSafeRearHairShapes = backHairShapes.filter((s) => !isExplicitFacialFeatureShape(s));
+      if (backSafeRearHairShapes.length > 0) {
+        drawBucket(backSafeRearHairShapes, undefined, false, true);
+      }
     }
     if (headCrownDecorShapes.length > 0) {
-      const crownList = !isBackView ? extractBindiShapes(headCrownDecorShapes) : headCrownDecorShapes;
+      const crownList = !isBackView
+        ? extractBindiShapes(headCrownDecorShapes)
+        : headCrownDecorShapes.filter((s) => !isExplicitFacialFeatureShape(s));
       if (crownList.length > 0) {
         drawBucket(!isBackView ? nudgeDecorBrims(crownList, headFaceDecorShapes) : crownList);
       }
@@ -41892,10 +41925,10 @@ export function resolveBackViewHairShading(
     : false;
   return {
     isDark,
-    midFill: isDark && backHairHex ? mixHexColor(backHairHex, '#8B7366', 0.22) : rearHairColor,
-    baseFill: isDark && backHairHex ? mixHexColor(backHairHex, '#5C4D46', 0.34) : rearHairColor,
+    midFill: isDark && backHairHex ? mixHexColor(backHairHex, '#9A8274', 0.34) : rearHairColor,
+    baseFill: isDark && backHairHex ? mixHexColor(backHairHex, '#6B5A52', 0.44) : rearHairColor,
     edgeFill: rearHairColor,
-    strokeColor: isDark ? mixHexColor(outlineColor, '#64748B', 0.28) : outlineColor,
+    strokeColor: isDark ? mixHexColor(outlineColor, '#64748B', 0.38) : outlineColor,
   };
 }
 
@@ -50527,20 +50560,47 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
 
         // Vertical-only de-overlap (compact; never runaway stacking above the row)
         const overlapPad = 4 * invCamScale;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          const hit = placedWorldPillRects.find(
+        const hitsPlacedPill = (tx: number, ty: number) =>
+          placedWorldPillRects.find(
             (r) =>
-              worldPillX < r.x + r.w + overlapPad &&
-              worldPillX + pillW + overlapPad > r.x &&
-              worldPillY < r.y + r.h + overlapPad &&
-              worldPillY + pillH + overlapPad > r.y,
+              tx < r.x + r.w + overlapPad &&
+              tx + pillW + overlapPad > r.x &&
+              ty < r.y + r.h + overlapPad &&
+              ty + pillH + overlapPad > r.y,
           );
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const hit = hitsPlacedPill(worldPillX, worldPillY);
           if (!hit) break;
           const shiftedY = hit.y - pillH - overlapPad;
           if (sc.charSpec.namePillPosition !== 'bottom' && shiftedY < minWorldPillY) {
             break;
           }
           worldPillY = shiftedY;
+        }
+        // For dense named crowds (10+ characters), try placing a still-colliding non-bottom pill cleanly below feet
+        // before skipping non-hero overlapping pills so labels never stack on top of each other.
+        let skipOverlappingCrowdPill = false;
+        if (worldCrowdCount >= 8 && hitsPlacedPill(worldPillX, worldPillY)) {
+          const belowFeetY =
+            (sc.waterClipMetrics ? sc.waterClipMetrics.waterlineY : sc.charFootY) + dDy + 8 * invCamScale;
+          if (
+            sc.charSpec.namePillPosition !== 'bottom' &&
+            belowFeetY + pillH <= height - 8 * invCamScale &&
+            !hitsPlacedPill(worldPillX, belowFeetY)
+          ) {
+            worldPillY = belowFeetY;
+          } else if (
+            solvedChars.length >= 10 &&
+            !sc.isActiveSpeaker &&
+            !sc.isCrowdHero &&
+            !sc.hasCharTravelX
+          ) {
+            skipOverlappingCrowdPill = true;
+          }
+        }
+        if (skipOverlappingCrowdPill) {
+          ctx.restore();
+          continue;
         }
 
         // Clamp inside top safe margin and avoid upper-half non-full-bleed background card rects;
@@ -51396,6 +51456,164 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
         height,
         { excludeFaintDecor: true },
       );
+      const badgeAndAtWordObstacles: StageAnnotationBox[] = [];
+      if (Array.isArray(shot.backgroundShapes) && shot.backgroundShapes.length > 0) {
+        const bgWordTriggerCtx = {
+          narration: shot.narration,
+          durationSec:
+            typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
+              ? shot.durationSec
+              : 4.5,
+          wordTimestamps: shot.wordTimestamps,
+        };
+        let bgMinX = Infinity;
+        let bgMaxX = -Infinity;
+        let bgMinY = Infinity;
+        let bgMaxY = -Infinity;
+        let bgMaxDim = 0;
+        let bgNegAnchors = 0;
+        let bgHasTopLeftBand = false;
+        for (let bi = 0; bi < shot.backgroundShapes.length; bi++) {
+          const bsh = shot.backgroundShapes[bi];
+          if (!bsh || typeof bsh !== 'object') continue;
+          const bk = String(bsh.kind || bsh.type || '').toLowerCase();
+          const bx = typeof bsh.x === 'number' && Number.isFinite(bsh.x) ? bsh.x : typeof bsh.cx === 'number' && Number.isFinite(bsh.cx) ? bsh.cx : 0;
+          const by = typeof bsh.y === 'number' && Number.isFinite(bsh.y) ? bsh.y : typeof bsh.cy === 'number' && Number.isFinite(bsh.cy) ? bsh.cy : 0;
+          if (bx < -2 || by < -2) bgNegAnchors++;
+          if (bx < bgMinX) bgMinX = bx;
+          if (bx > bgMaxX) bgMaxX = bx;
+          if (by < bgMinY) bgMinY = by;
+          if (by > bgMaxY) bgMaxY = by;
+          if ((bk === 'rect' || bk === 'rounded_rect') && typeof bsh.w === 'number' && typeof bsh.h === 'number') {
+            const rw = Math.abs(bsh.w);
+            const rh = Math.abs(bsh.h);
+            if (bx + rw > 54 || by + rh > 54 || (rw >= 35 && rh >= 10)) bgHasTopLeftBand = true;
+          }
+          const isTxt = bk === 'badge' || bk === 'text';
+          const isRect = bk === 'rect' || bk === 'rounded_rect';
+          bgMaxDim = Math.max(
+            bgMaxDim,
+            isTxt ? 0 : Math.abs(bsh.w ?? 0),
+            isTxt ? 0 : Math.abs(bsh.h ?? 0),
+            isTxt || isRect ? 0 : Math.abs(bsh.outerRadius ?? bsh.r ?? 0),
+          );
+        }
+        const bgHasNeg = bgMinX < -2 || bgMinY < -2;
+        const bgUsesUnit =
+          !bgHasNeg &&
+          bgMinX >= -0.05 &&
+          bgMinY >= -0.05 &&
+          bgMaxX <= 1.25 &&
+          bgMaxY <= 1.25 &&
+          bgMaxDim <= 2.2;
+        const bgUsesCentered =
+          !bgUsesUnit &&
+          bgHasNeg &&
+          !bgHasTopLeftBand &&
+          (bgNegAnchors >= 2 || (bgMaxX <= 54 && bgMaxY <= 54));
+        const bgCentDiv = bgUsesCentered && Math.max(Math.abs(bgMinX), Math.abs(bgMaxX), Math.abs(bgMinY), Math.abs(bgMaxY)) <= 54 ? 100 : 200;
+        const bgOffX = bgUsesCentered ? width * 0.5 : 0;
+        const bgOffY = bgUsesCentered ? height * 0.5 : 0;
+        const textScale = Math.max(0.25, Math.min(4.0, minDim / 385));
+        const atWordClearanceMarginY = Math.max(0, Math.ceil(12 * (minDim / 720)) - bubbleObstaclePad + 2);
+
+        for (let bi = 0; bi < shot.backgroundShapes.length; bi++) {
+          const sh = shot.backgroundShapes[bi];
+          if (!sh || typeof sh !== 'object') continue;
+          const kind = String(sh.kind || sh.type || '').toLowerCase();
+          const hasAtWord = typeof sh.atWord === 'string' && sh.atWord.trim().length > 0;
+          if (kind !== 'badge' && kind !== 'text' && !hasAtWord) continue;
+          if (typeof sh.opacity === 'number' && sh.opacity < 0.5) continue;
+          if (hasAtWord && evaluateAtWordOpacity(sh.atWord, sceneProgress, bgWordTriggerCtx) <= 0.1) continue;
+          const rawX = typeof sh.x === 'number' && Number.isFinite(sh.x) ? sh.x : typeof sh.cx === 'number' && Number.isFinite(sh.cx) ? sh.cx : null;
+          const rawY = typeof sh.y === 'number' && Number.isFinite(sh.y) ? sh.y : typeof sh.cy === 'number' && Number.isFinite(sh.cy) ? sh.cy : null;
+          if (rawX === null || rawY === null) continue;
+          const isUnit = sh.coordMode === 'percent' ? false : bgUsesUnit;
+          const bScaleX = isUnit ? width : bgUsesCentered ? width / bgCentDiv : width / 100;
+          const bScaleY = isUnit ? height : bgUsesCentered ? height / bgCentDiv : height / 100;
+          const sx = bgOffX + rawX * bScaleX;
+          const sy = bgOffY + rawY * bScaleY;
+          const label = normalizeDevanagariDigits((sh.text || '').trim().normalize('NFC'));
+          const rawW = typeof sh.w === 'number' && Number.isFinite(sh.w) && Math.abs(sh.w) > 0 ? Math.abs(sh.w) * bScaleX : 0;
+          const rawH = typeof sh.h === 'number' && Number.isFinite(sh.h) && Math.abs(sh.h) > 0 ? Math.abs(sh.h) * bScaleY : 0;
+          let estFont =
+            typeof sh.fontSize === 'number' && Number.isFinite(sh.fontSize) && sh.fontSize > 0
+              ? sh.fontSize <= 1
+                ? Math.max(5, Math.round(sh.fontSize * minDim))
+                : Math.max(5, Math.round(sh.fontSize * textScale))
+              : rawW >= 20 || rawH >= 10
+                ? computeAutoScaledCardFontPx({
+                    text: label,
+                    containerW: Math.max(24, rawW || width * 0.45),
+                    containerH: Math.max(10, rawH || height * 0.12),
+                    minFontPx: Math.max(5, Math.round(11 * textScale)),
+                    maxFontPx: Math.max(7, Math.round(minDim * 0.065)),
+                    maxLines: kind === 'badge' ? 1 : 3,
+                  })
+                : kind === 'badge'
+                  ? Math.max(5, Math.min(Math.round(minDim * 0.045), Math.round(minDim * 0.025)))
+                  : Math.max(5, Math.round(14 * textScale));
+          if (kind === 'badge' && rawH >= 6) {
+            const maxFontFromH = Math.max(5, Math.round(rawH * 0.56));
+            if (estFont > maxFontFromH) estFont = maxFontFromH;
+          }
+          let bw = rawW;
+          let bh = rawH;
+          if (label) {
+            const weight = sh.fontWeight === 'normal' ? '600' : sh.fontWeight === 'extrabold' ? '900' : '800';
+            ctx.save();
+            ctx.font = `${weight} ${estFont}px "Noto Sans Devanagari", "Plus Jakarta Sans", sans-serif`;
+            const rawTw = ctx.measureText(label).width;
+            const indicBox = computeIndicVerticalMetrics(label, estFont, {
+              baseLineHeightMult: 1.24,
+              basePillHeightMult: 1.65,
+            });
+            if (kind === 'badge') {
+              const compact = computeCompactBadgeDimensions({
+                textWidth: rawTw,
+                fontPx: estFont,
+                explicitW: rawW > 0 ? rawW : undefined,
+                explicitH: rawH > 0 ? rawH : undefined,
+                isIndic: indicBox.isIndic,
+                pillMinHeight: indicBox.pillMinHeight,
+                matraGuardPx: indicBox.matraGuardPx,
+                maxBadgeW: Math.min(width * 0.9, Math.max(rawW, width * 0.52)),
+              });
+              bw = compact.bw;
+              bh = compact.bh;
+            } else {
+              const maxTextW = Math.max(48, sh.w !== undefined ? Math.min(rawW, width * 0.9) : width * 0.86);
+              bw = Math.max(bw, Math.min(maxTextW, rawTw));
+              bh = Math.max(bh, indicBox.isIndic ? estFont * 1.62 : estFont * 1.3);
+            }
+            ctx.restore();
+          } else {
+            if (bw <= 0) bw = Math.max(estFont * 3.5, 48);
+            if (bh <= 0) bh = Math.max(estFont * 1.65, 28);
+          }
+          if (bw <= 2 || bh <= 2 || bw > width * 0.72 || bh > height * 0.35) continue;
+          const anchor = String((sh as BlueprintCustomShape & { anchor?: string }).anchor || '').toLowerCase();
+          const align = String(sh.align || 'center').toLowerCase();
+          const left =
+            anchor === 'center' || kind === 'badge' || kind === 'text'
+              ? align === 'left'
+                ? sx
+                : align === 'right'
+                  ? sx - bw
+                  : sx - bw * 0.5
+              : sx;
+          const top = anchor === 'center' || kind === 'badge' || kind === 'text' ? sy - bh * 0.5 : sy;
+          const padTopBot = hasAtWord || kind === 'badge' ? atWordClearanceMarginY : 0;
+          badgeAndAtWordObstacles.push(
+            projectBoxToScreen({
+              x: left,
+              y: top - padTopBot,
+              w: bw,
+              h: bh + padTopBot * 2,
+            }),
+          );
+        }
+      }
       const scopedUpperBodyObstacles = screenUpperBodyObstacleBoxes
         .map((box, idx) => (idx === ownerFaceIdx && screenFaceObstacleBoxes[idx] ? screenFaceObstacleBoxes[idx] : box));
       const allSpeechObstacles = [
@@ -51405,6 +51623,7 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
         ...scopedUpperBodyObstacles,
         ...floatingPropObstacleBoxes,
         ...compactSkyShapeObstacles,
+        ...badgeAndAtWordObstacles,
       ];
       let finalX: number;
       let finalY: number;
@@ -51415,6 +51634,7 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           ...placedScreenNamePillBoxes,
           ...screenPropLabelBoxes,
           ...compactSkyShapeObstacles,
+          ...badgeAndAtWordObstacles,
         ];
         const collidesAt = (tx: number, ty: number, tw: number, th: number): boolean => {
           for (let oi = 0; oi < noTailObstacles.length; oi++) {

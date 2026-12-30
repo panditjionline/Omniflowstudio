@@ -3730,19 +3730,20 @@ export function drawDeterministicAmbientEffect(params: {
   } else if (effect === 'confetti') {
     // Celebratory tumbling multi-color confetti strips with 3D flip foreshortening
     const colors = ['#F43F5E', '#F59E0B', '#10B981', '#38BDF8', '#A855F7', '#FACC15'];
+    const confettiScale = Math.max(1, Math.min(width, height) / 720);
     const count = 32;
     for (let i = 0; i < count; i++) {
       const h1 = detHash(i * 3.7 + 89);
       const h2 = detHash(i * 6.1 + 97);
       const h3 = detHash(i * 11.3 + 109);
       const prog = (h2 + globalSec * (0.2 + h3 * 0.16)) % 1;
-      const y = -16 + prog * (height * 0.9);
+      const y = -16 * confettiScale + prog * (height * 0.9);
       const sway = Math.sin(globalSec * (2.2 + h3 * 1.4) + i * 2.7) * width * 0.04;
       const x = ((h1 * width + sway) % width + width) % width;
       const rot = globalSec * (2.6 + h3 * 2.4) + i;
       const flip = Math.cos(globalSec * (4.2 + h3 * 3.1) + i * 1.7);
-      const cw = 6 + h3 * 4.5;
-      const ch = Math.max(1.4, (3 + h3 * 2.2) * Math.abs(flip));
+      const cw = (6 + h3 * 4.5) * confettiScale;
+      const ch = Math.max(1.4 * confettiScale, (3 + h3 * 2.2) * confettiScale * Math.abs(flip));
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(rot);

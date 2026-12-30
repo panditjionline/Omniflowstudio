@@ -5024,6 +5024,26 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
             return Object.keys(phys).length > 0 ? { physics: phys } : {};
           })()
         : {}),
+      ...(() => {
+        const mat = sanitizeSurfaceMaterialConfig(rec.material);
+        return mat ? { material: mat } : {};
+      })(),
+      ...(() => {
+        const av = sanitizeAvianLocomotionConfig(rec.avianLocomotion);
+        return av ? { avianLocomotion: av } : {};
+      })(),
+      ...(() => {
+        const qd = sanitizeQuadrupedLocomotionConfig(rec.quadrupedLocomotion);
+        return qd ? { quadrupedLocomotion: qd } : {};
+      })(),
+      ...(() => {
+        const pw = sanitizePlantWindConfig(rec.plantWind);
+        return pw ? { plantWind: pw } : {};
+      })(),
+      ...(() => {
+        const vr = sanitizeVehicleRigConfig(rec.vehicleRig);
+        return vr ? { vehicleRig: vr } : {};
+      })(),
     };
   };
 
@@ -8707,6 +8727,176 @@ export function sanitizeBlueprintColorValue(raw: unknown, allowNone = false): st
   return sanitizeUniversalBlueprintColor(raw, allowNone);
 }
 
+function sanitizeSurfaceMaterialConfig(raw: unknown): BlueprintCustomShape['material'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: NonNullable<BlueprintCustomShape['material']> = {};
+  if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  const preset = typeof r.preset === 'string' ? r.preset.trim().toLowerCase() : '';
+  if (
+    preset === 'matte' ||
+    preset === 'gloss' ||
+    preset === 'metallic' ||
+    preset === 'cosmic_glass' ||
+    preset === 'velvet'
+  ) {
+    out.preset = preset;
+  }
+  const baseColor = sanitizeBlueprintColorValue(r.baseColor, false);
+  if (baseColor) out.baseColor = baseColor;
+  if (typeof r.intensity === 'number' && Number.isFinite(r.intensity)) {
+    out.intensity = Number(Math.max(0, Math.min(1.5, r.intensity)).toFixed(3));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeAvianLocomotionConfig(raw: unknown): BlueprintPropSpec['avianLocomotion'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: NonNullable<BlueprintPropSpec['avianLocomotion']> = {};
+  if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  const mode = typeof r.mode === 'string' ? r.mode.trim().toLowerCase() : '';
+  if (mode === 'hover' || mode === 'flap' || mode === 'glide' || mode === 'takeoff') {
+    out.mode = mode;
+  }
+  if (typeof r.flapFreqHz === 'number' && Number.isFinite(r.flapFreqHz)) {
+    out.flapFreqHz = Number(Math.max(0.2, Math.min(12, r.flapFreqHz)).toFixed(3));
+  }
+  if (typeof r.flapSpeed === 'number' && Number.isFinite(r.flapSpeed)) {
+    out.flapSpeed = Number(Math.max(0.2, Math.min(12, r.flapSpeed)).toFixed(3));
+  }
+  if (typeof r.flapAmplitudeDeg === 'number' && Number.isFinite(r.flapAmplitudeDeg)) {
+    out.flapAmplitudeDeg = Number(Math.max(0, Math.min(75, r.flapAmplitudeDeg)).toFixed(2));
+  }
+  if (typeof r.amplitude === 'number' && Number.isFinite(r.amplitude)) {
+    out.amplitude = Number(Math.max(0, Math.min(75, r.amplitude)).toFixed(2));
+  }
+  if (typeof r.sweepDeg === 'number' && Number.isFinite(r.sweepDeg)) {
+    out.sweepDeg = Number(Math.max(-35, Math.min(35, r.sweepDeg)).toFixed(2));
+  }
+  if (typeof r.bankDeg === 'number' && Number.isFinite(r.bankDeg)) {
+    out.bankDeg = Number(Math.max(-40, Math.min(40, r.bankDeg)).toFixed(2));
+  }
+  if (typeof r.bobAmpPx === 'number' && Number.isFinite(r.bobAmpPx)) {
+    out.bobAmpPx = Number(Math.max(0, Math.min(32, r.bobAmpPx)).toFixed(2));
+  }
+  if (typeof r.featherTipLagRad === 'number' && Number.isFinite(r.featherTipLagRad)) {
+    out.featherTipLagRad = Number(Math.max(0, Math.min(1.4, r.featherTipLagRad)).toFixed(3));
+  }
+  if (typeof r.phaseOffsetRad === 'number' && Number.isFinite(r.phaseOffsetRad)) {
+    out.phaseOffsetRad = Number(Math.max(-Math.PI * 4, Math.min(Math.PI * 4, r.phaseOffsetRad)).toFixed(4));
+  }
+  if (typeof r.minWingDeg === 'number' && Number.isFinite(r.minWingDeg)) {
+    out.minWingDeg = Number(Math.max(-90, Math.min(0, r.minWingDeg)).toFixed(2));
+  }
+  if (typeof r.maxWingDeg === 'number' && Number.isFinite(r.maxWingDeg)) {
+    out.maxWingDeg = Number(Math.max(0, Math.min(90, r.maxWingDeg)).toFixed(2));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeQuadrupedLocomotionConfig(raw: unknown): BlueprintPropSpec['quadrupedLocomotion'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: NonNullable<BlueprintPropSpec['quadrupedLocomotion']> = {};
+  if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  const gait = typeof r.gait === 'string' ? r.gait.trim().toLowerCase() : '';
+  if (gait === 'idle' || gait === 'walk' || gait === 'trot' || gait === 'gallop') {
+    out.gait = gait;
+  }
+  if (typeof r.speedHz === 'number' && Number.isFinite(r.speedHz)) {
+    out.speedHz = Number(Math.max(0, Math.min(6, r.speedHz)).toFixed(3));
+  }
+  if (typeof r.speed === 'number' && Number.isFinite(r.speed)) {
+    out.speed = Number(Math.max(0, Math.min(6, r.speed)).toFixed(3));
+  }
+  if (typeof r.strideDeg === 'number' && Number.isFinite(r.strideDeg)) {
+    out.strideDeg = Number(Math.max(0, Math.min(55, r.strideDeg)).toFixed(2));
+  }
+  if (typeof r.maxKneeBendDeg === 'number' && Number.isFinite(r.maxKneeBendDeg)) {
+    out.maxKneeBendDeg = Number(Math.max(0, Math.min(95, r.maxKneeBendDeg)).toFixed(2));
+  }
+  if (typeof r.maxAnkleBendDeg === 'number' && Number.isFinite(r.maxAnkleBendDeg)) {
+    out.maxAnkleBendDeg = Number(Math.max(0, Math.min(55, r.maxAnkleBendDeg)).toFixed(2));
+  }
+  if (typeof r.groundY === 'number' && Number.isFinite(r.groundY)) {
+    out.groundY = Number(Math.max(-2000, Math.min(2000, r.groundY)).toFixed(2));
+  }
+  if (typeof r.liftHeight === 'number' && Number.isFinite(r.liftHeight)) {
+    out.liftHeight = Number(Math.max(0, Math.min(120, r.liftHeight)).toFixed(2));
+  }
+  if (typeof r.spinePitchAmpDeg === 'number' && Number.isFinite(r.spinePitchAmpDeg)) {
+    out.spinePitchAmpDeg = Number(Math.max(0, Math.min(18, r.spinePitchAmpDeg)).toFixed(2));
+  }
+  if (typeof r.phaseOffsetRad === 'number' && Number.isFinite(r.phaseOffsetRad)) {
+    out.phaseOffsetRad = Number(Math.max(-Math.PI * 4, Math.min(Math.PI * 4, r.phaseOffsetRad)).toFixed(4));
+  }
+  if (typeof r.phaseOffset === 'number' && Number.isFinite(r.phaseOffset)) {
+    out.phaseOffset = Number(Math.max(-Math.PI * 4, Math.min(Math.PI * 4, r.phaseOffset)).toFixed(4));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizePlantWindConfig(raw: unknown): BlueprintPropSpec['plantWind'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: NonNullable<BlueprintPropSpec['plantWind']> = {};
+  if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  const mode = typeof r.mode === 'string' ? r.mode.trim().toLowerCase() : '';
+  if (mode === 'calm' || mode === 'breeze' || mode === 'gust') {
+    out.mode = mode;
+  }
+  if (typeof r.strength === 'number' && Number.isFinite(r.strength)) {
+    out.strength = Number(Math.max(0, Math.min(3, r.strength)).toFixed(3));
+  }
+  if (typeof r.swaySpeed === 'number' && Number.isFinite(r.swaySpeed)) {
+    out.swaySpeed = Number(Math.max(0, Math.min(5, r.swaySpeed)).toFixed(3));
+  }
+  if (typeof r.phaseOffset === 'number' && Number.isFinite(r.phaseOffset)) {
+    out.phaseOffset = Number(Math.max(-Math.PI * 4, Math.min(Math.PI * 4, r.phaseOffset)).toFixed(4));
+  }
+  if (typeof r.growthReveal === 'boolean') out.growthReveal = r.growthReveal;
+  if (typeof r.growthProgress === 'number' && Number.isFinite(r.growthProgress)) {
+    out.growthProgress = Number(Math.max(0, Math.min(1, r.growthProgress)).toFixed(4));
+  }
+  if (typeof r.heightRatio === 'number' && Number.isFinite(r.heightRatio)) {
+    out.heightRatio = Number(Math.max(0, Math.min(1, r.heightRatio)).toFixed(4));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeVehicleRigConfig(raw: unknown): BlueprintPropSpec['vehicleRig'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: NonNullable<BlueprintPropSpec['vehicleRig']> = {};
+  if (typeof r.enabled === 'boolean') out.enabled = r.enabled;
+  if (typeof r.wheelRadius === 'number' && Number.isFinite(r.wheelRadius)) {
+    out.wheelRadius = Number(Math.max(1, Math.min(200, r.wheelRadius)).toFixed(2));
+  }
+  if (typeof r.speed === 'number' && Number.isFinite(r.speed)) {
+    out.speed = Number(Math.max(-600, Math.min(600, r.speed)).toFixed(2));
+  }
+  if (typeof r.wheelSpeed === 'number' && Number.isFinite(r.wheelSpeed)) {
+    out.wheelSpeed = Number(Math.max(-600, Math.min(600, r.wheelSpeed)).toFixed(2));
+  }
+  if (typeof r.suspensionAmp === 'number' && Number.isFinite(r.suspensionAmp)) {
+    out.suspensionAmp = Number(Math.max(0, Math.min(16, r.suspensionAmp)).toFixed(2));
+  }
+  if (typeof r.suspensionFreqHz === 'number' && Number.isFinite(r.suspensionFreqHz)) {
+    out.suspensionFreqHz = Number(Math.max(0, Math.min(12, r.suspensionFreqHz)).toFixed(3));
+  }
+  if (typeof r.doorOpenT === 'number' && Number.isFinite(r.doorOpenT)) {
+    out.doorOpenT = Number(Math.max(0, Math.min(1, r.doorOpenT)).toFixed(4));
+  }
+  if (typeof r.maxDoorDeg === 'number' && Number.isFinite(r.maxDoorDeg)) {
+    out.maxDoorDeg = Number(Math.max(0, Math.min(110, r.maxDoorDeg)).toFixed(2));
+  }
+  if (typeof r.phaseOffset === 'number' && Number.isFinite(r.phaseOffset)) {
+    out.phaseOffset = Number(Math.max(-Math.PI * 4, Math.min(Math.PI * 4, r.phaseOffset)).toFixed(4));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function sanitizeBlueprintShapeGradient(raw: unknown): BlueprintShapeGradient | undefined {
   return normalizeUniversalBlueprintGradient(raw);
 }
@@ -9355,6 +9545,8 @@ export function sanitizeBlueprintCustomShapes(
     if (typeof rawAtWord === 'string' && rawAtWord.trim()) {
       shape.atWord = rawAtWord.trim().slice(0, 80);
     }
+    const shapeMaterial = sanitizeSurfaceMaterialConfig(rec.material);
+    if (shapeMaterial) shape.material = shapeMaterial;
 
     const rawPartRole = String(rec.partRole ?? rec.part_role ?? '')
       .trim()

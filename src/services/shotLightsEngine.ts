@@ -461,7 +461,9 @@ export function drawShotLight(
     const x2 = halfW - dx * span;
     const y2 = halfH - dy * span;
     const dirAlpha =
-      light.blendMode === 'soft-light' ? Math.min(0.85, light.opacity * 1.35) : light.opacity;
+      light.blendMode === 'soft-light' && light.layer !== 'overlay'
+        ? Math.min(0.85, light.opacity * 1.35)
+        : light.opacity;
     const dirGrad = ctx.createLinearGradient(x1, y1, x2, y2);
     dirGrad.addColorStop(0, hex6ToRgba(light.color, dirAlpha));
     dirGrad.addColorStop(0.35, hex6ToRgba(light.color, dirAlpha * 0.62));

@@ -947,6 +947,13 @@ export interface BlueprintCustomShape {
   maxDeg?: number;
   /** Optional Stage 4 grouped rig constraint descriptor */
   rigConstraint?: BlueprintRigConstraint;
+  /** Optional Stage 4 surface material preset config (`matte` | `gloss` | `metallic` | `cosmic_glass` | `velvet`) */
+  material?: {
+    enabled?: boolean;
+    preset?: 'matte' | 'gloss' | 'metallic' | 'cosmic_glass' | 'velvet';
+    baseColor?: string;
+    intensity?: number;
+  };
 }
 
 export type BlueprintBlendMode = 'source-over' | 'screen' | 'lighter' | 'multiply' | 'overlay';
@@ -1602,6 +1609,67 @@ export interface BlueprintPropSpec {
   maxDeg?: number;
   /** Optional Stage 4 grouped rig constraint descriptor */
   rigConstraint?: BlueprintRigConstraint;
+  /** Optional Stage 4 surface material preset config */
+  material?: {
+    enabled?: boolean;
+    preset?: 'matte' | 'gloss' | 'metallic' | 'cosmic_glass' | 'velvet';
+    baseColor?: string;
+    intensity?: number;
+  };
+  /** Optional Stage 4 avian/wing locomotion config */
+  avianLocomotion?: {
+    enabled?: boolean;
+    mode?: 'hover' | 'flap' | 'glide' | 'takeoff';
+    flapFreqHz?: number;
+    flapSpeed?: number;
+    flapAmplitudeDeg?: number;
+    amplitude?: number;
+    sweepDeg?: number;
+    bankDeg?: number;
+    bobAmpPx?: number;
+    featherTipLagRad?: number;
+    phaseOffsetRad?: number;
+    minWingDeg?: number;
+    maxWingDeg?: number;
+  };
+  /** Optional Stage 4 quadruped locomotion config */
+  quadrupedLocomotion?: {
+    enabled?: boolean;
+    gait?: 'idle' | 'walk' | 'trot' | 'gallop';
+    speedHz?: number;
+    speed?: number;
+    strideDeg?: number;
+    maxKneeBendDeg?: number;
+    maxAnkleBendDeg?: number;
+    groundY?: number;
+    liftHeight?: number;
+    spinePitchAmpDeg?: number;
+    phaseOffsetRad?: number;
+    phaseOffset?: number;
+  };
+  /** Optional Stage 4 plant/tree/leaf wind motion config */
+  plantWind?: {
+    enabled?: boolean;
+    mode?: 'calm' | 'breeze' | 'gust';
+    strength?: number;
+    swaySpeed?: number;
+    phaseOffset?: number;
+    growthReveal?: boolean;
+    growthProgress?: number;
+    heightRatio?: number;
+  };
+  /** Optional Stage 4 vehicle mechanical rig config */
+  vehicleRig?: {
+    enabled?: boolean;
+    wheelRadius?: number;
+    speed?: number;
+    wheelSpeed?: number;
+    suspensionAmp?: number;
+    suspensionFreqHz?: number;
+    doorOpenT?: number;
+    maxDoorDeg?: number;
+    phaseOffset?: number;
+  };
 }
 
 export type BlueprintShotSfxCue =
