@@ -42950,6 +42950,27 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     }
     return localBgLighting;
   };
+  const hasVoiced3dWindow =
+    typeof voicedStartNorm === 'number' &&
+    typeof voicedEndNorm === 'number' &&
+    voicedEndNorm > voicedStartNorm;
+  const insideVoiced3d =
+    !hasVoiced3dWindow || (sceneProgress >= voicedStartNorm && sceneProgress <= voicedEndNorm);
+  const authoredViseme3d =
+    insideVoiced3d && Array.isArray(shot.visemes) && shot.visemes.length > 0
+      ? evaluateAuthoredViseme(shot.visemes, sceneProgress, localSec)
+      : null;
+  const webgl3dAudioLevel = insideVoiced3d
+    ? Math.max(
+        0,
+        Math.min(
+          1,
+          authoredViseme3d
+            ? Math.max(authoredViseme3d.mouthOpenness, driverState.energyPulse * 0.85)
+            : Math.max(driverState.mouthOpenness, driverState.energyPulse * 0.75),
+        ),
+      )
+    : 0;
   const webgl3dActive =
     isWebgl3dShot(shot) &&
     runAddonSafe(
@@ -42965,6 +42986,7 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           orbitDeg: camFrame.orbitDeg,
           pitchDeg: camFrame.pitchDeg,
           rollDeg: camFrame.rollDeg,
+          audioLevel: webgl3dAudioLevel,
         }),
       false,
     ) === true;

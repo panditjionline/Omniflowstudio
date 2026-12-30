@@ -32,11 +32,40 @@ export const WEBGL3D_MAX_LIGHTS = 6;
 export const WEBGL3D_MAX_MATERIALS = 24;
 export const WEBGL3D_MAX_RIG_DEPTH = 12;
 export const WEBGL3D_MAX_KEYFRAMES_PER_MESH = 32;
+export const WEBGL3D_MAX_NOISE_TEX_SIZE = 256;
+export const WEBGL3D_MIN_NOISE_TEX_SIZE = 64;
+export const WEBGL3D_MAX_MOTION_TRACKS = 6;
+export const WEBGL3D_MAX_SPRING_NODES = 16;
+export const WEBGL3D_MAX_WATER_SHADERS = 2;
+export const WEBGL3D_MAX_WATER_SEGMENTS = 64;
+export const WEBGL3D_MAX_AUDIO_REACTIVE_TRACKS = 4;
+export const WEBGL3D_MAX_LATHE_POINTS = 32;
+export const WEBGL3D_MAX_LATHE_SEGMENTS = 32;
+export const WEBGL3D_MAX_CLOTH_SHADERS = 8;
+export const WEBGL3D_MAX_CLOTH_SEGMENTS = 24;
 
 export interface Webgl3dVec3 {
   x?: number;
   y?: number;
   z?: number;
+}
+
+export interface Webgl3dProceduralNoiseSpec {
+  enabled?: boolean;
+  type?: 'fbm' | 'grid' | 'stripes' | 'cells';
+  seed?: number;
+  size?: number;
+  freq?: number;
+  octaves?: number;
+  repeat?: number | [number, number] | { x?: number; y?: number };
+  albedoMap?: boolean;
+  color?: string;
+  secondaryColor?: string;
+  contrast?: number;
+  bumpMap?: boolean;
+  bumpScale?: number;
+  roughnessMap?: boolean;
+  roughnessRange?: [number, number];
 }
 
 export interface Webgl3dMaterialSpec {
@@ -47,10 +76,18 @@ export interface Webgl3dMaterialSpec {
   clearCoat?: number;
   clearcoat?: number;
   clearcoatRoughness?: number;
+  sheen?: number;
+  sheenColor?: string;
+  sheenRoughness?: number;
+  transmission?: number;
+  thickness?: number;
+  ior?: number;
+  proceduralNoise?: boolean | Webgl3dProceduralNoiseSpec;
   displacementMap?: boolean | string | { seed?: number; scale?: number; frequency?: number };
   displacementScale?: number;
   emissive?: string;
   emissiveIntensity?: number;
+  fog?: boolean;
   opacity?: number;
   transparent?: boolean;
   wireframe?: boolean;
@@ -76,27 +113,158 @@ export interface NormalizedWebgl3dKeyframe extends BlueprintEasingOptions {
   easing?: string;
 }
 
+export interface Webgl3dProceduralMotionTrack {
+  wave?: 'sin' | 'cos' | 'bounce' | 'triangle';
+  property?: 'position' | 'rotationDeg' | 'scale';
+  axis?: 'x' | 'y' | 'z';
+  amp?: number | Webgl3dVec3 | [number, number, number];
+  freq?: number;
+  phase?: number;
+  phaseDeg?: number;
+  offset?: number | Webgl3dVec3 | [number, number, number];
+}
+
+export interface NormalizedWebgl3dMotionTrack {
+  wave: 'sin' | 'cos' | 'bounce' | 'triangle';
+  property: 'position' | 'rotationRad' | 'scale';
+  amp: [number, number, number];
+  freq: number;
+  phaseRad: number;
+  offset: [number, number, number];
+}
+
+export interface Webgl3dSpringFollowSpec {
+  enabled?: boolean;
+  lagSec?: number;
+  stiffness?: number;
+  damping?: number;
+  maxAngleDeg?: number;
+  maxOffset?: number;
+  gravity?: number;
+  axes?: [number, number, number] | Webgl3dVec3;
+}
+
+export interface NormalizedWebgl3dSpringFollow {
+  enabled: boolean;
+  lagSec: number;
+  stiffness: number;
+  damping: number;
+  maxAngleRad: number;
+  maxOffset: number;
+  gravity: number;
+  axes: [number, number, number];
+}
+
+export interface Webgl3dWaterShaderSpec {
+  enabled?: boolean;
+  waveFreq?: number;
+  waveAmp?: number;
+  speed?: number;
+  baseColor?: string;
+  deepColor?: string;
+  highlightColor?: string;
+  reflectivity?: number;
+  opacity?: number;
+  segments?: number;
+}
+
+export interface NormalizedWebgl3dWaterShader {
+  enabled: boolean;
+  waveFreq: number;
+  waveAmp: number;
+  speed: number;
+  baseColor: string;
+  deepColor: string;
+  highlightColor: string;
+  reflectivity: number;
+  opacity: number;
+  segments: number;
+}
+
+export interface Webgl3dAudioReactiveTrack {
+  target?: 'scaleY' | 'scaleX' | 'scaleZ' | 'scale' | 'positionY' | 'rotationX' | 'emissiveIntensity';
+  amp?: number;
+  min?: number;
+  max?: number;
+  offset?: number;
+}
+
+export interface NormalizedWebgl3dAudioReactiveTrack {
+  target: 'scaleY' | 'scaleX' | 'scaleZ' | 'scale' | 'positionY' | 'rotationX' | 'emissiveIntensity';
+  amp: number;
+  min: number | null;
+  max: number | null;
+  offset: number;
+}
+
+export interface Webgl3dBlinkSpec {
+  enabled?: boolean;
+  intervalSec?: number;
+  durationSec?: number;
+  phaseSec?: number;
+  minScaleY?: number;
+}
+
+export interface NormalizedWebgl3dBlink {
+  enabled: boolean;
+  intervalSec: number;
+  durationSec: number;
+  phaseSec: number;
+  minScaleY: number;
+}
+
+export interface Webgl3dClothWaveSpec {
+  enabled?: boolean;
+  amp?: number;
+  freq?: number;
+  speed?: number;
+  pinEdge?: 'top' | 'bottom' | 'left' | 'right' | 'center' | 'none';
+  axis?: 'x' | 'y' | 'z';
+  segments?: number;
+}
+
+export interface NormalizedWebgl3dClothWave {
+  enabled: boolean;
+  amp: number;
+  freq: number;
+  speed: number;
+  pinEdge: 'top' | 'bottom' | 'left' | 'right' | 'center' | 'none';
+  axis: 'x' | 'y' | 'z';
+  segments: number;
+}
+
 export interface Webgl3dMeshSpec {
   id?: string;
   parentId?: string;
   pivotOffset?: Webgl3dVec3 | [number, number, number];
   kind?: 'mesh' | 'group';
-  geometry?: 'box' | 'sphere' | 'plane' | 'cylinder' | 'cone' | 'torus' | 'icosahedron' | 'capsule';
+  geometry?: 'box' | 'sphere' | 'plane' | 'cylinder' | 'cone' | 'torus' | 'icosahedron' | 'capsule' | 'lathe';
   size?: number | [number, number, number];
   width?: number;
   height?: number;
   depth?: number;
+  segments?: number;
   radius?: number;
   radiusTop?: number;
   radiusBottom?: number;
   length?: number;
   tube?: number;
+  points?: Array<[number, number] | { x?: number; y?: number; r?: number }>;
+  phiStartDeg?: number;
+  phiLengthDeg?: number;
   position?: Webgl3dVec3 | [number, number, number];
   rotationDeg?: Webgl3dVec3 | [number, number, number];
   scale?: number | Webgl3dVec3 | [number, number, number];
   materialId?: string;
   material?: Webgl3dMaterialSpec;
   spinDegPerSec?: Webgl3dVec3 | [number, number, number];
+  proceduralMotion?: Webgl3dProceduralMotionTrack | Webgl3dProceduralMotionTrack[];
+  springFollow?: boolean | Webgl3dSpringFollowSpec;
+  waterShader?: boolean | Webgl3dWaterShaderSpec;
+  audioReactive?: Webgl3dAudioReactiveTrack | Webgl3dAudioReactiveTrack[];
+  blink?: boolean | Webgl3dBlinkSpec;
+  clothWave?: boolean | Webgl3dClothWaveSpec;
+  fog?: boolean;
   keyframes?: Webgl3dMeshKeyframe[];
   castShadow?: boolean;
   receiveShadow?: boolean;
@@ -108,6 +276,7 @@ export interface Webgl3dLightSpec {
   groundColor?: string;
   intensity?: number;
   position?: Webgl3dVec3 | [number, number, number];
+  castShadow?: boolean;
 }
 
 export interface Webgl3dPlanarReflectionSpec {
@@ -665,6 +834,753 @@ export function evaluateWebgl3dMeshKeyframes(
   return out;
 }
 
+export interface NormalizedWebgl3dProceduralNoise {
+  enabled: boolean;
+  type: 'fbm' | 'grid' | 'stripes' | 'cells';
+  seed: number;
+  size: number;
+  freq: number;
+  octaves: number;
+  repeat: [number, number];
+  albedoMap: boolean;
+  color: string;
+  secondaryColor: string;
+  contrast: number;
+  bumpMap: boolean;
+  bumpScale: number;
+  roughnessMap: boolean;
+  roughnessRange: [number, number];
+}
+
+function darkenHex(hex: string, factor: number): string {
+  const clean = sanitizeHex(hex, '#CBD5E1').slice(1);
+  const r = clamp(Math.round(parseInt(clean.slice(0, 2), 16) * factor), 0, 255);
+  const g = clamp(Math.round(parseInt(clean.slice(2, 4), 16) * factor), 0, 255);
+  const b = clamp(Math.round(parseInt(clean.slice(4, 6), 16) * factor), 0, 255);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
+export function normalizeWebgl3dProceduralNoise(
+  raw: boolean | Webgl3dProceduralNoiseSpec | undefined,
+  baseColor = '#CBD5E1',
+  baseRoughness = 0.45,
+): NormalizedWebgl3dProceduralNoise {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  const rawType = typeof obj?.type === 'string' ? obj.type.trim().toLowerCase() : 'fbm';
+  const type: NormalizedWebgl3dProceduralNoise['type'] =
+    rawType === 'grid' || rawType === 'stripes' || rawType === 'cells' || rawType === 'fbm'
+      ? rawType
+      : 'fbm';
+  const rawSize = isFiniteNum(obj?.size) ? Math.round(obj!.size!) : 128;
+  const size = clamp(rawSize, WEBGL3D_MIN_NOISE_TEX_SIZE, WEBGL3D_MAX_NOISE_TEX_SIZE);
+  const freq = clamp(isFiniteNum(obj?.freq) ? obj!.freq! : 4, 0.5, 24);
+  const octaves = clamp(isFiniteNum(obj?.octaves) ? Math.round(obj!.octaves!) : 3, 1, 4);
+  const seed = isFiniteNum(obj?.seed) ? obj!.seed! : 1.7;
+  let repX = 1;
+  let repY = 1;
+  if (isFiniteNum(obj?.repeat)) {
+    repX = clamp(obj!.repeat, 0.25, 16);
+    repY = repX;
+  } else if (Array.isArray(obj?.repeat) && obj!.repeat.length >= 2) {
+    repX = clamp(isFiniteNum(obj!.repeat[0]) ? obj!.repeat[0] : 1, 0.25, 16);
+    repY = clamp(isFiniteNum(obj!.repeat[1]) ? obj!.repeat[1] : 1, 0.25, 16);
+  } else if (obj?.repeat && typeof obj.repeat === 'object') {
+    const rObj = obj.repeat as { x?: number; y?: number };
+    repX = clamp(isFiniteNum(rObj.x) ? rObj.x : 1, 0.25, 16);
+    repY = clamp(isFiniteNum(rObj.y) ? rObj.y : 1, 0.25, 16);
+  }
+  const color = sanitizeHex(obj?.color, sanitizeHex(baseColor, '#CBD5E1'));
+  const secondaryColor = sanitizeHex(obj?.secondaryColor, darkenHex(color, 0.58));
+  const contrast = clamp(isFiniteNum(obj?.contrast) ? obj!.contrast! : 0.35, 0, 1);
+  const bumpScale = clamp(isFiniteNum(obj?.bumpScale) ? obj!.bumpScale! : 0.04, 0, 0.15);
+  const r0 = Array.isArray(obj?.roughnessRange) && isFiniteNum(obj!.roughnessRange[0])
+    ? clamp(obj!.roughnessRange[0], 0, 1)
+    : clamp(baseRoughness - 0.18, 0.05, 1);
+  const r1 = Array.isArray(obj?.roughnessRange) && isFiniteNum(obj!.roughnessRange[1])
+    ? clamp(obj!.roughnessRange[1], 0, 1)
+    : clamp(baseRoughness + 0.22, 0.05, 1);
+
+  return {
+    enabled,
+    type,
+    seed,
+    size,
+    freq,
+    octaves,
+    repeat: [repX, repY],
+    albedoMap: obj?.albedoMap !== false,
+    color,
+    secondaryColor,
+    contrast,
+    bumpMap: obj?.bumpMap !== false,
+    bumpScale,
+    roughnessMap: obj?.roughnessMap !== false,
+    roughnessRange: [Math.min(r0, r1), Math.max(r0, r1)],
+  };
+}
+
+function hash2Periodic(ix: number, iy: number, period: number, seed: number): number {
+  const px = ((ix % period) + period) % period;
+  const py = ((iy % period) + period) % period;
+  const n = Math.sin(px * 127.1 + py * 311.7 + seed * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+export function sampleProceduralPatternValue(
+  type: NormalizedWebgl3dProceduralNoise['type'],
+  u: number,
+  v: number,
+  freq: number,
+  seed: number,
+  octaves = 3,
+): number {
+  if (type === 'stripes') {
+    const ph = (u + v * 0.25) * freq * Math.PI * 2 + seed;
+    return clamp(0.5 + 0.5 * Math.sin(ph), 0, 1);
+  }
+  if (type === 'grid') {
+    const gx = Math.abs(((u * freq) % 1 + 1) % 1 - 0.5) * 2;
+    const gy = Math.abs(((v * freq) % 1 + 1) % 1 - 0.5) * 2;
+    const edge = Math.max(gx, gy);
+    return edge > 0.84 ? 0.15 : 0.85 - edge * 0.22;
+  }
+  if (type === 'cells') {
+    const period = Math.max(2, Math.round(freq));
+    const sx = u * period;
+    const sy = v * period;
+    const cx = Math.floor(sx);
+    const cy = Math.floor(sy);
+    let minD2 = 9;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const rx = cx + ox + hash2Periodic(cx + ox, cy + oy, period, seed);
+        const ry = cy + oy + hash2Periodic(cx + ox, cy + oy, period, seed + 19.3);
+        const dx = rx - sx;
+        const dy = ry - sy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < minD2) minD2 = d2;
+      }
+    }
+    return clamp(1 - Math.sqrt(minD2) * 1.15, 0, 1);
+  }
+  // fbm seamless periodic value noise
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let oct = 0; oct < octaves; oct++) {
+    const p = Math.max(2, Math.round(freq * Math.pow(2, oct)));
+    const sx = u * p;
+    const sy = v * p;
+    const x0 = Math.floor(sx);
+    const y0 = Math.floor(sy);
+    const tx = sx - x0;
+    const ty = sy - y0;
+    const ux = tx * tx * (3 - 2 * tx);
+    const uy = ty * ty * (3 - 2 * ty);
+    const a = hash2Periodic(x0, y0, p, seed + oct * 11.1);
+    const b = hash2Periodic(x0 + 1, y0, p, seed + oct * 11.1);
+    const c = hash2Periodic(x0, y0 + 1, p, seed + oct * 11.1);
+    const d = hash2Periodic(x0 + 1, y0 + 1, p, seed + oct * 11.1);
+    const n = a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    sum += n * amp;
+    norm += amp;
+    amp *= 0.5;
+  }
+  return norm > 0 ? clamp(sum / norm, 0, 1) : 0.5;
+}
+
+function resolveAxisVec3(
+  raw: number | Webgl3dVec3 | [number, number, number] | undefined,
+  axis: 'x' | 'y' | 'z' | undefined,
+  minV: number,
+  maxV: number,
+  defaultNum: number,
+): [number, number, number] {
+  if (isFiniteNum(raw)) {
+    const c = clamp(raw, minV, maxV);
+    if (axis === 'x') return [c, 0, 0];
+    if (axis === 'y') return [0, c, 0];
+    if (axis === 'z') return [0, 0, c];
+    return [c, c, c];
+  }
+  if (raw && typeof raw === 'object') {
+    const tup = toVec3Tuple(raw, [defaultNum, defaultNum, defaultNum]);
+    return [clamp(tup[0], minV, maxV), clamp(tup[1], minV, maxV), clamp(tup[2], minV, maxV)];
+  }
+  if (axis === 'x') return [defaultNum, 0, 0];
+  if (axis === 'y') return [0, defaultNum, 0];
+  if (axis === 'z') return [0, 0, defaultNum];
+  return [0, 0, 0];
+}
+
+export function normalizeWebgl3dProceduralMotion(
+  raw: Webgl3dProceduralMotionTrack | Webgl3dProceduralMotionTrack[] | undefined,
+): NormalizedWebgl3dMotionTrack[] {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  const out: NormalizedWebgl3dMotionTrack[] = [];
+  const limit = Math.min(list.length, WEBGL3D_MAX_MOTION_TRACKS);
+  for (let i = 0; i < limit; i++) {
+    const tr = list[i];
+    if (!tr || typeof tr !== 'object') continue;
+    const rawWave = String(tr.wave || 'sin').trim().toLowerCase();
+    const wave: NormalizedWebgl3dMotionTrack['wave'] =
+      rawWave === 'cos' || rawWave === 'bounce' || rawWave === 'triangle' ? rawWave : 'sin';
+    const rawProp = String(tr.property || 'position').trim().toLowerCase();
+    const axis = tr.axis === 'x' || tr.axis === 'y' || tr.axis === 'z' ? tr.axis : undefined;
+    const property: NormalizedWebgl3dMotionTrack['property'] =
+      rawProp === 'rotationdeg' || rawProp === 'rotation' || rawProp === 'rot'
+        ? 'rotationRad'
+        : rawProp === 'scale'
+          ? 'scale'
+          : 'position';
+    const freq = clamp(isFiniteNum(tr.freq) ? tr.freq : 1, 0, 12);
+    const phaseRad = isFiniteNum(tr.phaseDeg)
+      ? (tr.phaseDeg * Math.PI) / 180
+      : isFiniteNum(tr.phase)
+        ? tr.phase
+        : 0;
+    if (property === 'rotationRad') {
+      const degAmp = resolveAxisVec3(tr.amp, axis, -180, 180, 15);
+      const degOff = resolveAxisVec3(tr.offset, axis, -180, 180, 0);
+      out.push({
+        wave,
+        property,
+        amp: [(degAmp[0] * Math.PI) / 180, (degAmp[1] * Math.PI) / 180, (degAmp[2] * Math.PI) / 180],
+        freq,
+        phaseRad,
+        offset: [(degOff[0] * Math.PI) / 180, (degOff[1] * Math.PI) / 180, (degOff[2] * Math.PI) / 180],
+      });
+    } else if (property === 'scale') {
+      const amp = resolveAxisVec3(tr.amp, axis, -2, 2, 0.1);
+      const offset = resolveAxisVec3(tr.offset, axis, -2, 2, 0);
+      out.push({ wave, property, amp, freq, phaseRad, offset });
+    } else {
+      const amp = resolveAxisVec3(tr.amp, axis, -20, 20, 0.25);
+      const offset = resolveAxisVec3(tr.offset, axis, -20, 20, 0);
+      out.push({ wave, property, amp, freq, phaseRad, offset });
+    }
+  }
+  return out;
+}
+
+export interface Webgl3dMotionEvalOut {
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  scaleAddX: number;
+  scaleAddY: number;
+  scaleAddZ: number;
+}
+
+export function evaluateWebgl3dProceduralMotion(
+  tracks: ReadonlyArray<NormalizedWebgl3dMotionTrack>,
+  timeSec: number,
+  target?: Webgl3dMotionEvalOut,
+): Webgl3dMotionEvalOut {
+  const out: Webgl3dMotionEvalOut = target ?? {
+    posX: 0,
+    posY: 0,
+    posZ: 0,
+    rotX: 0,
+    rotY: 0,
+    rotZ: 0,
+    scaleAddX: 0,
+    scaleAddY: 0,
+    scaleAddZ: 0,
+  };
+  out.posX = 0;
+  out.posY = 0;
+  out.posZ = 0;
+  out.rotX = 0;
+  out.rotY = 0;
+  out.rotZ = 0;
+  out.scaleAddX = 0;
+  out.scaleAddY = 0;
+  out.scaleAddZ = 0;
+  if (tracks.length === 0) return out;
+
+  const t = isFiniteNum(timeSec) ? timeSec : 0;
+  for (let i = 0; i < tracks.length; i++) {
+    const tr = tracks[i];
+    const theta = t * tr.freq * Math.PI * 2 + tr.phaseRad;
+    let w = 0;
+    switch (tr.wave) {
+      case 'cos':
+        w = Math.cos(theta);
+        break;
+      case 'bounce':
+        w = Math.abs(Math.sin(theta));
+        break;
+      case 'triangle': {
+        const cyc = theta / (Math.PI * 2);
+        w = 1 - 4 * Math.abs(Math.round(cyc - 0.25) - (cyc - 0.25));
+        break;
+      }
+      case 'sin':
+      default:
+        w = Math.sin(theta);
+        break;
+    }
+    if (tr.property === 'rotationRad') {
+      out.rotX += tr.offset[0] + tr.amp[0] * w;
+      out.rotY += tr.offset[1] + tr.amp[1] * w;
+      out.rotZ += tr.offset[2] + tr.amp[2] * w;
+    } else if (tr.property === 'scale') {
+      out.scaleAddX += tr.offset[0] + tr.amp[0] * w;
+      out.scaleAddY += tr.offset[1] + tr.amp[1] * w;
+      out.scaleAddZ += tr.offset[2] + tr.amp[2] * w;
+    } else {
+      out.posX += tr.offset[0] + tr.amp[0] * w;
+      out.posY += tr.offset[1] + tr.amp[1] * w;
+      out.posZ += tr.offset[2] + tr.amp[2] * w;
+    }
+  }
+  return out;
+}
+
+export function normalizeWebgl3dSpringFollow(
+  raw: boolean | Webgl3dSpringFollowSpec | undefined,
+): NormalizedWebgl3dSpringFollow {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  const lagSec = clamp(isFiniteNum(obj?.lagSec) ? obj!.lagSec! : 0.12, 0.02, 0.45);
+  const stiffness = clamp(isFiniteNum(obj?.stiffness) ? obj!.stiffness! : 12, 1, 40);
+  const damping = clamp(isFiniteNum(obj?.damping) ? obj!.damping! : 0.72, 0.1, 2.0);
+  const maxAngleDeg = clamp(isFiniteNum(obj?.maxAngleDeg) ? obj!.maxAngleDeg! : 28, 0, 65);
+  const maxOffset = clamp(isFiniteNum(obj?.maxOffset) ? obj!.maxOffset! : 0.35, 0, 2);
+  const gravity = clamp(isFiniteNum(obj?.gravity) ? obj!.gravity! : 0, -2, 2);
+  const rawAxes = toVec3Tuple(obj?.axes, [1, 1, 1]);
+  return {
+    enabled,
+    lagSec,
+    stiffness,
+    damping,
+    maxAngleRad: (maxAngleDeg * Math.PI) / 180,
+    maxOffset,
+    gravity,
+    axes: [clamp(rawAxes[0], -2, 2), clamp(rawAxes[1], -2, 2), clamp(rawAxes[2], -2, 2)],
+  };
+}
+
+export interface Webgl3dSpringOut {
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+}
+
+/**
+ * Pure seek-deterministic secondary spring lag evaluator.
+ * Uses bounded lookback velocity across the ancestor/driver transform so seeking or out-of-order
+ * offline MP4 export yields identical hair/cloth/prop lag & overshoot with zero per-frame state drift.
+ */
+export function evaluateSpringFollowResponse(
+  spec: NormalizedWebgl3dSpringFollow,
+  velX: number,
+  velY: number,
+  velZ: number,
+  yawVelRad: number,
+  timeSec: number,
+  target?: Webgl3dSpringOut,
+): Webgl3dSpringOut {
+  const out: Webgl3dSpringOut = target ?? {
+    posX: 0,
+    posY: 0,
+    posZ: 0,
+    rotX: 0,
+    rotY: 0,
+    rotZ: 0,
+  };
+  if (!spec.enabled) {
+    out.posX = 0;
+    out.posY = 0;
+    out.posZ = 0;
+    out.rotX = 0;
+    out.rotY = 0;
+    out.rotZ = 0;
+    return out;
+  }
+  const t = isFiniteNum(timeSec) ? timeSec : 0;
+  const underdampedGain = Math.max(0, 1 - spec.damping * 0.55);
+  const flutter = 1 + underdampedGain * 0.25 * Math.sin(t * spec.stiffness);
+  const gain = spec.lagSec * flutter;
+  out.posX = clamp(-velX * gain * 0.35, -spec.maxOffset, spec.maxOffset);
+  out.posY = clamp(-velY * gain * 0.35 + spec.gravity * 0.12, -spec.maxOffset, spec.maxOffset);
+  out.posZ = clamp(-velZ * gain * 0.35, -spec.maxOffset, spec.maxOffset);
+
+  const rX = clamp(velZ * gain * 0.55 * spec.axes[0] + spec.gravity * 0.18, -spec.maxAngleRad, spec.maxAngleRad);
+  const rY = clamp(-yawVelRad * gain * 0.55 * spec.axes[1], -spec.maxAngleRad, spec.maxAngleRad);
+  const rZ = clamp(-velX * gain * 0.55 * spec.axes[2], -spec.maxAngleRad, spec.maxAngleRad);
+  out.rotX = rX;
+  out.rotY = rY;
+  out.rotZ = rZ;
+  return out;
+}
+
+export function normalizeWebgl3dWaterShader(
+  raw: boolean | Webgl3dWaterShaderSpec | undefined,
+): NormalizedWebgl3dWaterShader {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  const baseColor = sanitizeHex(obj?.baseColor, '#0E7490');
+  return {
+    enabled,
+    waveFreq: clamp(isFiniteNum(obj?.waveFreq) ? obj!.waveFreq! : 3.5, 0.2, 16),
+    waveAmp: clamp(isFiniteNum(obj?.waveAmp) ? obj!.waveAmp! : 0.08, 0, 1.5),
+    speed: clamp(isFiniteNum(obj?.speed) ? obj!.speed! : 1.4, 0, 6),
+    baseColor,
+    deepColor: sanitizeHex(obj?.deepColor, darkenHex(baseColor, 0.38)),
+    highlightColor: sanitizeHex(obj?.highlightColor, '#BAE6FD'),
+    reflectivity: clamp(isFiniteNum(obj?.reflectivity) ? obj!.reflectivity! : 0.65, 0, 1),
+    opacity: clamp(isFiniteNum(obj?.opacity) ? obj!.opacity! : 0.92, 0.1, 1),
+    segments: clamp(isFiniteNum(obj?.segments) ? Math.round(obj!.segments!) : 48, 4, WEBGL3D_MAX_WATER_SEGMENTS),
+  };
+}
+
+/**
+ * Resolves material fog participation:
+ * - Explicit `mesh.fog` or `material.fog` wins.
+ * - Strongly self-luminous materials (`emissive !== '#000000' && emissiveIntensity >= 0.8`)
+ *   automatically opt out of fog when `fog` is omitted so distant suns/glows aren't washed out.
+ */
+export function resolveWebgl3dMaterialFog(
+  matSpec?: Pick<Webgl3dMaterialSpec, 'fog' | 'emissive' | 'emissiveIntensity'>,
+  meshSpec?: Pick<Webgl3dMeshSpec, 'fog'>,
+): boolean {
+  if (typeof meshSpec?.fog === 'boolean') return meshSpec.fog;
+  if (typeof matSpec?.fog === 'boolean') return matSpec.fog;
+  const emissiveHex = sanitizeHex(matSpec?.emissive, '#000000');
+  const emissiveIntensity = clamp(isFiniteNum(matSpec?.emissiveIntensity) ? matSpec!.emissiveIntensity! : 0, 0, 3);
+  if (emissiveHex !== '#000000' && emissiveIntensity >= 0.8) {
+    return false;
+  }
+  return true;
+}
+
+export interface Webgl3dTransmissionParams {
+  isTransmissive: boolean;
+  rawTransmission: number;
+  effectiveTransmission: number;
+  softwareGlassFallback: boolean;
+  metalness: number;
+  roughness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  opacity: number;
+  transparent: boolean;
+  depthWrite: boolean;
+  doubleSide: boolean;
+  envMapIntensity: number;
+  surfaceColor: string;
+  attenuationColor: string;
+  attenuationDistance: number;
+}
+
+/**
+ * Resolves physically accurate PBR defaults for transmissive crystal/glass materials
+ * and a translucent double-sided crystal fallback when running on software WebGL.
+ */
+export function resolveWebgl3dTransmissionParams(
+  m: Webgl3dMaterialSpec,
+  baseColorHex: string,
+  isSoftwareGl: boolean,
+): Webgl3dTransmissionParams {
+  const rawTransmission = clamp(isFiniteNum(m.transmission) ? m.transmission : 0, 0, 1);
+  const isTransmissive = rawTransmission > 0.01;
+  const metalness = clamp(
+    isFiniteNum(m.metalness) ? m.metalness : isTransmissive ? 0 : 0.2,
+    0,
+    1,
+  );
+  const roughness = clamp(
+    isFiniteNum(m.roughness) ? m.roughness : isTransmissive ? 0.06 : 0.45,
+    0,
+    1,
+  );
+  const explicitClearcoat = isFiniteNum(m.clearcoat)
+    ? m.clearcoat
+    : isFiniteNum(m.clearCoat)
+      ? m.clearCoat
+      : undefined;
+  const clearcoat = clamp(
+    explicitClearcoat !== undefined ? explicitClearcoat : isTransmissive ? 0.9 : 0,
+    0,
+    1,
+  );
+  const clearcoatRoughness = clamp(
+    isFiniteNum(m.clearcoatRoughness) ? m.clearcoatRoughness : isTransmissive ? 0.04 : 0.12,
+    0,
+    1,
+  );
+  const effectiveTransmission = isSoftwareGl ? 0 : rawTransmission;
+  const softwareGlassFallback = Boolean(isSoftwareGl && isTransmissive);
+  const baseOpacity = clamp(isFiniteNum(m.opacity) ? m.opacity : 1, 0.05, 1);
+  const opacity = softwareGlassFallback
+    ? Math.min(baseOpacity, clamp(0.54 - rawTransmission * 0.34, 0.18, 0.55))
+    : baseOpacity;
+  const transparent = softwareGlassFallback || m.transparent === true || opacity < 0.999;
+  const surfaceColor = isTransmissive
+    ? interpolateCssColor(
+        baseColorHex,
+        '#FFFFFF',
+        softwareGlassFallback ? clamp(rawTransmission * 0.45, 0, 0.45) : clamp(rawTransmission * 0.65, 0, 0.65),
+      )
+    : baseColorHex;
+
+  return {
+    isTransmissive,
+    rawTransmission,
+    effectiveTransmission,
+    softwareGlassFallback,
+    metalness,
+    roughness: softwareGlassFallback ? Math.min(roughness, 0.08) : roughness,
+    clearcoat: softwareGlassFallback ? Math.max(clearcoat, 0.95) : clearcoat,
+    clearcoatRoughness: softwareGlassFallback ? Math.min(clearcoatRoughness, 0.05) : clearcoatRoughness,
+    opacity,
+    transparent,
+    depthWrite: !softwareGlassFallback,
+    doubleSide: softwareGlassFallback,
+    envMapIntensity: isTransmissive ? (isSoftwareGl ? 2.0 : 1.75) : 1.0,
+    surfaceColor,
+    attenuationColor: baseColorHex,
+    attenuationDistance: 1.6,
+  };
+}
+
+/**
+ * Resolves at most ONE shadow-casting light index for mobile 60fps safety and single-shadow realism:
+ * 1. If any shadow-capable light (`directional` | `spot` | `point` with `intensity > 0`) sets `castShadow: true`,
+ *    picks the strongest explicit caster (first on ties).
+ * 2. Otherwise, picks the strongest `'directional'` (or omitted type) light with `intensity > 0`
+ *    whose `castShadow !== false` (first on ties).
+ * 3. Returns `-1` when no light qualifies.
+ */
+export function resolveWebgl3dShadowLightIndex(
+  lightSpecs: ReadonlyArray<Webgl3dLightSpec>,
+): number {
+  let explicitIdx = -1;
+  let explicitBestIntensity = -1;
+  let autoDirIdx = -1;
+  let autoDirBestIntensity = -1;
+
+  for (let i = 0; i < lightSpecs.length; i++) {
+    const ls = lightSpecs[i];
+    if (!ls || typeof ls !== 'object') continue;
+    const rawType = typeof ls.type === 'string' ? ls.type.trim().toLowerCase() : 'directional';
+    if (rawType === 'ambient' || rawType === 'hemisphere') continue;
+    const intensity = clamp(isFiniteNum(ls.intensity) ? ls.intensity : 1, 0, 12);
+    if (intensity <= 0) continue;
+
+    if (ls.castShadow === true) {
+      if (intensity > explicitBestIntensity) {
+        explicitBestIntensity = intensity;
+        explicitIdx = i;
+      }
+      continue;
+    }
+
+    if (ls.castShadow === false) continue;
+
+    const isDirectional = rawType !== 'point' && rawType !== 'spot';
+    if (isDirectional && intensity > autoDirBestIntensity) {
+      autoDirBestIntensity = intensity;
+      autoDirIdx = i;
+    }
+  }
+
+  return explicitIdx >= 0 ? explicitIdx : autoDirIdx;
+}
+
+export function normalizeWebgl3dAudioReactive(
+  raw: Webgl3dAudioReactiveTrack | Webgl3dAudioReactiveTrack[] | undefined,
+): NormalizedWebgl3dAudioReactiveTrack[] {
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  const out: NormalizedWebgl3dAudioReactiveTrack[] = [];
+  const limit = Math.min(list.length, WEBGL3D_MAX_AUDIO_REACTIVE_TRACKS);
+  for (let i = 0; i < limit; i++) {
+    const tr = list[i];
+    if (!tr || typeof tr !== 'object') continue;
+    const rawTgt = typeof tr.target === 'string' ? tr.target.trim() : 'scaleY';
+    const target: NormalizedWebgl3dAudioReactiveTrack['target'] =
+      rawTgt === 'scaleX' ||
+      rawTgt === 'scaleZ' ||
+      rawTgt === 'scale' ||
+      rawTgt === 'positionY' ||
+      rawTgt === 'rotationX' ||
+      rawTgt === 'emissiveIntensity'
+        ? rawTgt
+        : 'scaleY';
+    const defaultAmp = target === 'rotationX' ? 18 : target === 'positionY' ? 0.12 : 0.65;
+    const amp = clamp(isFiniteNum(tr.amp) ? tr.amp : defaultAmp, -90, 90);
+    const offset = clamp(isFiniteNum(tr.offset) ? tr.offset : 0, -90, 90);
+    const min = isFiniteNum(tr.min) ? tr.min : null;
+    const max = isFiniteNum(tr.max) ? tr.max : null;
+    out.push({ target, amp, min, max, offset });
+  }
+  return out;
+}
+
+export interface Webgl3dAudioReactiveOut {
+  posYAdd: number;
+  rotXAdd: number;
+  scaleXMul: number;
+  scaleYMul: number;
+  scaleZMul: number;
+  emissiveIntensity: number | null;
+}
+
+export function evaluateWebgl3dAudioReactive(
+  tracks: ReadonlyArray<NormalizedWebgl3dAudioReactiveTrack>,
+  audioLevel: number,
+  baseEmissiveIntensity: number,
+  target?: Webgl3dAudioReactiveOut,
+): Webgl3dAudioReactiveOut {
+  const out: Webgl3dAudioReactiveOut = target ?? {
+    posYAdd: 0,
+    rotXAdd: 0,
+    scaleXMul: 1,
+    scaleYMul: 1,
+    scaleZMul: 1,
+    emissiveIntensity: null,
+  };
+  out.posYAdd = 0;
+  out.rotXAdd = 0;
+  out.scaleXMul = 1;
+  out.scaleYMul = 1;
+  out.scaleZMul = 1;
+  out.emissiveIntensity = null;
+  if (tracks.length === 0) return out;
+
+  const level = clamp(isFiniteNum(audioLevel) ? audioLevel : 0, 0, 1);
+  for (let i = 0; i < tracks.length; i++) {
+    const tr = tracks[i];
+    if (tr.target === 'positionY') {
+      const lo = tr.min !== null ? tr.min : -5;
+      const hi = tr.max !== null ? tr.max : 5;
+      out.posYAdd += clamp(tr.offset + tr.amp * level, Math.min(lo, hi), Math.max(lo, hi));
+    } else if (tr.target === 'rotationX') {
+      const lo = tr.min !== null ? tr.min : -90;
+      const hi = tr.max !== null ? tr.max : 90;
+      const deg = clamp(tr.offset + tr.amp * level, Math.min(lo, hi), Math.max(lo, hi));
+      out.rotXAdd += (deg * Math.PI) / 180;
+    } else if (tr.target === 'emissiveIntensity') {
+      const lo = tr.min !== null ? clamp(tr.min, 0, 3) : 0;
+      const hi = tr.max !== null ? clamp(tr.max, 0, 3) : 3;
+      out.emissiveIntensity = clamp(
+        baseEmissiveIntensity + tr.offset + tr.amp * level,
+        Math.min(lo, hi),
+        Math.max(lo, hi),
+      );
+    } else {
+      const lo = tr.min !== null ? clamp(tr.min, 0.05, 5) : 0.05;
+      const hi = tr.max !== null ? clamp(tr.max, 0.05, 5) : 5;
+      const mul = clamp(1 + tr.offset + tr.amp * level, Math.min(lo, hi), Math.max(lo, hi));
+      if (tr.target === 'scaleX') out.scaleXMul *= mul;
+      else if (tr.target === 'scaleZ') out.scaleZMul *= mul;
+      else if (tr.target === 'scale') {
+        out.scaleXMul *= mul;
+        out.scaleYMul *= mul;
+        out.scaleZMul *= mul;
+      } else {
+        out.scaleYMul *= mul;
+      }
+    }
+  }
+  return out;
+}
+
+export function normalizeWebgl3dBlink(
+  raw: boolean | Webgl3dBlinkSpec | undefined,
+): NormalizedWebgl3dBlink {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  return {
+    enabled,
+    intervalSec: clamp(isFiniteNum(obj?.intervalSec) ? obj!.intervalSec! : 3.5, 1.2, 10),
+    durationSec: clamp(isFiniteNum(obj?.durationSec) ? obj!.durationSec! : 0.16, 0.08, 0.45),
+    phaseSec: clamp(isFiniteNum(obj?.phaseSec) ? obj!.phaseSec! : 0, -10, 10),
+    minScaleY: clamp(isFiniteNum(obj?.minScaleY) ? obj!.minScaleY! : 0.08, 0.04, 0.6),
+  };
+}
+
+export function evaluateWebgl3dBlinkScaleY(
+  spec: NormalizedWebgl3dBlink,
+  timeSec: number,
+): number {
+  if (!spec.enabled) return 1;
+  const t = isFiniteNum(timeSec) ? timeSec : 0;
+  const cyclePos = (((t + spec.phaseSec) % spec.intervalSec) + spec.intervalSec) % spec.intervalSec;
+  const start = Math.max(0, spec.intervalSec - spec.durationSec);
+  if (cyclePos < start) return 1;
+  const u = clamp((cyclePos - start) / Math.max(0.01, spec.durationSec), 0, 1);
+  const closeAmt = 0.5 - 0.5 * Math.cos(u * Math.PI * 2);
+  return 1 - (1 - spec.minScaleY) * closeAmt;
+}
+
+export function normalizeWebgl3dClothWave(
+  raw: boolean | Webgl3dClothWaveSpec | undefined,
+): NormalizedWebgl3dClothWave {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  const rawPin = typeof obj?.pinEdge === 'string' ? obj.pinEdge.trim().toLowerCase() : 'top';
+  const pinEdge: NormalizedWebgl3dClothWave['pinEdge'] =
+    rawPin === 'bottom' || rawPin === 'left' || rawPin === 'right' || rawPin === 'center' || rawPin === 'none'
+      ? rawPin
+      : 'top';
+  const rawAxis = typeof obj?.axis === 'string' ? obj.axis.trim().toLowerCase() : 'z';
+  const axis: NormalizedWebgl3dClothWave['axis'] =
+    rawAxis === 'x' || rawAxis === 'y' ? rawAxis : 'z';
+  return {
+    enabled,
+    amp: clamp(isFiniteNum(obj?.amp) ? obj!.amp! : 0.12, 0, 0.6),
+    freq: clamp(isFiniteNum(obj?.freq) ? obj!.freq! : 3.2, 0.5, 12),
+    speed: clamp(isFiniteNum(obj?.speed) ? obj!.speed! : 2.4, 0, 8),
+    pinEdge,
+    axis,
+    segments: clamp(isFiniteNum(obj?.segments) ? Math.round(obj!.segments!) : 12, 4, WEBGL3D_MAX_CLOTH_SEGMENTS),
+  };
+}
+
+export function normalizeWebgl3dLathePoints(
+  raw: Webgl3dMeshSpec['points'],
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  if (Array.isArray(raw)) {
+    const limit = Math.min(raw.length, WEBGL3D_MAX_LATHE_POINTS);
+    for (let i = 0; i < limit; i++) {
+      const pt = raw[i];
+      if (Array.isArray(pt) && pt.length >= 2 && isFiniteNum(pt[0]) && isFiniteNum(pt[1])) {
+        out.push([clamp(pt[0], 0, 20), clamp(pt[1], -20, 20)]);
+      } else if (pt && typeof pt === 'object') {
+        const obj = pt as { x?: number; y?: number; r?: number };
+        const r = isFiniteNum(obj.r) ? obj.r : isFiniteNum(obj.x) ? obj.x : NaN;
+        const y = isFiniteNum(obj.y) ? obj.y : NaN;
+        if (Number.isFinite(r) && Number.isFinite(y)) {
+          out.push([clamp(r, 0, 20), clamp(y, -20, 20)]);
+        }
+      }
+    }
+  }
+  if (out.length < 2) {
+    return [
+      [0.01, -0.6],
+      [0.42, -0.4],
+      [0.55, 0.0],
+      [0.32, 0.45],
+      [0.45, 0.6],
+    ];
+  }
+  return out;
+}
+
 /**
  * Computes mobile-capped internal WebGL backing dimensions (<= 0.75x target frame).
  */
@@ -690,6 +1606,8 @@ export function computeWebgl3dBackingSize(
 // ---------------------------------------------------------------------------
 
 interface AnimatedWebgl3dNode {
+  meshIndex: number;
+  parentMeshIndex: number;
   pivotGroup: ThreeNS.Group;
   pivotOffset: [number, number, number];
   basePos: [number, number, number];
@@ -700,6 +1618,16 @@ interface AnimatedWebgl3dNode {
   keyframes: NormalizedWebgl3dKeyframe[];
   kfBase: Webgl3dMeshKfBase;
   kfScratch: Webgl3dMeshKfOut;
+  motionTracks: NormalizedWebgl3dMotionTrack[];
+  motionScratch: Webgl3dMotionEvalOut;
+  springSpec: NormalizedWebgl3dSpringFollow;
+  springScratch: Webgl3dSpringOut;
+  audioTracks: NormalizedWebgl3dAudioReactiveTrack[];
+  audioScratch: Webgl3dAudioReactiveOut;
+  baseEmissiveIntensity: number;
+  blinkSpec: NormalizedWebgl3dBlink;
+  evalPos: [number, number, number];
+  evalRot: [number, number, number];
   colorMaterial: (ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial) | null;
   hasColorKeyframes: boolean;
   hasOpacityKeyframes: boolean;
@@ -720,6 +1648,8 @@ interface SharedWebgl3dState {
   reflectionPlane: ThreeNS.Mesh | null;
   activeSceneKey: string;
   animatedMeshes: AnimatedWebgl3dNode[];
+  waterTimeUniforms: Array<{ value: number }>;
+  clothTimeUniforms: Array<{ value: number }>;
   disposables: Array<{ dispose: () => void }>;
   handleContextLost: (e: Event) => void;
   handleContextRestored: () => void;
@@ -808,6 +1738,8 @@ function disposeActiveSceneGraph(state: SharedWebgl3dState): void {
   }
   state.disposables = [];
   state.animatedMeshes = [];
+  state.waterTimeUniforms = [];
+  state.clothTimeUniforms = [];
   state.reflectionPlane = null;
   if (state.reflectionTarget) {
     state.reflectionTarget.dispose();
@@ -849,6 +1781,9 @@ function ensureSharedRenderer(): SharedWebgl3dState | null {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.setPixelRatio(1);
+  if ('transmissionResolutionScale' in renderer) {
+    (renderer as ThreeNS.WebGLRenderer & { transmissionResolutionScale: number }).transmissionResolutionScale = 0.5;
+  }
   renderer.shadowMap.enabled = !isSoftwareGl;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -866,6 +1801,8 @@ function ensureSharedRenderer(): SharedWebgl3dState | null {
     reflectionPlane: null,
     activeSceneKey: '',
     animatedMeshes: [],
+    waterTimeUniforms: [],
+    clothTimeUniforms: [],
     disposables: [],
     handleContextLost: (e: Event) => {
       e.preventDefault();
@@ -945,22 +1882,365 @@ function buildProceduralSkyTexture(
   return tex;
 }
 
+function parseHexRgb(hex: string): [number, number, number] {
+  const c = sanitizeHex(hex, '#CBD5E1').slice(1);
+  return [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)];
+}
+
+function buildProceduralNoiseTextures(
+  THREE: typeof ThreeNS,
+  noiseSpec: NormalizedWebgl3dProceduralNoise,
+  maxAnisotropy: number,
+  disposables: Array<{ dispose: () => void }>,
+): {
+  albedoTex?: ThreeNS.CanvasTexture;
+  bumpTex?: ThreeNS.CanvasTexture;
+  roughnessTex?: ThreeNS.CanvasTexture;
+} {
+  if (!noiseSpec.enabled || typeof document === 'undefined') return {};
+  const size = noiseSpec.size;
+  const needAlbedo = noiseSpec.albedoMap;
+  const needBump = noiseSpec.bumpMap;
+  const needRough = noiseSpec.roughnessMap;
+  if (!needAlbedo && !needBump && !needRough) return {};
+
+  const aCvs = needAlbedo ? document.createElement('canvas') : null;
+  const bCvs = needBump ? document.createElement('canvas') : null;
+  const rCvs = needRough ? document.createElement('canvas') : null;
+  const aCtx = aCvs ? ((aCvs.width = size), (aCvs.height = size), aCvs.getContext('2d')) : null;
+  const bCtx = bCvs ? ((bCvs.width = size), (bCvs.height = size), bCvs.getContext('2d')) : null;
+  const rCtx = rCvs ? ((rCvs.width = size), (rCvs.height = size), rCvs.getContext('2d')) : null;
+
+  const aImg = aCtx ? aCtx.createImageData(size, size) : null;
+  const bImg = bCtx ? bCtx.createImageData(size, size) : null;
+  const rImg = rCtx ? rCtx.createImageData(size, size) : null;
+
+  const [rA, gA, bA] = parseHexRgb(noiseSpec.color);
+  const [rB, gB, bB] = parseHexRgb(noiseSpec.secondaryColor);
+  const rMin = noiseSpec.roughnessRange[0];
+  const rMax = noiseSpec.roughnessRange[1];
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const n = sampleProceduralPatternValue(noiseSpec.type, u, v, noiseSpec.freq, noiseSpec.seed, noiseSpec.octaves);
+      const t = clamp(0.5 + (n - 0.5) * (0.35 + noiseSpec.contrast * 1.4), 0, 1);
+      const idx = (y * size + x) * 4;
+      if (aImg) {
+        aImg.data[idx] = Math.round(rB + (rA - rB) * t);
+        aImg.data[idx + 1] = Math.round(gB + (gA - gB) * t);
+        aImg.data[idx + 2] = Math.round(bB + (bA - bB) * t);
+        aImg.data[idx + 3] = 255;
+      }
+      if (bImg) {
+        const bv = Math.round(n * 255);
+        bImg.data[idx] = bv;
+        bImg.data[idx + 1] = bv;
+        bImg.data[idx + 2] = bv;
+        bImg.data[idx + 3] = 255;
+      }
+      if (rImg) {
+        const rv = Math.round(clamp(rMin + (1 - n) * (rMax - rMin), 0, 1) * 255);
+        rImg.data[idx] = rv;
+        rImg.data[idx + 1] = rv;
+        rImg.data[idx + 2] = rv;
+        rImg.data[idx + 3] = 255;
+      }
+    }
+  }
+
+  const cfgTex = (cvs: HTMLCanvasElement, isSrgb: boolean): ThreeNS.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(cvs);
+    tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(noiseSpec.repeat[0], noiseSpec.repeat[1]);
+    tex.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
+    tex.needsUpdate = true;
+    disposables.push(tex);
+    return tex;
+  };
+
+  let albedoTex: ThreeNS.CanvasTexture | undefined;
+  let bumpTex: ThreeNS.CanvasTexture | undefined;
+  let roughnessTex: ThreeNS.CanvasTexture | undefined;
+  if (aCtx && aCvs && aImg) {
+    aCtx.putImageData(aImg, 0, 0);
+    albedoTex = cfgTex(aCvs, true);
+  }
+  if (bCtx && bCvs && bImg) {
+    bCtx.putImageData(bImg, 0, 0);
+    bumpTex = cfgTex(bCvs, false);
+  }
+  if (rCtx && rCvs && rImg) {
+    rCtx.putImageData(rImg, 0, 0);
+    roughnessTex = cfgTex(rCvs, false);
+  }
+  return { albedoTex, bumpTex, roughnessTex };
+}
+
+function buildWaterShaderMaterial(
+  THREE: typeof ThreeNS,
+  water: NormalizedWebgl3dWaterShader,
+  fogEnabled: boolean,
+  fogColor: string,
+  fogDensity: number,
+  sunDir: [number, number, number],
+  waterTimeUniforms: Array<{ value: number }>,
+  disposables: Array<{ dispose: () => void }>,
+): ThreeNS.ShaderMaterial {
+  const timeUniform = { value: 0 };
+  waterTimeUniforms.push(timeUniform);
+  const mat = new THREE.ShaderMaterial({
+    transparent: water.opacity < 0.999,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: timeUniform,
+      uWaveFreq: { value: water.waveFreq },
+      uWaveAmp: { value: water.waveAmp },
+      uSpeed: { value: water.speed },
+      uBaseColor: { value: new THREE.Color(water.baseColor) },
+      uDeepColor: { value: new THREE.Color(water.deepColor) },
+      uHighlightColor: { value: new THREE.Color(water.highlightColor) },
+      uReflectivity: { value: water.reflectivity },
+      uOpacity: { value: water.opacity },
+      uSunDir: { value: new THREE.Vector3(sunDir[0], sunDir[1], sunDir[2]).normalize() },
+      uFogEnabled: { value: fogEnabled ? 1.0 : 0.0 },
+      uFogColor: { value: new THREE.Color(fogColor) },
+      uFogDensity: { value: fogDensity },
+    },
+    vertexShader: `
+      uniform float uTime;
+      uniform float uWaveFreq;
+      uniform float uWaveAmp;
+      uniform float uSpeed;
+      varying vec3 vWorldPos;
+      varying vec2 vLocalPlanar;
+      varying vec3 vPlaneTangentX;
+      varying vec3 vPlaneTangentY;
+      varying vec3 vPlaneNormal;
+      varying float vViewDist;
+
+      float evalSwell(vec2 wp, float t, float freq, float amp) {
+        float p1 = dot(wp, vec2(0.9239, 0.3827)) * freq + t * 1.15;
+        float p2 = dot(wp, vec2(-0.5253, 0.8509)) * (freq * 1.31) - t * 0.95;
+        float p3 = dot(wp, vec2(0.3272, -0.9450)) * (freq * 1.79) + t * 1.42;
+        float p4 = dot(wp, vec2(-0.8716, -0.4903)) * (freq * 2.23) - t * 1.68;
+        return (sin(p1) * 0.42 + sin(p2) * 0.28 + sin(p3) * 0.18 + sin(p4) * 0.12) * amp;
+      }
+
+      void main() {
+        vec2 basisScale = vec2(
+          max(0.001, length(modelMatrix[0].xyz)),
+          max(0.001, length(modelMatrix[1].xyz))
+        );
+        vec2 wp = position.xy * basisScale;
+        float t = uTime * uSpeed;
+        float h = evalSwell(wp, t, uWaveFreq, uWaveAmp);
+
+        vec3 p = position;
+        p.z += h / max(0.001, length(modelMatrix[2].xyz));
+
+        vec3 tx = normalize(mat3(modelMatrix) * vec3(1.0, 0.0, 0.0));
+        vec3 ty = normalize(mat3(modelMatrix) * vec3(0.0, 1.0, 0.0));
+        vPlaneTangentX = tx;
+        vPlaneTangentY = ty;
+        vPlaneNormal = normalize(cross(tx, ty));
+        vLocalPlanar = wp;
+
+        vec4 worldPosition = modelMatrix * vec4(p, 1.0);
+        vWorldPos = worldPosition.xyz;
+        vec4 mvPos = viewMatrix * worldPosition;
+        vViewDist = length(mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uWaveFreq;
+      uniform float uWaveAmp;
+      uniform float uSpeed;
+      uniform vec3 uBaseColor;
+      uniform vec3 uDeepColor;
+      uniform vec3 uHighlightColor;
+      uniform float uReflectivity;
+      uniform float uOpacity;
+      uniform vec3 uSunDir;
+      uniform float uFogEnabled;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying vec3 vWorldPos;
+      varying vec2 vLocalPlanar;
+      varying vec3 vPlaneTangentX;
+      varying vec3 vPlaneTangentY;
+      varying vec3 vPlaneNormal;
+      varying float vViewDist;
+
+      vec3 evalWaveField(vec2 wp, float t, float freq, float amp) {
+        vec2 d1 = vec2(0.9239, 0.3827);
+        vec2 d2 = vec2(-0.5253, 0.8509);
+        vec2 d3 = vec2(0.3272, -0.9450);
+        vec2 d4 = vec2(-0.8716, -0.4903);
+        vec2 d5 = vec2(0.7547, 0.6561);
+        vec2 d6 = vec2(-0.6428, 0.7660);
+
+        float f1 = freq;
+        float f2 = freq * 1.31;
+        float f3 = freq * 1.79;
+        float f4 = freq * 2.23;
+        float f5 = freq * 3.47;
+        float f6 = freq * 4.89;
+
+        float p1 = dot(wp, d1) * f1 + t * 1.15;
+        float p2 = dot(wp, d2) * f2 - t * 0.95;
+        float p3 = dot(wp, d3) * f3 + t * 1.42;
+        float p4 = dot(wp, d4) * f4 - t * 1.68;
+        float p5 = dot(wp, d5) * f5 + t * 2.15;
+        float p6 = dot(wp, d6) * f6 - t * 2.45;
+
+        float h = (
+          sin(p1) * 0.40 +
+          sin(p2) * 0.26 +
+          sin(p3) * 0.17 +
+          sin(p4) * 0.11 +
+          sin(p5) * 0.04 +
+          sin(p6) * 0.02
+        ) * amp;
+
+        vec2 grad = (
+          d1 * (cos(p1) * 0.40 * f1) +
+          d2 * (cos(p2) * 0.26 * f2) +
+          d3 * (cos(p3) * 0.17 * f3) +
+          d4 * (cos(p4) * 0.11 * f4) +
+          d5 * (cos(p5) * 0.04 * f5) +
+          d6 * (cos(p6) * 0.02 * f6)
+        ) * amp;
+
+        return vec3(h, grad);
+      }
+
+      void main() {
+        float t = uTime * uSpeed;
+        vec3 wf = evalWaveField(vLocalPlanar, t, uWaveFreq, uWaveAmp);
+        float waveH = wf.x;
+        vec2 rawGrad = wf.yz;
+        // Soft-clamp steep gradients so ripples stay silky liquid curves without faceted ridges
+        vec2 grad = rawGrad / sqrt(1.0 + dot(rawGrad, rawGrad) * 1.8);
+
+        vec3 N = normalize(vPlaneNormal - vPlaneTangentX * grad.x - vPlaneTangentY * grad.y);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        if (dot(N, V) < 0.0) {
+          N = -N;
+        }
+        float ndotv = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndotv, 3.4) * uReflectivity;
+        float crest = smoothstep(-max(0.001, uWaveAmp), max(0.001, uWaveAmp), waveH);
+        vec3 col = mix(uDeepColor, uBaseColor, 0.35 + crest * 0.65);
+        col = mix(col, uHighlightColor, clamp(fresnel, 0.0, 0.90));
+
+        vec3 H = normalize(uSunDir + V);
+        float spec = pow(max(dot(N, H), 0.0), 64.0) * (0.40 + 0.85 * uReflectivity);
+        col += uHighlightColor * spec;
+
+        if (uFogEnabled > 0.5) {
+          float fFactor = 1.0 - exp(-uFogDensity * uFogDensity * vViewDist * vViewDist);
+          col = mix(col, uFogColor, clamp(fFactor, 0.0, 1.0));
+        }
+        gl_FragColor = vec4(col, uOpacity);
+      }
+    `,
+  });
+  disposables.push(mat);
+  return mat;
+}
+
+function attachClothWaveToMaterial(
+  THREE: typeof ThreeNS,
+  mat: ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial,
+  cloth: NormalizedWebgl3dClothWave,
+  clothTimeUniforms: Array<{ value: number }>,
+): void {
+  const timeUniform = { value: 0 };
+  clothTimeUniforms.push(timeUniform);
+  const pinMode =
+    cloth.pinEdge === 'bottom'
+      ? 1
+      : cloth.pinEdge === 'left'
+        ? 2
+        : cloth.pinEdge === 'right'
+          ? 3
+          : cloth.pinEdge === 'center'
+            ? 4
+            : cloth.pinEdge === 'none'
+              ? 5
+              : 0;
+  const axisMode = cloth.axis === 'x' ? 0 : cloth.axis === 'y' ? 1 : 2;
+  mat.side = THREE.DoubleSide;
+  mat.customProgramCacheKey = () => `omniflow_cloth_${pinMode}_${axisMode}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uClothTime = timeUniform;
+    shader.uniforms.uClothAmp = { value: cloth.amp };
+    shader.uniforms.uClothFreq = { value: cloth.freq };
+    shader.uniforms.uClothSpeed = { value: cloth.speed };
+    shader.uniforms.uClothPinMode = { value: pinMode };
+    shader.uniforms.uClothAxis = { value: axisMode };
+    shader.vertexShader =
+      `uniform float uClothTime;\nuniform float uClothAmp;\nuniform float uClothFreq;\nuniform float uClothSpeed;\nuniform float uClothPinMode;\nuniform float uClothAxis;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float _pinW = 1.0;
+        if (uClothPinMode < 0.5) {
+          _pinW = pow(clamp(1.0 - uv.y, 0.0, 1.0), 1.35);
+        } else if (uClothPinMode < 1.5) {
+          _pinW = pow(clamp(uv.y, 0.0, 1.0), 1.35);
+        } else if (uClothPinMode < 2.5) {
+          _pinW = pow(clamp(uv.x, 0.0, 1.0), 1.35);
+        } else if (uClothPinMode < 3.5) {
+          _pinW = pow(clamp(1.0 - uv.x, 0.0, 1.0), 1.35);
+        } else if (uClothPinMode < 4.5) {
+          _pinW = smoothstep(0.0, 0.5, length(uv - vec2(0.5)));
+        }
+        float _ct = uClothTime * uClothSpeed;
+        float _w = (sin(position.x * uClothFreq + position.y * uClothFreq * 0.72 - _ct)
+          + 0.45 * cos(position.y * uClothFreq * 1.38 - position.x * uClothFreq * 0.45 + _ct * 1.28))
+          * uClothAmp * _pinW;
+        if (uClothAxis < 0.5) {
+          transformed.x += _w;
+        } else if (uClothAxis < 1.5) {
+          transformed.y += _w;
+        } else {
+          transformed.z += _w;
+        }`,
+      );
+  };
+  mat.needsUpdate = true;
+}
+
 function buildGeometry(
   THREE: typeof ThreeNS,
   spec: Webgl3dMeshSpec,
+  waterSegmentsOverride?: number,
+  clothSegmentsOverride?: number,
 ): ThreeNS.BufferGeometry {
   const arr = Array.isArray(spec.size) ? spec.size : null;
   const s = isFiniteNum(spec.size) ? spec.size : 1;
   switch (spec.geometry) {
     case 'sphere':
       return new THREE.SphereGeometry(isFiniteNum(spec.radius) ? Math.max(0.01, spec.radius) : s, 24, 18);
-    case 'plane':
+    case 'plane': {
+      const segs =
+        waterSegmentsOverride ??
+        clothSegmentsOverride ??
+        (isFiniteNum(spec.segments) ? clamp(Math.round(spec.segments), 2, WEBGL3D_MAX_WATER_SEGMENTS) : 16);
       return new THREE.PlaneGeometry(
         isFiniteNum(spec.width) ? Math.max(0.01, spec.width) : arr ? arr[0] : s * 4,
         isFiniteNum(spec.height) ? Math.max(0.01, spec.height) : isFiniteNum(spec.depth) ? Math.max(0.01, spec.depth) : arr ? arr[1] : s * 4,
-        16,
-        16,
+        segs,
+        segs,
       );
+    }
     case 'cylinder':
       return new THREE.CylinderGeometry(
         isFiniteNum(spec.radiusTop) ? Math.max(0, spec.radiusTop) : isFiniteNum(spec.radius) ? Math.max(0, spec.radius) : arr ? arr[0] : s * 0.5,
@@ -990,13 +2270,31 @@ function buildGeometry(
         6,
         12,
       );
+    case 'lathe': {
+      const pts = normalizeWebgl3dLathePoints(spec.points).map(([r, y]) => new THREE.Vector2(r * s, y * s));
+      const latheSegs = isFiniteNum(spec.segments)
+        ? clamp(Math.round(spec.segments), 6, WEBGL3D_MAX_LATHE_SEGMENTS)
+        : 20;
+      const phiStart = ((isFiniteNum(spec.phiStartDeg) ? spec.phiStartDeg : 0) * Math.PI) / 180;
+      const phiLen = (clamp(isFiniteNum(spec.phiLengthDeg) ? spec.phiLengthDeg : 360, 10, 360) * Math.PI) / 180;
+      return new THREE.LatheGeometry(pts, latheSegs, phiStart, phiLen);
+    }
     case 'box':
-    default:
+    default: {
+      const boxSegs = clothSegmentsOverride
+        ? clamp(clothSegmentsOverride, 2, 16)
+        : isFiniteNum(spec.segments)
+          ? clamp(Math.round(spec.segments), 1, 16)
+          : 1;
       return new THREE.BoxGeometry(
         isFiniteNum(spec.width) ? Math.max(0.01, spec.width) : arr ? arr[0] : s,
         isFiniteNum(spec.height) ? Math.max(0.01, spec.height) : arr ? arr[1] : s,
         isFiniteNum(spec.depth) ? Math.max(0.01, spec.depth) : arr ? arr[2] : s,
+        boxSegs,
+        boxSegs,
+        1,
       );
+    }
   }
 }
 
@@ -1004,14 +2302,30 @@ function buildMaterial(
   THREE: typeof ThreeNS,
   spec: Webgl3dMaterialSpec | undefined,
   disposables: Array<{ dispose: () => void }>,
+  opts?: { isSoftwareGl?: boolean; maxAnisotropy?: number },
 ): ThreeNS.Material {
   const m = spec || {};
-  const clearcoat = clamp(
-    isFiniteNum(m.clearcoat) ? m.clearcoat : isFiniteNum(m.clearCoat) ? m.clearCoat : 0,
-    0,
-    1,
-  );
-  const usePhysical = clearcoat > 0.01;
+  const sheen = clamp(isFiniteNum(m.sheen) ? m.sheen : 0, 0, 1);
+  const sheenRoughness = clamp(isFiniteNum(m.sheenRoughness) ? m.sheenRoughness : 0.5, 0, 1);
+  const sheenColor = sanitizeHex(m.sheenColor, '#FFFFFF');
+  const thickness = clamp(isFiniteNum(m.thickness) ? m.thickness : 0.5, 0, 5);
+  const hasIor = isFiniteNum(m.ior);
+  const ior = clamp(hasIor ? m.ior! : 1.5, 1.0, 2.333);
+
+  const baseColorHex = sanitizeHex(m.color, '#CBD5E1');
+  const tx = resolveWebgl3dTransmissionParams(m, baseColorHex, Boolean(opts?.isSoftwareGl));
+  const usePhysical =
+    tx.clearcoat > 0.01 ||
+    sheen > 0.01 ||
+    tx.effectiveTransmission > 0.01 ||
+    tx.isTransmissive ||
+    hasIor;
+
+  const noiseSpec = normalizeWebgl3dProceduralNoise(m.proceduralNoise, baseColorHex, tx.roughness);
+  const noiseMaps = noiseSpec.enabled
+    ? buildProceduralNoiseTextures(THREE, noiseSpec, opts?.maxAnisotropy ?? 4, disposables)
+    : {};
+
   const dispObj = m.displacementMap && typeof m.displacementMap === 'object' ? m.displacementMap : null;
   const wantsDisp = Boolean(m.displacementMap);
   const dispTex = wantsDisp
@@ -1034,22 +2348,41 @@ function buildMaterial(
   );
 
   const common: ThreeNS.MeshStandardMaterialParameters = {
-    color: sanitizeHex(m.color, '#CBD5E1'),
-    roughness: clamp(isFiniteNum(m.roughness) ? m.roughness : 0.45, 0, 1),
-    metalness: clamp(isFiniteNum(m.metalness) ? m.metalness : 0.2, 0, 1),
+    color: noiseMaps.albedoTex ? '#FFFFFF' : tx.surfaceColor,
+    roughness: noiseMaps.roughnessTex ? 1.0 : tx.roughness,
+    metalness: tx.metalness,
     emissive: sanitizeHex(m.emissive, '#000000'),
     emissiveIntensity: clamp(isFiniteNum(m.emissiveIntensity) ? m.emissiveIntensity : 0, 0, 3),
-    transparent: m.transparent === true || (isFiniteNum(m.opacity) && m.opacity < 0.999),
-    opacity: clamp(isFiniteNum(m.opacity) ? m.opacity : 1, 0.05, 1),
+    fog: resolveWebgl3dMaterialFog(m),
+    transparent: tx.transparent,
+    opacity: tx.opacity,
+    depthWrite: tx.depthWrite,
+    side: tx.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    envMapIntensity: tx.envMapIntensity,
     wireframe: m.wireframe === true,
+    ...(noiseMaps.albedoTex ? { map: noiseMaps.albedoTex } : {}),
+    ...(noiseMaps.bumpTex ? { bumpMap: noiseMaps.bumpTex, bumpScale: noiseSpec.bumpScale } : {}),
+    ...(noiseMaps.roughnessTex ? { roughnessMap: noiseMaps.roughnessTex } : {}),
     ...(dispTex ? { displacementMap: dispTex, displacementScale: dispScale } : {}),
   };
 
   const mat = usePhysical
     ? new THREE.MeshPhysicalMaterial({
         ...common,
-        clearcoat,
-        clearcoatRoughness: clamp(isFiniteNum(m.clearcoatRoughness) ? m.clearcoatRoughness : 0.12, 0, 1),
+        clearcoat: tx.clearcoat,
+        clearcoatRoughness: tx.clearcoatRoughness,
+        sheen,
+        sheenColor,
+        sheenRoughness,
+        transmission: tx.effectiveTransmission,
+        thickness,
+        ior,
+        ...(tx.isTransmissive
+          ? {
+              attenuationColor: new THREE.Color(tx.attenuationColor),
+              attenuationDistance: tx.attenuationDistance,
+            }
+          : {}),
       })
     : new THREE.MeshStandardMaterial(common);
   disposables.push(mat);
@@ -1125,10 +2458,13 @@ function rebuildScene(
         { type: 'point', color: '#38BDF8', intensity: 0.9, position: [-5, 3, -3] },
       ];
 
-  for (const ls of lightSpecs) {
+  const primaryShadowIdx = resolveWebgl3dShadowLightIndex(lightSpecs);
+  for (let li = 0; li < lightSpecs.length; li++) {
+    const ls = lightSpecs[li];
     const col = sanitizeHex(ls.color, '#FFFFFF');
     const intensity = clamp(isFiniteNum(ls.intensity) ? ls.intensity : 1, 0, 12);
     const pos = toVec3Tuple(ls.position, [4, 6, 4]);
+    const shouldCastShadow = !state.isSoftwareGl && li === primaryShadowIdx;
     switch (ls.type) {
       case 'ambient':
         scene.add(new THREE.AmbientLight(col, intensity));
@@ -1139,12 +2475,23 @@ function rebuildScene(
       case 'point': {
         const pl = new THREE.PointLight(col, intensity, 60, 2);
         pl.position.set(pos[0], pos[1], pos[2]);
+        if (shouldCastShadow) {
+          pl.castShadow = true;
+          pl.shadow.mapSize.set(512, 512);
+          pl.shadow.bias = -0.0005;
+        }
         scene.add(pl);
         break;
       }
       case 'spot': {
         const sl = new THREE.SpotLight(col, intensity, 80, Math.PI / 5, 0.5, 2);
         sl.position.set(pos[0], pos[1], pos[2]);
+        if (shouldCastShadow) {
+          sl.castShadow = true;
+          sl.shadow.mapSize.set(512, 512);
+          sl.shadow.bias = -0.0005;
+          sl.shadow.normalBias = 0.02;
+        }
         scene.add(sl);
         break;
       }
@@ -1152,7 +2499,7 @@ function rebuildScene(
       default: {
         const dl = new THREE.DirectionalLight(col, intensity);
         dl.position.set(pos[0], pos[1], pos[2]);
-        if (!state.isSoftwareGl) {
+        if (shouldCastShadow) {
           dl.castShadow = true;
           dl.shadow.mapSize.set(512, 512);
           dl.shadow.bias = -0.0005;
@@ -1164,11 +2511,30 @@ function rebuildScene(
     }
   }
 
+  const maxAniso = renderer.capabilities?.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4;
+  let primarySunDir: [number, number, number] = [5, 8, 6];
+  if (
+    primaryShadowIdx >= 0 &&
+    (!lightSpecs[primaryShadowIdx]?.type || lightSpecs[primaryShadowIdx]?.type === 'directional')
+  ) {
+    primarySunDir = toVec3Tuple(lightSpecs[primaryShadowIdx].position, [5, 8, 6]);
+  } else {
+    for (const ls of lightSpecs) {
+      if (!ls.type || ls.type === 'directional') {
+        primarySunDir = toVec3Tuple(ls.position, [5, 8, 6]);
+        break;
+      }
+    }
+  }
+
   // Materials map
   const materialMap = new Map<string, ThreeNS.Material>();
   for (let i = 0; i < config.materials.length; i++) {
     const ms = config.materials[i];
-    const mat = buildMaterial(THREE, ms, state.disposables);
+    const mat = buildMaterial(THREE, ms, state.disposables, {
+      isSoftwareGl: state.isSoftwareGl,
+      maxAnisotropy: maxAniso,
+    });
     if (ms.id) materialMap.set(ms.id, mat);
   }
 
@@ -1177,6 +2543,9 @@ function rebuildScene(
   // Pass 2 wires validated parentId links (orphans, cycles, self-parents, and depth > 12 attach to root scene).
   const parentPlan = resolveWebgl3dParentLinks(config.meshes, WEBGL3D_MAX_RIG_DEPTH);
   const pivotGroups: ThreeNS.Group[] = [];
+  let waterCount = 0;
+  let springCount = 0;
+  let clothCount = 0;
 
   for (let i = 0; i < config.meshes.length; i++) {
     const ms = config.meshes[i];
@@ -1201,34 +2570,84 @@ function rebuildScene(
     pivotGroups.push(pivotGroup);
 
     const kfs = normalizeWebgl3dKeyframes(ms.keyframes);
+    const motionTracks = normalizeWebgl3dProceduralMotion(ms.proceduralMotion);
+    const rawSpring = normalizeWebgl3dSpringFollow(ms.springFollow);
+    const springSpec =
+      rawSpring.enabled && springCount < WEBGL3D_MAX_SPRING_NODES
+        ? (springCount++, rawSpring)
+        : { ...rawSpring, enabled: false };
+    const rawWater = normalizeWebgl3dWaterShader(ms.waterShader);
+    const useWater = rawWater.enabled && waterCount < WEBGL3D_MAX_WATER_SHADERS;
+    if (useWater) waterCount++;
+    const rawCloth = normalizeWebgl3dClothWave(ms.clothWave);
+    const useCloth = !useWater && rawCloth.enabled && clothCount < WEBGL3D_MAX_CLOTH_SHADERS;
+    if (useCloth) clothCount++;
+    const audioTracks = normalizeWebgl3dAudioReactive(ms.audioReactive);
+    const hasAudioEmissive = audioTracks.some((tr) => tr.target === 'emissiveIntensity');
+    const blinkSpec = normalizeWebgl3dBlink(ms.blink);
+
     const hasColorKeyframes = kfs.some((k) => k.color !== undefined);
     const hasOpacityKeyframes = kfs.some((k) => k.opacity !== undefined);
     const hasOpacityBelowOne = kfs.some((k) => k.opacity !== undefined && k.opacity < 0.999);
     let colorMaterial: (ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial) | null = null;
 
     if (ms.kind !== 'group') {
-      const geom = buildGeometry(THREE, ms);
+      const geom = buildGeometry(
+        THREE,
+        ms,
+        useWater ? rawWater.segments : undefined,
+        useCloth ? rawCloth.segments : undefined,
+      );
       state.disposables.push(geom);
-      const sharedMat = ms.materialId ? materialMap.get(ms.materialId) : undefined;
       let mat: ThreeNS.Material;
-      if (sharedMat) {
-        if (hasColorKeyframes || hasOpacityKeyframes) {
-          mat = sharedMat.clone();
-          state.disposables.push(mat);
-        } else {
-          mat = sharedMat;
-        }
+      if (useWater) {
+        mat = buildWaterShaderMaterial(
+          THREE,
+          rawWater,
+          config.fogEnabled && ms.fog !== false,
+          config.fogColor,
+          config.fogDensity,
+          primarySunDir,
+          state.waterTimeUniforms,
+          state.disposables,
+        );
       } else {
-        mat = buildMaterial(THREE, ms.material, state.disposables);
-      }
-
-      if (mat instanceof THREE.MeshStandardMaterial) {
-        if (hasOpacityBelowOne && !mat.transparent) {
-          mat.transparent = true;
-          mat.needsUpdate = true;
+        const sharedMat = ms.materialId ? materialMap.get(ms.materialId) : undefined;
+        const hasMeshFogOverride = typeof ms.fog === 'boolean';
+        if (sharedMat) {
+          const needFogClone =
+            hasMeshFogOverride &&
+            sharedMat instanceof THREE.MeshStandardMaterial &&
+            sharedMat.fog !== ms.fog;
+          if (hasColorKeyframes || hasOpacityKeyframes || needFogClone || useCloth || hasAudioEmissive) {
+            mat = sharedMat.clone();
+            state.disposables.push(mat);
+          } else {
+            mat = sharedMat;
+          }
+          if (needFogClone && mat instanceof THREE.MeshStandardMaterial) {
+            mat.fog = ms.fog!;
+            mat.needsUpdate = true;
+          }
+        } else {
+          const inlineSpec = hasMeshFogOverride ? { ...(ms.material || {}), fog: ms.fog } : ms.material;
+          mat = buildMaterial(THREE, inlineSpec, state.disposables, {
+            isSoftwareGl: state.isSoftwareGl,
+            maxAnisotropy: maxAniso,
+          });
         }
-        if (hasColorKeyframes || hasOpacityKeyframes) {
-          colorMaterial = mat;
+
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          if (hasOpacityBelowOne && !mat.transparent) {
+            mat.transparent = true;
+            mat.needsUpdate = true;
+          }
+          if (useCloth) {
+            attachClothWaveToMaterial(THREE, mat, rawCloth, state.clothTimeUniforms);
+          }
+          if (hasColorKeyframes || hasOpacityKeyframes || hasAudioEmissive) {
+            colorMaterial = mat;
+          }
         }
       }
 
@@ -1236,17 +2655,27 @@ function rebuildScene(
       if (pivotOffset[0] !== 0 || pivotOffset[1] !== 0 || pivotOffset[2] !== 0) {
         mesh.position.set(-pivotOffset[0], -pivotOffset[1], -pivotOffset[2]);
       }
-      mesh.castShadow = !state.isSoftwareGl && ms.castShadow !== false;
+      mesh.castShadow = !state.isSoftwareGl && !useWater && ms.castShadow !== false;
       mesh.receiveShadow = !state.isSoftwareGl && ms.receiveShadow !== false;
       pivotGroup.add(mesh);
     }
 
     const hasSpin = Boolean(ms.spinDegPerSec);
-    if (hasSpin || kfs.length > 0) {
+    if (
+      hasSpin ||
+      kfs.length > 0 ||
+      motionTracks.length > 0 ||
+      springSpec.enabled ||
+      audioTracks.length > 0 ||
+      blinkSpec.enabled
+    ) {
       const spinDeg = hasSpin ? toVec3Tuple(ms.spinDegPerSec, [0, 0, 0]) : [0, 0, 0];
       const baseOpacity = colorMaterial ? colorMaterial.opacity : 1;
       const baseColor = colorMaterial ? `#${colorMaterial.color.getHexString().toUpperCase()}` : '#CBD5E1';
+      const baseEmissiveIntensity = colorMaterial ? colorMaterial.emissiveIntensity : 0;
       state.animatedMeshes.push({
+        meshIndex: i,
+        parentMeshIndex: parentPlan.parentIndices[i],
         pivotGroup,
         pivotOffset,
         basePos: pos,
@@ -1273,6 +2702,33 @@ function rebuildScene(
           opacity: baseOpacity,
           color: baseColor,
         },
+        motionTracks,
+        motionScratch: {
+          posX: 0,
+          posY: 0,
+          posZ: 0,
+          rotX: 0,
+          rotY: 0,
+          rotZ: 0,
+          scaleAddX: 0,
+          scaleAddY: 0,
+          scaleAddZ: 0,
+        },
+        springSpec,
+        springScratch: { posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0 },
+        audioTracks,
+        audioScratch: {
+          posYAdd: 0,
+          rotXAdd: 0,
+          scaleXMul: 1,
+          scaleYMul: 1,
+          scaleZMul: 1,
+          emissiveIntensity: null,
+        },
+        baseEmissiveIntensity,
+        blinkSpec,
+        evalPos: [pos[0], pos[1], pos[2]],
+        evalRot: [baseRot[0], baseRot[1], baseRot[2]],
         colorMaterial,
         hasColorKeyframes,
         hasOpacityKeyframes,
@@ -1346,6 +2802,7 @@ export function drawWebgl3dLayerIfReady(
     orbitDeg?: number;
     pitchDeg?: number;
     rollDeg?: number;
+    audioLevel?: number;
   },
 ): boolean {
   const {
@@ -1358,6 +2815,7 @@ export function drawWebgl3dLayerIfReady(
     orbitDeg = 0,
     pitchDeg = 0,
     rollDeg = 0,
+    audioLevel = 0,
   } = opts;
   if (!isWebgl3dShot(shot)) return false;
 
@@ -1412,15 +2870,35 @@ export function drawWebgl3dLayerIfReady(
       }
       state.camera.updateProjectionMatrix();
 
-      // Seek-exact node keyframes + additive spin (zero per-frame allocations)
+      // Seek-exact node keyframes + additive proceduralMotion + spin + audioReactive + blink + deterministic springFollow
       const t = isFiniteNum(globalSec) ? globalSec : 0;
+      const clampedAudio = clamp(isFiniteNum(audioLevel) ? audioLevel : 0, 0, 1);
+      for (let wi = 0; wi < state.waterTimeUniforms.length; wi++) {
+        state.waterTimeUniforms[wi].value = t;
+      }
+      for (let ci = 0; ci < state.clothTimeUniforms.length; ci++) {
+        state.clothTimeUniforms[ci].value = t;
+      }
       const kfT = isFiniteNum(sceneProgress)
         ? clamp(sceneProgress, 0, 1)
         : isFiniteNum(durationSec) && durationSec > 0
           ? clamp(t / durationSec, 0, 1)
           : 0;
+      const effDur = isFiniteNum(durationSec) && durationSec > 0 ? durationSec : 4.5;
+
+      // Pass 1: evaluate keyframes, proceduralMotion, spin, audioReactive, and blink for every animated node
       for (let i = 0; i < state.animatedMeshes.length; i++) {
         const entry = state.animatedMeshes[i];
+        let pX = entry.basePos[0];
+        let pY = entry.basePos[1];
+        let pZ = entry.basePos[2];
+        let rX = entry.baseRot[0];
+        let rY = entry.baseRot[1];
+        let rZ = entry.baseRot[2];
+        let sX = entry.baseScale[0];
+        let sY = entry.baseScale[1];
+        let sZ = entry.baseScale[2];
+
         if (entry.keyframes.length > 0) {
           const sampled = evaluateWebgl3dMeshKeyframes(
             entry.keyframes,
@@ -1428,17 +2906,15 @@ export function drawWebgl3dLayerIfReady(
             entry.kfBase,
             entry.kfScratch,
           );
-          entry.pivotGroup.position.set(
-            sampled.posX + entry.pivotOffset[0],
-            sampled.posY + entry.pivotOffset[1],
-            sampled.posZ + entry.pivotOffset[2],
-          );
-          entry.pivotGroup.rotation.set(
-            sampled.rotX + (entry.hasSpin ? entry.spinRad[0] * t : 0),
-            sampled.rotY + (entry.hasSpin ? entry.spinRad[1] * t : 0),
-            sampled.rotZ + (entry.hasSpin ? entry.spinRad[2] * t : 0),
-          );
-          entry.pivotGroup.scale.set(sampled.scaleX, sampled.scaleY, sampled.scaleZ);
+          pX = sampled.posX;
+          pY = sampled.posY;
+          pZ = sampled.posZ;
+          rX = sampled.rotX;
+          rY = sampled.rotY;
+          rZ = sampled.rotZ;
+          sX = sampled.scaleX;
+          sY = sampled.scaleY;
+          sZ = sampled.scaleZ;
           if (entry.colorMaterial) {
             if (entry.hasOpacityKeyframes) {
               entry.colorMaterial.opacity = sampled.opacity;
@@ -1448,13 +2924,121 @@ export function drawWebgl3dLayerIfReady(
               entry.colorMaterial.color.copy(entry.scratchColor);
             }
           }
-        } else if (entry.hasSpin) {
-          entry.pivotGroup.rotation.set(
-            entry.baseRot[0] + entry.spinRad[0] * t,
-            entry.baseRot[1] + entry.spinRad[1] * t,
-            entry.baseRot[2] + entry.spinRad[2] * t,
-          );
         }
+        if (entry.motionTracks.length > 0) {
+          const mot = evaluateWebgl3dProceduralMotion(entry.motionTracks, t, entry.motionScratch);
+          pX += mot.posX;
+          pY += mot.posY;
+          pZ += mot.posZ;
+          rX += mot.rotX;
+          rY += mot.rotY;
+          rZ += mot.rotZ;
+          sX = Math.max(0.05, sX + mot.scaleAddX);
+          sY = Math.max(0.05, sY + mot.scaleAddY);
+          sZ = Math.max(0.05, sZ + mot.scaleAddZ);
+        }
+        if (entry.hasSpin) {
+          rX += entry.spinRad[0] * t;
+          rY += entry.spinRad[1] * t;
+          rZ += entry.spinRad[2] * t;
+        }
+        if (entry.audioTracks.length > 0) {
+          const ar = evaluateWebgl3dAudioReactive(
+            entry.audioTracks,
+            clampedAudio,
+            entry.baseEmissiveIntensity,
+            entry.audioScratch,
+          );
+          pY += ar.posYAdd;
+          rX += ar.rotXAdd;
+          sX *= ar.scaleXMul;
+          sY *= ar.scaleYMul;
+          sZ *= ar.scaleZMul;
+          if (ar.emissiveIntensity !== null && entry.colorMaterial) {
+            entry.colorMaterial.emissiveIntensity = ar.emissiveIntensity;
+          }
+        }
+        if (entry.blinkSpec.enabled) {
+          sY *= evaluateWebgl3dBlinkScaleY(entry.blinkSpec, t);
+        }
+        entry.evalPos[0] = pX;
+        entry.evalPos[1] = pY;
+        entry.evalPos[2] = pZ;
+        entry.evalRot[0] = rX;
+        entry.evalRot[1] = rY;
+        entry.evalRot[2] = rZ;
+
+        entry.pivotGroup.position.set(
+          pX + entry.pivotOffset[0],
+          pY + entry.pivotOffset[1],
+          pZ + entry.pivotOffset[2],
+        );
+        entry.pivotGroup.rotation.set(rX, rY, rZ);
+        entry.pivotGroup.scale.set(sX, sY, sZ);
+      }
+
+      // Pass 2: apply seek-deterministic springFollow lag using parent (or self) finite-difference velocity
+      const prevLookDt = 0.04;
+      const tPrev = Math.max(0, t - prevLookDt);
+      const kfTPrev = clamp(kfT - prevLookDt / effDur, 0, 1);
+      for (let i = 0; i < state.animatedMeshes.length; i++) {
+        const entry = state.animatedMeshes[i];
+        if (!entry.springSpec.enabled) continue;
+        let drv = entry;
+        if (entry.parentMeshIndex >= 0) {
+          for (let j = 0; j < state.animatedMeshes.length; j++) {
+            if (state.animatedMeshes[j].meshIndex === entry.parentMeshIndex) {
+              drv = state.animatedMeshes[j];
+              break;
+            }
+          }
+        }
+        let prevPx = drv.basePos[0];
+        let prevPy = drv.basePos[1];
+        let prevPz = drv.basePos[2];
+        let prevRy = drv.baseRot[1];
+        if (drv.keyframes.length > 0) {
+          const prevKf = evaluateWebgl3dMeshKeyframes(drv.keyframes, kfTPrev, drv.kfBase);
+          prevPx = prevKf.posX;
+          prevPy = prevKf.posY;
+          prevPz = prevKf.posZ;
+          prevRy = prevKf.rotY;
+        }
+        if (drv.motionTracks.length > 0) {
+          const prevMot = evaluateWebgl3dProceduralMotion(drv.motionTracks, tPrev);
+          prevPx += prevMot.posX;
+          prevPy += prevMot.posY;
+          prevPz += prevMot.posZ;
+          prevRy += prevMot.rotY;
+        }
+        if (drv.hasSpin) {
+          prevRy += drv.spinRad[1] * tPrev;
+        }
+        const invDt = 1 / prevLookDt;
+        const velX = (drv.evalPos[0] - prevPx) * invDt;
+        const velY = (drv.evalPos[1] - prevPy) * invDt;
+        const velZ = (drv.evalPos[2] - prevPz) * invDt;
+        const yawVel = (drv.evalRot[1] - prevRy) * invDt;
+
+        const sp = evaluateSpringFollowResponse(
+          entry.springSpec,
+          velX,
+          velY,
+          velZ,
+          yawVel,
+          t,
+          entry.springScratch,
+        );
+        entry.pivotGroup.position.set(
+          entry.evalPos[0] + sp.posX + entry.pivotOffset[0],
+          entry.evalPos[1] + sp.posY + entry.pivotOffset[1],
+          entry.evalPos[2] + sp.posZ + entry.pivotOffset[2],
+        );
+        entry.pivotGroup.rotation.set(
+          entry.evalRot[0] + sp.rotX,
+          entry.evalRot[1] + sp.rotY,
+          entry.evalRot[2] + sp.rotZ,
+        );
       }
 
       // Optional single planar reflection pass (half-res target)
