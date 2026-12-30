@@ -16,6 +16,26 @@ import {
   resolveTextStrokeSpec,
 } from './indicTextMetrics';
 import {
+  BlueprintAddonCameraShake,
+  runAddonSafe,
+} from './addons/addonRegistry';
+import {
+  BlueprintEasingOptions,
+  evaluateCustomEasing,
+} from './addons/universalKeyframeAddon';
+import {
+  computeCameraShakeOffset,
+  drawExtendedParticleEmitter,
+  hasExtendedParticleEmitterAddon,
+} from './addons/weatherLensGradeAddon';
+import {
+  CameraHandheldSpec,
+  computeHandheldSwayOffset,
+  evaluateCameraRackFocus,
+  evaluateCameraSegmentEasing,
+  hasCameraRigAddon,
+} from './addons/cameraRigAddon';
+import {
   BlueprintDecodedImage,
   getCachedBlueprintImage,
   getDecodedImageDimensions,
@@ -1120,6 +1140,10 @@ export interface CinematicCameraFrame {
   motionBlurDirX: number;
   /** Dominant camera motion direction Y (-1..1) for directional motion blur streaks. */
   motionBlurDirY: number;
+  /** Optional animated rack-focus vertical focal plane (0..1) from cameraRigAddon. */
+  dofFocalY?: number;
+  /** Optional animated rack-focus blur strength (0..6px) from cameraRigAddon. */
+  dofBlurAmount?: number;
 }
 
 export interface ResolvedLightingMood {
@@ -1271,8 +1295,13 @@ export function inferCameraPresetFromScriptCue(
 export function evaluateBlueprintEasing(
   t: number,
   easing: BlueprintMotionEasing = 'ease_in_out',
+  easingOptions?: BlueprintEasingOptions,
 ): number {
   const c = Math.max(0, Math.min(1, t));
+  if (easingOptions && (easingOptions.cubicBezier !== undefined || easingOptions.spring !== undefined)) {
+    const custom = runAddonSafe('universalKeyframeEasing', () => evaluateCustomEasing(c, easingOptions), undefined);
+    if (custom !== undefined) return custom;
+  }
   const norm = String(easing || 'ease_in_out')
     .trim()
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -1510,6 +1539,8 @@ export function computeCameraSafeBgPad(params: {
   perspectiveSkewX?: number;
   orbitParallaxX?: number;
   tiltParallaxY?: number;
+  horizonShiftPx?: number;
+  pitchDeg?: number;
   depthFactors?: number[];
   safetyMargin?: number;
 }): number {
@@ -1523,6 +1554,8 @@ export function computeCameraSafeBgPad(params: {
   const skewBase = params.perspectiveSkewX ?? 0;
   const orbitBase = params.orbitParallaxX ?? 0;
   const tiltBase = params.tiltParallaxY ?? 0;
+  const pitchShift = params.horizonShiftPx ?? 0;
+  const pitchDegVal = params.pitchDeg ?? 0;
   const depthFactors =
     params.depthFactors && params.depthFactors.length > 0 ? params.depthFactors : [0.42, 1.0];
   const cosR = Math.cos(rotationRad);
@@ -1533,7 +1566,9 @@ export function computeCameraSafeBgPad(params: {
     Math.abs(rotationRad) > 0.0005 ||
     Math.abs(skewBase) > 0.0005 ||
     Math.abs(orbitBase) > 0.05 ||
-    Math.abs(tiltBase) > 0.05;
+    Math.abs(tiltBase) > 0.05 ||
+    Math.abs(pitchShift) > 0.05 ||
+    Math.abs(pitchDegVal) > 0.05;
   if (!hasAnyTransform) return 1;
 
   const corners: Array<[number, number]> = [
@@ -1551,8 +1586,9 @@ export function computeCameraSafeBgPad(params: {
   for (let di = 0; di < depthFactors.length; di++) {
     const df = depthFactors[di];
     const tx = offsetX + orbitBase * df;
-    const ty = offsetY + tiltBase * df;
+    const ty = offsetY + tiltBase * df + pitchShift * (1 - df) * 0.45;
     const skew = skewBase * df;
+    const pitchScaleY = Math.max(0.85, 1 + clamp(-pitchDegVal / 220, -0.08, 0.08) * df);
     for (let ci = 0; ci < 4; ci++) {
       const rx = corners[ci][0] - tx;
       const ry = corners[ci][1] - ty;
@@ -1561,7 +1597,7 @@ export function computeCameraSafeBgPad(params: {
       const uy = -rx * sinR + ry * cosR;
       // Inverse horizontal shear (x' = x + skew * y => x = x' - skew * y)
       const lx = ux - skew * uy;
-      const ly = uy;
+      const ly = uy / pitchScaleY;
       if (lx < 0) required = Math.max(required, lx / negPivotX);
       else if (lx > 0) required = Math.max(required, lx / posPivotX);
       if (ly < 0) required = Math.max(required, ly / negPivotY);
@@ -1725,14 +1761,35 @@ export function computeCinematicCameraFrame(params: {
   const driftY = isStaticCamera
     ? 0
     : (Math.cos(globalSec * 0.61 + 0.5) * 0.7 + Math.sin(globalSec * 1.19) * 0.3) * height * 0.0028;
-  const driftRollRad = isStaticCamera
+  const explicitShakeSpec =
+    (shot as { shake?: BlueprintAddonCameraShake }).shake ??
+    (camObj as { shake?: BlueprintAddonCameraShake } | undefined)?.shake;
+  const explicitShake = explicitShakeSpec
+    ? runAddonSafe('cameraLensShake', () => computeCameraShakeOffset(explicitShakeSpec, sceneProgress, globalSec), { x: 0, y: 0, rotRad: 0 }) || { x: 0, y: 0, rotRad: 0 }
+    : null;
+  const handheldSpec =
+    (shot as { handheld?: CameraHandheldSpec }).handheld ??
+    (camObj as { handheld?: CameraHandheldSpec } | undefined)?.handheld;
+  const handheldOffset = handheldSpec
+    ? runAddonSafe('cameraHandheldSway', () => computeHandheldSwayOffset(handheldSpec, globalSec), { x: 0, y: 0, rotRad: 0 }) || { x: 0, y: 0, rotRad: 0 }
+    : null;
+  const handheldRollRad = handheldOffset ? handheldOffset.rotRad : 0;
+  const driftRollRad = (isStaticCamera
     ? 0
-    : Math.sin(globalSec * 0.53 + 0.9) * ((0.14 * Math.PI) / 180);
+    : Math.sin(globalSec * 0.53 + 0.9) * ((0.14 * Math.PI) / 180)) +
+    (explicitShake ? explicitShake.rotRad : 0) +
+    handheldRollRad;
   // Deterministic lightning strike camera-shake jolt (damped 4-10px micro-impulse)
   const lightningStrikeState =
     shot.ambientEffect === 'lightning' ? computeLightningStrikeState(globalSec) : null;
-  const strikeShakeX = lightningStrikeState ? lightningStrikeState.shakeX : 0;
-  const strikeShakeY = lightningStrikeState ? lightningStrikeState.shakeY : 0;
+  const strikeShakeX =
+    (lightningStrikeState ? lightningStrikeState.shakeX : 0) +
+    (explicitShake ? explicitShake.x : 0) +
+    (handheldOffset ? handheldOffset.x : 0);
+  const strikeShakeY =
+    (lightningStrikeState ? lightningStrikeState.shakeY : 0) +
+    (explicitShake ? explicitShake.y : 0) +
+    (handheldOffset ? handheldOffset.y : 0);
 
   // Angle preset defaults for 2.5D pitch / roll / orbit
   const presetPitchDeg =
@@ -1954,6 +2011,8 @@ export function computeCinematicCameraFrame(params: {
       perspectiveSkewX,
       orbitParallaxX,
       tiltParallaxY,
+      horizonShiftPx: lerp(prevEnd.horizonShiftPx, curFrame.horizonShiftPx),
+      pitchDeg: lerp(prevEnd.pitchDeg, curFrame.pitchDeg),
     });
     return {
       ...curFrame,
@@ -2039,10 +2098,20 @@ export function computeCinematicCameraFrame(params: {
           kf.coordMode === 'percent' || kf.coordMode === 'normalized'
             ? kf.coordMode
             : shotCoordMode;
+        const resolvedKfX = resolveCameraKeyframeTargetPercent(kf.x ?? kf.targetX ?? kf.orbitTargetX, targetX, kfCoordMode);
+        const resolvedKfY = resolveCameraKeyframeTargetPercent(kf.y ?? kf.targetY ?? kf.orbitTargetY, 50, kfCoordMode);
+        const rawLookX = kf.targetX ?? kf.orbitTargetX;
+        const rawLookY = kf.targetY ?? kf.orbitTargetY;
+        const hasDistinctLookTarget =
+          (typeof kf.x === 'number' && Number.isFinite(kf.x) && typeof rawLookX === 'number' && Number.isFinite(rawLookX)) ||
+          (typeof kf.y === 'number' && Number.isFinite(kf.y) && typeof rawLookY === 'number' && Number.isFinite(rawLookY));
         return {
           t: normT,
-          x: resolveCameraKeyframeTargetPercent(kf.x ?? kf.targetX ?? kf.orbitTargetX, targetX, kfCoordMode),
-          y: resolveCameraKeyframeTargetPercent(kf.y ?? kf.targetY ?? kf.orbitTargetY, 50, kfCoordMode),
+          x: resolvedKfX,
+          y: resolvedKfY,
+          lookTargetX: resolveCameraKeyframeTargetPercent(rawLookX, resolvedKfX, kfCoordMode),
+          lookTargetY: resolveCameraKeyframeTargetPercent(rawLookY, resolvedKfY, kfCoordMode),
+          hasDistinctLookTarget,
           zoom: typeof kf.zoom === 'number' && Number.isFinite(kf.zoom) ? clamp(kf.zoom, 0.6, 3.5) : 1.0,
           rotationDeg: kfRoll,
           pitchDeg: kfPitch,
@@ -2052,6 +2121,8 @@ export function computeCinematicCameraFrame(params: {
           hasExplicitKfOrbitField,
           tiltDeg: kfTilt,
           easing: kf.easing || effectiveEasing,
+          cubicBezier: kf.cubicBezier,
+          spring: kf.spring,
         };
       })
       .filter((k): k is NonNullable<typeof k> => Boolean(k))
@@ -2094,9 +2165,16 @@ export function computeCinematicCameraFrame(params: {
       }
       const segSpan = Math.max(0.0001, kfB.t - kfA.t);
       const localU = kfA === kfB ? 0 : clamp((pNorm - kfA.t) / segSpan, 0, 1);
-      const baseSegEased = clamp(evaluateBlueprintEasing(localU, kfB.easing || effectiveEasing), 0, 1);
+      const hasCustomSegEasing =
+        Boolean(kfB.cubicBezier || kfA.cubicBezier || kfB.spring || kfA.spring);
+      const baseSegEased = evaluateCameraSegmentEasing(
+        localU,
+        kfB,
+        kfA,
+        (u, e) => evaluateBlueprintEasing(u, (e as BlueprintMotionEasing) || effectiveEasing),
+      );
       const segEased =
-        cameraSmoothing > 0 && sortedKfs.length === 2
+        !hasCustomSegEasing && cameraSmoothing > 0 && sortedKfs.length === 2
           ? clamp(
               baseSegEased * (1 - cameraSmoothing) +
                 evaluateCriticallyDampedStep(localU, cameraSmoothing) * cameraSmoothing,
@@ -2116,20 +2194,41 @@ export function computeCinematicCameraFrame(params: {
         const splineVal = evalCatmullRomSegment(p0, p1, p2, p3, localU);
         return linVal * (1 - cameraSmoothing) + splineVal * cameraSmoothing;
       };
-      const curX = smoothField((k) => k.x, kfA.x + (kfB.x - kfA.x) * segEased);
-      const curY = smoothField((k) => k.y, kfA.y + (kfB.y - kfA.y) * segEased);
+      const curX = clamp(smoothField((k) => k.x, kfA.x + (kfB.x - kfA.x) * segEased), 0, 100);
+      const curY = clamp(smoothField((k) => k.y, kfA.y + (kfB.y - kfA.y) * segEased), 0, 100);
+      const curLookTargetX = clamp(
+        smoothField((k) => k.lookTargetX, kfA.lookTargetX + (kfB.lookTargetX - kfA.lookTargetX) * segEased),
+        0,
+        100,
+      );
+      const curLookTargetY = clamp(
+        smoothField((k) => k.lookTargetY, kfA.lookTargetY + (kfB.lookTargetY - kfA.lookTargetY) * segEased),
+        0,
+        100,
+      );
+      const useBlendedLookTarget = kfA.hasDistinctLookTarget || kfB.hasDistinctLookTarget;
+      const focusCenterX = useBlendedLookTarget ? curX * 0.6 + curLookTargetX * 0.4 : curX;
+      const focusCenterY = useBlendedLookTarget ? curY * 0.6 + curLookTargetY * 0.4 : curY;
       const stageScale = clamp(
         smoothField((k) => k.zoom, kfA.zoom + (kfB.zoom - kfA.zoom) * segEased),
         0.6,
         3.5,
       );
-      const rotDeg = smoothField(
-        (k) => k.rotationDeg,
-        kfA.rotationDeg + (kfB.rotationDeg - kfA.rotationDeg) * segEased,
+      const rotDeg = clamp(
+        smoothField(
+          (k) => k.rotationDeg,
+          kfA.rotationDeg + (kfB.rotationDeg - kfA.rotationDeg) * segEased,
+        ),
+        -18,
+        18,
       );
-      const curPitchDeg = smoothField(
-        (k) => k.pitchDeg,
-        kfA.pitchDeg + (kfB.pitchDeg - kfA.pitchDeg) * segEased,
+      const curPitchDeg = clamp(
+        smoothField(
+          (k) => k.pitchDeg,
+          kfA.pitchDeg + (kfB.pitchDeg - kfA.pitchDeg) * segEased,
+        ),
+        -45,
+        60,
       );
       const segStartOrbit =
         isAtEndBoundary && kfB.toOrbitDeg !== undefined
@@ -2142,10 +2241,14 @@ export function computeCinematicCameraFrame(params: {
         (kfA.fromOrbitDeg !== undefined && !kfB.hasExplicitKfOrbitField && kfB.toOrbitDeg === undefined
           ? kfA.fromOrbitDeg + 360
           : kfB.orbitDeg);
-      const curOrbitDeg = segStartOrbit + (segEndOrbit - segStartOrbit) * segEased;
-      const curTiltDeg = smoothField(
-        (k) => k.tiltDeg,
-        kfA.tiltDeg + (kfB.tiltDeg - kfA.tiltDeg) * segEased,
+      const curOrbitDeg = clamp(segStartOrbit + (segEndOrbit - segStartOrbit) * segEased, -360, 360);
+      const curTiltDeg = clamp(
+        smoothField(
+          (k) => k.tiltDeg,
+          kfA.tiltDeg + (kfB.tiltDeg - kfA.tiltDeg) * segEased,
+        ),
+        -30,
+        30,
       );
       const velDx = (kfA.x - kfB.x) * 0.04 + (segEndOrbit - segStartOrbit) * 0.03;
       const velDy = (kfA.y - kfB.y) * 0.04 + (kfB.tiltDeg - kfA.tiltDeg) * 0.03;
@@ -2155,18 +2258,19 @@ export function computeCinematicCameraFrame(params: {
       const hasExplicitMove = Boolean(shot.cameraMove || camObj?.cameraMove || camObj?.move);
       const kfDriftX = hasExplicitMove ? driftX : 0;
       const kfDriftY = hasExplicitMove ? driftY : 0;
-      const kfDriftRollRad = hasExplicitMove ? driftRollRad : 0;
-      const rotationRad = (rotDeg * Math.PI) / 180 + (Math.abs(rotDeg) > 0.01 ? 0 : kfDriftRollRad);
+      const kfDriftRollRad = hasExplicitMove ? driftRollRad - handheldRollRad : 0;
+      const rotationRad =
+        (rotDeg * Math.PI) / 180 + (Math.abs(rotDeg) > 0.01 ? 0 : kfDriftRollRad) + handheldRollRad;
       const rotBgPad = computeRotationSafeBgPad(width, height, rotationRad);
       const upperFocusBlend =
-        stageScale >= 1.25 && curY <= 48 && shot.hideHud !== true
+        stageScale >= 1.25 && focusCenterY <= 48 && shot.hideHud !== true
           ? clamp((stageScale - 1.2) / 0.75, 0, 1)
           : 0;
       const targetScreenYPct = 50 - upperFocusBlend * (shot.hideCaption === true ? 4 : 8.5);
-      const focusShiftX = ((50 - curX) / 100) * width * stageScale;
+      const focusShiftX = ((50 - focusCenterX) / 100) * width * stageScale;
       const focusShiftY =
         ((targetScreenYPct - 50) / 100) * height +
-        ((50 - curY) / 100) * height * stageScale -
+        ((50 - focusCenterY) / 100) * height * stageScale -
         fx25d.tiltParallaxY * upperFocusBlend * 0.65;
       const hasDutchZoomTilt =
         stageScale >= 1.18 &&
@@ -2192,12 +2296,29 @@ export function computeCinematicCameraFrame(params: {
         perspectiveSkewX: fx25d.perspectiveSkewX,
         orbitParallaxX: fx25d.orbitParallaxX,
         tiltParallaxY: fx25d.tiltParallaxY,
+        horizonShiftPx: fx25d.horizonShiftPx,
+        pitchDeg: fx25d.pitchDeg,
       });
       const bgScale = Math.max(
         1.04 * rotBgPad * fx25d.orbitBgPad,
         stageScale * rotBgPad * fx25d.orbitBgPad,
         unifiedCornerPad,
       );
+
+      const rawBaseDof =
+        (shot.depthOfField && typeof shot.depthOfField === 'object' ? shot.depthOfField : undefined) ??
+        (camObj?.depthOfField && typeof camObj.depthOfField === 'object' ? camObj.depthOfField : undefined);
+      const rackFocus = hasCameraRigAddon(handheldSpec, rawKeyframes)
+        ? evaluateCameraRackFocus(
+            rawKeyframes,
+            sceneProgress,
+            (u, e) => evaluateBlueprintEasing(u, (e as BlueprintMotionEasing) || effectiveEasing),
+            {
+              focalY: (rawBaseDof as { focalY?: number } | undefined)?.focalY ?? camObj?.focalY ?? camObj?.focusY,
+              blurAmount: (rawBaseDof as { blurAmount?: number } | undefined)?.blurAmount ?? camObj?.blurAmount,
+            },
+          )
+        : null;
 
       return maybeApplyCarryFromPrevShot({
         bgScale,
@@ -2217,8 +2338,9 @@ export function computeCinematicCameraFrame(params: {
         isLowAngle: angle === 'low_angle' || angle === 'low_angle_hero',
         isCloseUp: angle === 'close_up' || stageScale >= 1.2,
         hasCameraKeyframes: true,
-        targetX: curX,
-        targetY: curY,
+        targetX: curLookTargetX,
+        targetY: curLookTargetY,
+        ...(rackFocus ? { dofFocalY: rackFocus.focalY, dofBlurAmount: rackFocus.blurAmount } : {}),
         ...fx25d,
       });
     }
@@ -2268,6 +2390,8 @@ export function computeCinematicCameraFrame(params: {
       perspectiveSkewX: fx25d.perspectiveSkewX,
       orbitParallaxX: fx25d.orbitParallaxX,
       tiltParallaxY: fx25d.tiltParallaxY,
+      horizonShiftPx: fx25d.horizonShiftPx,
+      pitchDeg: fx25d.pitchDeg,
     });
     const paddedBgScale = Math.max(bgScale, bgScale * fx25d.orbitBgPad, unifiedCornerPad);
 
@@ -2580,6 +2704,8 @@ export function computeCinematicCameraFrame(params: {
     perspectiveSkewX: fx25d.perspectiveSkewX,
     orbitParallaxX: fx25d.orbitParallaxX,
     tiltParallaxY: fx25d.tiltParallaxY,
+    horizonShiftPx: fx25d.horizonShiftPx,
+    pitchDeg: fx25d.pitchDeg,
   });
   const panMarginPad = 1 + Math.max(Math.abs(offsetX) / Math.max(1, width), Math.abs(offsetY) / Math.max(1, height)) * 2.15;
   bgScale = Math.max(bgScale, isPureStaticBg ? 1.0 : panMarginPad, unifiedCornerPad);
@@ -2705,6 +2831,8 @@ export function refineCloseUpCameraFrameForSubjectHead(params: {
       perspectiveSkewX: frame.perspectiveSkewX,
       orbitParallaxX: frame.orbitParallaxX,
       tiltParallaxY: frame.tiltParallaxY,
+      horizonShiftPx: frame.horizonShiftPx,
+      pitchDeg: frame.pitchDeg,
     }),
   );
 
@@ -2733,14 +2861,16 @@ export function applyCinematicCameraTransform(
   const orbX = (frame.orbitParallaxX || 0) * depthFactor;
   const tltY = (frame.tiltParallaxY || 0) * depthFactor;
   const skewX = (frame.perspectiveSkewX || 0) * depthFactor;
-  ctx.translate(frame.pivotX + frame.offsetX + orbX, frame.pivotY + frame.offsetY + tltY);
+  const pitchOffsetY = (frame.horizonShiftPx || 0) * (1 - depthFactor) * 0.45;
+  const pitchScaleY = 1 + clamp(-(frame.pitchDeg || 0) / 220, -0.08, 0.08) * depthFactor;
+  ctx.translate(frame.pivotX + frame.offsetX + orbX, frame.pivotY + frame.offsetY + tltY + pitchOffsetY);
   if (Math.abs(frame.rotationRad) > 0.0001) {
     ctx.rotate(frame.rotationRad);
   }
   if (Math.abs(skewX) > 0.0005) {
     ctx.transform(1, 0, skewX, 1, 0, 0);
   }
-  ctx.scale(s, s);
+  ctx.scale(s, s * pitchScaleY);
   ctx.translate(-frame.pivotX, -frame.pivotY);
 }
 
@@ -7161,6 +7291,20 @@ export function drawBlueprintParticleEmitters(
     const em = emitters[eIdx];
     const norm = normalizeParticleEmitterSpec(em, width, height);
     if (norm.layer !== targetLayer) continue;
+    if (hasExtendedParticleEmitterAddon(em)) {
+      if (
+        drawExtendedParticleEmitter(ctx, {
+          emitter: em,
+          emitterIndex: eIdx,
+          width,
+          height,
+          globalSec,
+          accent,
+          opacityMultiplier,
+          headerAlphaAtten,
+        })
+      ) continue;
+    }
 
     const rawCount = Math.max(1, Math.min(200, Math.round(em.count ?? em.rate ?? 18)));
     const count =

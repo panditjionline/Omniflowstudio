@@ -10,6 +10,10 @@
 
 import { STUDIO_REMIX_SAFE_DEFAULTS } from '../data/creatorPresets';
 import {
+  normalizeBlueprintAddons,
+  runAddonSafe,
+} from './addons/addonRegistry';
+import {
   CLIP_TO_PREVIOUS_SUPPORTED_KINDS,
   isClipToPreviousSupportedKind,
   normalizeBlueprintBlendMode,
@@ -373,6 +377,7 @@ export interface AiBuilderContractSpec {
     particleEmitters: string;
     waterlineGrounding: string;
   };
+  optionalAddons?: Record<string, unknown>;
   minimalExample: Record<string, unknown>;
 }
 
@@ -688,6 +693,49 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       optionalCameraControls: string;
       optionalSpriteSheet: string;
       optionalPerspectiveRoad: string;
+    },
+    optionalAddons: {
+      status: 'optional_opt_in_addon_layer',
+      safetyNote:
+        '100% backward compatible with v4/v5 blueprints. Legacy shots that omit these keys skip all add-on modules automatically, and runtime errors are isolated per add-on.',
+      featureFlags: 'addons?: { universalKeyframes?: boolean, weatherParticles?: boolean, cameraLensRig?: boolean, colorGrading?: boolean, webgl3d?: boolean }',
+      engineLayer: 'engineLayer?: "2d" | "webgl_3d" (default "2d"; "webgl_3d" enables opt-in lazy-loaded Three.js background layer)',
+      universalKeyframesPlus: {
+        status: 'active',
+        appliesTo: 'backgroundShapes[], props[], characters[], customShapes[] keyframes[]',
+        properties: {
+          blur: 'number (0..8)',
+          fill: 'string (CSS hex/color)',
+          strokeWidth: 'number (0..40)',
+          clipProgress: 'number (0..1 reveal)',
+          shadowBlur: 'number (0..18)',
+          cubicBezier: '[x1, y1, x2, y2] (x in 0..1, y in -2..2)',
+          spring: '{ stiffness: 1..1000, damping: 0.1..200, mass: 0.1..50 }',
+        },
+      },
+      particleEmittersPlus: {
+        status: 'active',
+        schema: 'shape?: "line" | "circle" | "polygon" | "glow", vx?, vy?, gravity?, turbulence? (0..2), trailLength? (0..80)',
+      },
+      cameraLensRig: {
+        status: 'active',
+        handheld: 'handheld?: { amp: 0..24, freq: 0.05..3.0 } (organic breathing sway, separate from impact shake)',
+        shake: 'shake?: { amp: 0..40, freq: 0..30, startT: 0..1, endT: 0..1 } (shot or shot.camera)',
+        depthOfField: 'depthOfField?: { focalY?: 0..1, blurAmount?: 0..6 } (preserves existing { focusZ, blurPx })',
+        cameraKeyframes: 'x (0..100), y (0..100), zoom (0.6..3.5), pitchDeg (-45..60), rollDeg (-18..18), orbitDeg (-360..360), targetX (0..100), targetY (0..100), focusY/focalY (0..1), blurAmount (0..6), cubicBezier, spring',
+      },
+      colorGrading: {
+        status: 'active',
+        schema: '{ contrast?: 0.2..2.5, saturation?: 0..2.5, brightness?: 0.2..2.5, vignette?: 0..1, tintHex?: "#RRGGBB", tintOpacity?: 0..0.6 }',
+      },
+      webgl3d: {
+        status: 'active',
+        schema: 'webgl3d?: { resolutionScale?: 0.4..0.75, meshes?: [{ id?, parentId?, pivotOffset?, kind?: "mesh"|"group", geometry?: "box"|"sphere"|"plane"|"cylinder"|"cone"|"torus"|"icosahedron"|"capsule", size?, width?, height?, depth?, radius?, radiusTop?, radiusBottom?, length?, tube?, position?, rotationDeg?, scale?, materialId?, material?, spinDegPerSec?, keyframes?: [{ t, position?, rotationDeg?, scale?, opacity?, color?, easing?, cubicBezier?, spring? }] }], lights?: [], materials?: [{ id?, color?, roughness?, metalness?, clearCoat?, displacementMap?, opacity? }], volumetricFog?, hdriSky?, planarReflection? }',
+        primitives: 'box | sphere | plane | cylinder | cone | torus | icosahedron | capsule (named dimension args width/height/depth/radius/radiusTop/radiusBottom/length/tube override size)',
+        hierarchy: 'parentId links child pivot group to parent id (max depth 12; orphans, self-parents, and cycles fall back safely to root scene); pivotOffset rotates around joint anchor; kind: "group" creates empty transform node',
+        keyframes: 'Max 32 deterministic keyframes per mesh (position, rotationDeg, scale, opacity, color, easing, cubicBezier, spring) driven by sceneProgress',
+        mobileNote: 'Lazy-loaded dual-canvas WebGL background (capped 0.75x on 1080p); max 64 meshes, 6 lights, 24 materials; zero bundle impact on 2D blueprints.',
+      },
     },
     minimalExample: {
       shotId: 'shot_1',
@@ -1611,7 +1659,11 @@ export function normalizeBlueprint<T = unknown>(
     }
   }
 
-  return root as T;
+  return runAddonSafe(
+    'normalizeBlueprintAddons',
+    () => normalizeBlueprintAddons(root),
+    root,
+  ) as T;
 }
 
 export type BlueprintDiagnosticSeverity = 'error' | 'warning' | 'autofix';

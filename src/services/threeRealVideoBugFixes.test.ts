@@ -233,8 +233,8 @@ test('Bug 1 regression: granular thigh -> shin -> foot renders connected during 
 
   // Verify the strict lock flags in source so no loose 8px/4.5px gap escape hatch returns
   const engineSrc = readFileSync('src/services/blueprint2dSceneEngine.ts', 'utf8');
-  assert.ok(engineSrc.includes('const weldShinToKnee = thighShapes.length > 0 && shinShapes.length > 0 && shinGap > 0.25;'));
-  assert.ok(engineSrc.includes('const weldFootToAnkle = hasFootParent && footShapes.length > 0 && footGap > 0.25;'));
+  assert.ok(engineSrc.includes('const weldShinToKnee = !strictCustomRig && thighShapes.length > 0 && shinShapes.length > 0 && shinGap > 0.25;'));
+  assert.ok(engineSrc.includes('const weldFootToAnkle = !strictCustomRig && hasFootParent && footShapes.length > 0 && footGap > 0.25;'));
   assert.ok(ops.length > 0, 'Expected character draw operations');
 });
 
@@ -583,14 +583,14 @@ test('Audit regression: arm/elbow/hand lock, leg anchor lock, volumetric_25d sof
   const studioSrc = readFileSync('src/components/media/CreatorRenderStudio.tsx', 'utf8');
 
   // Arm/elbow/hand tight socket locks & softened joint cap stroke
-  assert.ok(engineSrc.includes('const weldForeToElbow = upperShapes.length > 0 && forearmShapes.length > 0 && foreGap > 0.25;'));
-  assert.ok(engineSrc.includes('const weldHandToWrist = hasHandParent && handGap > 0.25;'));
+  assert.ok(engineSrc.includes('const weldForeToElbow = !strictCustomRig && upperShapes.length > 0 && forearmShapes.length > 0 && foreGap > 0.25;'));
+  assert.ok(engineSrc.includes('const weldHandToWrist = !strictCustomRig && hasHandParent && handGap > 0.25;'));
   assert.ok(engineSrc.includes("resolveLimbJointCenterEndpoint(upperShapes, 'bottom', px, py, 1.5)"));
   assert.ok(engineSrc.includes('capStrokeW * 1.15'));
 
   // Leg post-weld shin centerline anchor & tight foot lock
   assert.ok(engineSrc.includes("resolveLimbJointCenterEndpoint(shinShapes, 'bottom', weldShinToKnee ? shinOriginX : spx, weldShinToKnee ? shinOriginY : spy, 1.5)"));
-  assert.ok(engineSrc.includes('hasExplicitFootPivot && rawFootGap <= 0.5'));
+  assert.ok(engineSrc.includes('hasExplicitFootPivot && (strictCustomRig || rawFootGap <= 0.5)'));
 
   // Smooth multi-stop two-tone shadow terminator (no abrupt 0.40 -> 0.54 step)
   assert.ok(fxSrc.includes('shadGrad.addColorStop(0.28, sixDigitHexToRgba(lighting.twoToneColor, shadowAlpha * 0.08));'));

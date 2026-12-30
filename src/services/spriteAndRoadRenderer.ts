@@ -219,6 +219,7 @@ export function projectRoadPoint(
   config: PerspectiveRoadConfig,
   width: number,
   height: number,
+  cameraOffset?: { horizonShiftPx?: number; orbitDeg?: number },
 ): ProjectedRoadPoint {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
@@ -230,14 +231,23 @@ export function projectRoadPoint(
 
   // Non-linear perspective curve compresses distant horizon bands naturally while anchoring z=0..1 cleanly
   const p = Math.pow(cz, 1.65);
-  const horizonYpx = horizonFrac * safeH;
+  const horizonShiftPx =
+    cameraOffset && typeof cameraOffset.horizonShiftPx === 'number' && Number.isFinite(cameraOffset.horizonShiftPx)
+      ? clamp(cameraOffset.horizonShiftPx, -safeH * 0.25, safeH * 0.25)
+      : 0;
+  const orbitDeg =
+    cameraOffset && typeof cameraOffset.orbitDeg === 'number' && Number.isFinite(cameraOffset.orbitDeg)
+      ? cameraOffset.orbitDeg
+      : 0;
+  const horizonYpx = horizonFrac * safeH + horizonShiftPx;
   const y = horizonYpx + (safeH - horizonYpx) * p;
   const widthBottomPx = roadBottomFrac * safeW;
   const widthTopPx = roadTopFrac * safeW;
   const halfWidth = (widthTopPx + (widthBottomPx - widthTopPx) * p) * 0.5;
   const invP = 1 - p;
+  const orbitShiftPx = orbitDeg !== 0 ? Math.sin((orbitDeg * Math.PI) / 180) * invP * safeW * 0.22 : 0;
   const curveOffset = curve * invP * invP * safeW * 0.35;
-  const centerX = safeW * 0.5 + curveOffset;
+  const centerX = safeW * 0.5 + curveOffset + orbitShiftPx;
   const x = centerX + laneOffset * halfWidth;
 
   return {
@@ -283,6 +293,7 @@ export function drawPerspectiveRoad(
   width: number,
   height: number,
   elapsedSec: number,
+  cameraOffset?: { horizonShiftPx?: number; orbitDeg?: number },
 ): { segments: number } {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
@@ -317,10 +328,10 @@ export function drawPerspectiveRoad(
     const z0 = rawZ0;
     const z1 = rawZ1;
 
-    const pFarL = projectRoadPoint(z0, -1, config, safeW, safeH);
-    const pFarR = projectRoadPoint(z0, 1, config, safeW, safeH);
-    const pNearL = projectRoadPoint(z1, -1, config, safeW, safeH);
-    const pNearR = projectRoadPoint(z1, 1, config, safeW, safeH);
+    const pFarL = projectRoadPoint(z0, -1, config, safeW, safeH, cameraOffset);
+    const pFarR = projectRoadPoint(z0, 1, config, safeW, safeH, cameraOffset);
+    const pNearL = projectRoadPoint(z1, -1, config, safeW, safeH, cameraOffset);
+    const pNearR = projectRoadPoint(z1, 1, config, safeW, safeH, cameraOffset);
 
     // Band parity scrolls smoothly through depth buckets so stripes & shoulders move toward viewer
     const depthSlot = (i - Math.floor(scrollPhase * segments) + segments * 4) % 2;

@@ -12,6 +12,27 @@
 
 import { DriverFrameOutput } from './animationDriverRegistry';
 import {
+  BlueprintAddonColorGrading,
+  BlueprintAddonDof,
+  runAddonSafe,
+} from './addons/addonRegistry';
+import {
+  applyExtendedCanvasEffects,
+  evaluateExtendedKeyframeProps,
+  hasExtendedKeyframeProps,
+} from './addons/universalKeyframeAddon';
+import {
+  applyColorGradingAddon,
+  applyDepthOfFieldBandMask,
+  normalizeCssColorToHex6,
+} from './addons/weatherLensGradeAddon';
+import {
+  drawWebgl3dLayerIfReady,
+  ensureWebgl3dPreloadedForShots,
+  getWebgl3dFallbackBackgroundHex,
+  isWebgl3dShot,
+} from './addons/webgl3dLayerAddon';
+import {
   BlueprintDecodedImage,
   beginBlueprintImageFrame,
   endBlueprintImageFrame,
@@ -619,9 +640,16 @@ export async function preloadBlueprintShotWindow(
   activeShotIndex: number,
   options?: { awaitActive?: boolean },
 ): Promise<void> {
-  if (!storyboard || (typeof Image === 'undefined' && typeof createImageBitmap === 'undefined')) return;
+  if (!storyboard) return;
   const totalShots = storyboard.scenes?.length || 0;
   if (totalShots === 0) return;
+  const bpShotsForWebgl = storyboard.scenes
+    .map((sc) => sc?.customAnim?.blueprintShot)
+    .filter((s): s is BlueprintShotSpec => Boolean(s));
+  if (bpShotsForWebgl.length > 0) {
+    await ensureWebgl3dPreloadedForShots(bpShotsForWebgl);
+  }
+  if (typeof Image === 'undefined' && typeof createImageBitmap === 'undefined') return;
   const safeIdx = Math.max(0, Math.min(totalShots - 1, Math.floor(activeShotIndex)));
   const awaitActive = options?.awaitActive !== false;
 
@@ -5386,6 +5414,23 @@ export function softenHighShapeSecondaryDecor(
  * (`left_thigh`, `left_shin`, `left_foot`, `right_thigh`, `right_shin`, `right_foot`,
  *  `left_upper_arm`, `left_forearm`, `left_hand`, `right_upper_arm`, `right_forearm`, `right_hand`).
  */
+/**
+ * Canonical unpivoted joint-center fallback insets shared between
+ * `computeGranularLimbPivot()` and `resolveCustomArmShoulderPivot()`.
+ * Explicit `pivotX`/`pivotY` always take priority over this fallback.
+ */
+export function computeCanonicalUpperArmPivotInset(
+  w: number,
+  h: number,
+): { insetX: number; insetY: number } {
+  const safeW = Math.max(1, Number.isFinite(w) ? w : 1);
+  const safeH = Math.max(1, Number.isFinite(h) ? h : 1);
+  return {
+    insetX: Math.min(safeW * 0.2, 5),
+    insetY: Math.min(safeW * 0.45, Math.min(safeH * 0.24, 6.5)),
+  };
+}
+
 export function computeGranularLimbPivot(
   granularRole: string,
   bounds: { minX: number; maxX: number; minY: number; maxY: number },
@@ -5394,6 +5439,7 @@ export function computeGranularLimbPivot(
   const cx = (bounds.minX + bounds.maxX) * 0.5;
   const w = Math.max(1, bounds.maxX - bounds.minX);
   const h = Math.max(1, bounds.maxY - bounds.minY);
+  const armInset = computeCanonicalUpperArmPivotInset(w, h);
   switch (role) {
     case 'left_thigh':
     case 'right_thigh':
@@ -5405,9 +5451,9 @@ export function computeGranularLimbPivot(
     case 'right_foot':
       return [cx, bounds.minY + h * 0.16];
     case 'left_upper_arm':
-      return [bounds.maxX - Math.min(w * 0.22, 6), bounds.minY + h * 0.14];
+      return [bounds.maxX - armInset.insetX, bounds.minY + armInset.insetY];
     case 'right_upper_arm':
-      return [bounds.minX + Math.min(w * 0.22, 6), bounds.minY + h * 0.14];
+      return [bounds.minX + armInset.insetX, bounds.minY + armInset.insetY];
     case 'left_forearm':
       return [bounds.maxX - Math.min(w * 0.24, 5), bounds.minY + h * 0.14];
     case 'right_forearm':
@@ -10729,7 +10775,13 @@ function drawBlueprintCharacter2D(
       waveSpeed: waterSubmersion.waveSpeed,
       mode: 'walk_on_water',
     });
-  } else if (!isInWaterRender && !isFloatingOrFlying && (jumpState.active || !hasAirborneTravel || (shadowOpacity ?? 0) > 0.05)) {
+  } else if (
+    !spec.suppressShadow &&
+    !spec.strictCustomRig &&
+    !isInWaterRender &&
+    !isFloatingOrFlying &&
+    (jumpState.active || !hasAirborneTravel || (shadowOpacity ?? 0) > 0.05)
+  ) {
     drawStudioGroundContactShadow(ctx, {
       x: cx + shadowOffsetX,
       footY: shadowBaseY + 1.8,
@@ -10792,7 +10844,12 @@ function drawBlueprintCharacter2D(
   const isArticulatedCustomUniformScale =
     (artStyle === 'custom' || hasArticulatedCustomRigShapes(spec)) &&
     Boolean(charMultiView.shapes && charMultiView.shapes.length > 0) &&
-    (isWalking || isRunningAction || isSideProfile || isThreeQuarterFacing || charMultiView.usesAuthoredSideView);
+    (isWalking ||
+      isRunningAction ||
+      isSideProfile ||
+      isThreeQuarterFacing ||
+      charMultiView.usesAuthoredSideView ||
+      Math.abs(spec.turnYaw ?? spec.turnDeg ?? 0) > 0.5);
   const visualProfileBodyNarrow = isArticulatedCustomUniformScale
     ? 1
     : computeBoundedTurnBodyScaleX(profileBodyNarrow);
@@ -15881,7 +15938,7 @@ export function resolveEntityMultiViewShapes(
           : hasExplicitSideAngle ||
             ((entity.facing === 'left' || entity.facing === 'right') && !hasFrontOrCustomFace)),
   );
-  const mirrorLeft: 1 | -1 =
+  const rawMirrorLeft: 1 | -1 =
     effectiveOrbitYaw !== undefined
       ? effectiveOrbitYaw > 225 && effectiveOrbitYaw < 315
         ? -1
@@ -15891,6 +15948,10 @@ export function resolveEntityMultiViewShapes(
           (wantSide && !entity.facing && yaw === undefined && opts?.travelDir === -1)
         ? -1
         : 1;
+  const authoredSideIsLeft =
+    (entity as { authoredSideFacing?: string }).authoredSideFacing === 'left';
+  const mirrorLeft: 1 | -1 =
+    wantSide && hasSide && authoredSideIsLeft ? ((rawMirrorLeft * -1) as 1 | -1) : rawMirrorLeft;
 
   // Narrow head-only delta patch merge ONLY when `views.back` has <=4 head/hair shapes without body/limb/wheel parts
   const isHeadOnlyBackDeltaPatch = (viewShapes: BlueprintCustomShape[], baseShapes?: BlueprintCustomShape[]): boolean => {
@@ -16129,6 +16190,12 @@ export interface EntityKeyframeState {
   scaleY?: number;
   rotationDeg: number;
   opacity: number;
+  /** Optional Phase 2 extended keyframe values (present only when authored) */
+  blur?: number;
+  fill?: string;
+  strokeWidth?: number;
+  clipProgress?: number;
+  shadowBlur?: number;
 }
 
 export interface WordTriggerContext {
@@ -16301,12 +16368,20 @@ export function evaluateKeyframes(
         b = valid[i + 1];
         const span = Math.max(0.0001, b.t - a.t);
         const rawU = (pNorm - a.t) / span;
-        u = evaluateBlueprintEasing(rawU, b.easing || a.easing || 'ease_in_out');
+        const segCubic = b.cubicBezier ?? a.cubicBezier;
+        const segSpring = b.spring ?? a.spring;
+        u =
+          segCubic !== undefined || segSpring !== undefined
+            ? evaluateBlueprintEasing(rawU, b.easing || a.easing || 'ease_in_out', {
+                ...(segCubic !== undefined ? { cubicBezier: segCubic } : {}),
+                ...(segSpring !== undefined ? { spring: segSpring } : {}),
+              })
+            : evaluateBlueprintEasing(rawU, b.easing || a.easing || 'ease_in_out');
         break;
       }
     }
   }
-  return {
+  const baseOut: EntityKeyframeState = {
     x: lerpNum(pick(a, 'x'), pick(b, 'x'), u),
     y: lerpNum(pick(a, 'y'), pick(b, 'y'), u),
     scale: Math.max(0, lerpNum(pick(a, 'scale'), pick(b, 'scale'), u)),
@@ -16315,6 +16390,37 @@ export function evaluateKeyframes(
     rotationDeg: lerpNum(pick(a, 'rotationDeg'), pick(b, 'rotationDeg'), u),
     opacity: Math.max(0, Math.min(1, lerpNum(pick(a, 'opacity'), pick(b, 'opacity'), u))),
   };
+  if (hasExtendedKeyframeProps(valid)) {
+    const ext = runAddonSafe(
+      'universalKeyframeProps',
+      () =>
+        evaluateExtendedKeyframeProps(
+          valid,
+          pNorm,
+          {
+            blur: baseState.blur,
+            fill: baseState.fill,
+            strokeWidth: baseState.strokeWidth,
+            clipProgress: baseState.clipProgress,
+            shadowBlur: baseState.shadowBlur,
+          },
+          (rawU, kfB, kfA) =>
+            evaluateBlueprintEasing(
+              rawU,
+              (kfB.easing || kfA.easing || 'ease_in_out') as Parameters<typeof evaluateBlueprintEasing>[1],
+            ),
+        ),
+      null,
+    );
+    if (ext) {
+      if (ext.blur !== undefined) baseOut.blur = ext.blur;
+      if (ext.fill !== undefined) baseOut.fill = ext.fill;
+      if (ext.strokeWidth !== undefined) baseOut.strokeWidth = ext.strokeWidth;
+      if (ext.clipProgress !== undefined) baseOut.clipProgress = ext.clipProgress;
+      if (ext.shadowBlur !== undefined) baseOut.shadowBlur = ext.shadowBlur;
+    }
+  }
+  return baseOut;
 }
 
 /**
@@ -16771,11 +16877,11 @@ export function resolveCustomArmShoulderPivot(
     }
     const w = Math.max(1, pMaxX - pMinX);
     const h = Math.max(1, pMaxY - pMinY);
-    const insetX = Math.min(w * 0.2, 5);
+    const { insetX, insetY } = computeCanonicalUpperArmPivotInset(w, h);
     const innerEdgeX = side < 0 ? pMaxX - insetX : pMinX + insetX;
     const clampedToTorso = Math.max(pMinX + insetX, Math.min(pMaxX - insetX, targetShoulderX));
     autoX = Math.abs(clampedToTorso - innerEdgeX) <= w * 0.42 ? clampedToTorso : innerEdgeX;
-    const shoulderCapY = pMinY + Math.min(w * 0.45, Math.min(h * 0.24, 6.5));
+    const shoulderCapY = pMinY + insetY;
     autoY =
       shoulderY >= pMinY && shoulderY <= pMinY + Math.min(h * 0.34, 10)
         ? shoulderY
@@ -19697,6 +19803,11 @@ function drawClampedCustomShapes(
           ...(s.scaleY !== undefined ? { scaleY: baseScaleYMul } : {}),
           rotationDeg: baseRotDeg,
           opacity: rawShapeOpacity,
+          ...(typeof s.fill === 'string' ? { fill: s.fill } : {}),
+          ...(typeof (s.lineWidth ?? s.strokeWidth) === 'number'
+            ? { strokeWidth: s.lineWidth ?? s.strokeWidth }
+            : {}),
+          ...(typeof s.shadowBlur === 'number' ? { shadowBlur: s.shadowBlur } : {}),
         })
       : null;
     const sx = kfState ? kfState.x : baseSx;
@@ -20214,11 +20325,13 @@ function drawClampedCustomShapes(
       typeof strokeScale === 'number' && Number.isFinite(strokeScale) && strokeScale > 0
         ? strokeScale
         : undefined;
-    if ((s.shadowBlur ?? 0) > 0) {
+    const effShapeShadowBlur =
+      typeof kfState?.shadowBlur === 'number' ? kfState.shadowBlur : s.shadowBlur ?? 0;
+    if (effShapeShadowBlur > 0) {
       ctx.shadowColor = safeShadowColor;
       // Dynamically tighten shadowBlur cap on heavy 20+ shape layers while keeping glow proportional across 270p..1080p
       ctx.shadowBlur = resolveMobileShadowBlurCap(
-        s.shadowBlur ?? 8,
+        effShapeShadowBlur,
         effShadowScale ?? dimScale,
         shapes.length,
         effShadowScale ?? 1,
@@ -20227,10 +20340,23 @@ function drawClampedCustomShapes(
       const defaultShadowOffY = isAmbientGlowBackdropShape(s) ? 0 : 3;
       ctx.shadowOffsetY = (s.shadowOffsetY ?? defaultShadowOffY) * (effShadowScale ?? dimScale);
     }
+    if (kfState && (kfState.blur !== undefined || kfState.clipProgress !== undefined)) {
+      const clipW = Math.max(Math.abs(wPx), rPx * 2, 16);
+      const clipH = Math.max(Math.abs(hPx), rPx * 2, 16);
+      const clipX = useTopLeftRectOrigin ? 0 : flameCenterDx - clipW * 0.5;
+      const clipY = useTopLeftRectOrigin ? 0 : flameCenterDy - clipH * 0.5;
+      applyExtendedCanvasEffects(
+        ctx,
+        { blur: kfState.blur, clipProgress: kfState.clipProgress },
+        { x: clipX, y: clipY, w: clipW, h: clipH },
+        effShadowScale ?? dimScale,
+      );
+    }
 
     // Container-only `clipMask: true` shapes without an explicit visible fill must ONLY clip their children
     // and never paint an opaque dark/accent bounding rectangle around creatures or portraits!
     const hasExplicitVisibleFill =
+      Boolean(kfState?.fill) ||
       Boolean(s.fillGradient || (s as unknown as { gradient?: unknown }).gradient) ||
       (typeof s.fill === 'object' && s.fill !== null) ||
       (typeof s.fill === 'string' &&
@@ -20240,8 +20366,11 @@ function drawClampedCustomShapes(
     const isClipOnlyContainer = Boolean(
       s.clipMask && Array.isArray(s.clipChildren) && s.clipChildren.length > 0 && !hasExplicitVisibleFill,
     );
+    const shapeWithKfFill: BlueprintCustomShape = kfState?.fill
+      ? ({ ...s, fill: kfState.fill, fillGradient: undefined, gradient: undefined } as BlueprintCustomShape)
+      : s;
     const shapeForFill = softenRadialHeadShapeForVolumetric(
-      s,
+      shapeWithKfFill,
       Boolean(enforceEntityPolish && volumetricOpts?.enabled),
     );
     const fillStyle = isClipOnlyContainer
@@ -20394,7 +20523,8 @@ function drawClampedCustomShapes(
         : 1;
     const volOrbitDeg = effVolOpts?.orbitDeg ?? cameraOrbitDeg ?? 0;
     const volPitchDeg = effVolOpts?.pitchDeg ?? cameraPitchDeg ?? 0;
-    const rawStrokeW = s.lineWidth ?? s.strokeWidth;
+    const rawStrokeW =
+      typeof kfState?.strokeWidth === 'number' ? kfState.strokeWidth : s.lineWidth ?? s.strokeWidth;
     const rawStrokeOpacity = (s as { strokeOpacity?: number }).strokeOpacity;
     const strokeExplicitlyDisabled =
       (typeof rawStrokeW === 'number' && rawStrokeW <= 0) ||
@@ -20538,17 +20668,18 @@ function drawClampedCustomShapes(
       }
       // Rebuild gradient in unscaled local SVG path bounds so path gradients are centered and NEVER double-scaled,
       // falling back safely to solid fill / first gradient stop whenever bounds are zero/NaN!
-      const rawPathFill = s.fill as unknown;
+      const rawPathFill = shapeWithKfFill.fill as unknown;
       const hasPathGradient = Boolean(
-        s.fillGradient ||
-          (s as unknown as { gradient?: unknown }).gradient ||
-          (rawPathFill && typeof rawPathFill === 'object' && !Array.isArray(rawPathFill)),
+        !kfState?.fill &&
+          (s.fillGradient ||
+            (s as unknown as { gradient?: unknown }).gradient ||
+            (rawPathFill && typeof rawPathFill === 'object' && !Array.isArray(rawPathFill))),
       );
       const explicitSolidPathFill =
-        typeof s.fill === 'string' &&
-        s.fill.trim() !== '' &&
-        !/^(none|transparent)$/i.test(s.fill.trim())
-          ? sanitizeUniversalBlueprintColor(s.fill, false)
+        typeof shapeWithKfFill.fill === 'string' &&
+        shapeWithKfFill.fill.trim() !== '' &&
+        !/^(none|transparent)$/i.test(shapeWithKfFill.fill.trim())
+          ? sanitizeUniversalBlueprintColor(shapeWithKfFill.fill, false)
           : undefined;
       let pathFillStyle = fillStyle || explicitSolidPathFill;
       let pathVolBounds: { cx: number; cy: number; w: number; h: number } | null = null;
@@ -21234,7 +21365,14 @@ function drawClampedCustomShapes(
       ctx.save();
       ctx.translate(clipRect[0] - tx, clipRect[1] - ty);
       const roadClockSec = s.useGlobalTime === false ? localSec : globalSec;
-      drawPerspectiveRoad(ctx, s, clipRect[2], clipRect[3], roadClockSec);
+      const roadHasCamAngle = Math.abs(volPitchDeg) > 0.01 || Math.abs(volOrbitDeg) > 0.01;
+      const roadCameraOffset = roadHasCamAngle
+        ? {
+            horizonShiftPx: -volPitchDeg * clipRect[3] * 0.0054,
+            orbitDeg: volOrbitDeg,
+          }
+        : undefined;
+      drawPerspectiveRoad(ctx, s, clipRect[2], clipRect[3], roadClockSec, roadCameraOffset);
       ctx.restore();
       clearShapeShadow();
     } else if (shapeKind === 'image' && (s.src || s.spriteSheet?.src)) {
@@ -22898,6 +23036,9 @@ function drawArticulatedCustomCharacter2D(
     spokes: [],
   };
 
+  // Opt-in strict rig gate (default false -> 100% unchanged legacy v4/v5 presets)
+  const strictCustomRig = spec.strictCustomRig === true;
+
   // Preserve exact original array index of every shape so intra-group order (especially head/neck/ears) is NEVER scrambled!
   const shapeOrigOrder = new Map<BlueprintCustomShape, number>();
   let firstTorsoOrigIdx = Infinity;
@@ -23146,7 +23287,7 @@ function drawArticulatedCustomCharacter2D(
         detectedHead.contourShape = detectedFaceShape;
       }
     }
-  } else {
+  } else if (!strictCustomRig) {
     let highestY = 999;
     let bestIdx = -1;
     for (let ti = 0; ti < buckets.torso.length; ti++) {
@@ -23225,7 +23366,7 @@ function drawArticulatedCustomCharacter2D(
 
   // Cohesive head-accessory grouping: pull untagged horns, ears, snouts, and head-mounted features sitting directly
   // on/above the head silhouette into `buckets.head` so head nods/tilts move them together naturally!
-  if (detectedHead && buckets.torso.length > 0) {
+  if (!strictCustomRig && detectedHead && buckets.torso.length > 0) {
     const keepInTorso: BlueprintCustomShape[] = [];
     for (const ts of buckets.torso) {
       const k = ts.kind ?? ts.type ?? (ts.d ? 'path' : 'circle');
@@ -23271,7 +23412,7 @@ function drawArticulatedCustomCharacter2D(
   // whose granular `partRole` was stripped upstream to `undefined` so they retain their authored fill/stroke & articulation
   // instead of being replaced by generic dark capsule `autoLimbs`!
   let hasAuthoredLowerBodyPath = false;
-  if (spec.style === 'custom' && effectiveRigType === 'humanoid' && buckets.torso.length >= 3) {
+  if (!strictCustomRig && spec.style === 'custom' && effectiveRigType === 'humanoid' && buckets.torso.length >= 3) {
     const torsoCoreShapes = buckets.torso.filter((ts) => {
       const b = measureShapeBox(ts);
       return Boolean(b && Math.abs(b.cx) <= 10 && b.rx >= 10 && b.cy >= -42 && b.cy <= 32);
@@ -24141,14 +24282,18 @@ function drawArticulatedCustomCharacter2D(
   // while preserving legacy v4/v4.2 blueprints that only define head+torso without arm/leg partRoles.
   // Never inject default stick legs onto `avian`, `serpentine`, or vehicle custom rigs!
   const suppressSyntheticCustomLimbs =
-    hasVehicleRigPartsCustom || (spec.style === 'custom' && normalized.length > 0 && spec.autoLimbs !== true);
+    strictCustomRig ||
+    hasVehicleRigPartsCustom ||
+    (spec.style === 'custom' && normalized.length > 0 && spec.autoLimbs !== true);
   const needAutoLegs =
+    !strictCustomRig &&
     !suppressSyntheticCustomLimbs &&
     useAutoLimbs &&
     !isNoAutoLegCreatureRig &&
     !hasExplicitCustomLegs &&
     !(spec.autoLimbs !== true && hasExplicitCustomArms && allShapesMaxY >= 64 && normalized.length >= 6);
   const needAutoLeftArm =
+    !strictCustomRig &&
     !suppressSyntheticCustomLimbs &&
     useAutoLimbs &&
     !hasRawGranularLeftArmRole &&
@@ -24157,6 +24302,7 @@ function drawArticulatedCustomCharacter2D(
     buckets.left_forearm.length === 0 &&
     !(spec.autoLimbs !== true && hasExplicitCustomArms);
   const needAutoRightArm =
+    !strictCustomRig &&
     !suppressSyntheticCustomLimbs &&
     useAutoLimbs &&
     !hasRawGranularRightArmRole &&
@@ -24356,6 +24502,7 @@ function drawArticulatedCustomCharacter2D(
   const hasCustomEyeLayer = buckets.eyes.length > 0 || hasManualEyesInsideHead || hasModularImageHead;
   const hasCustomMouthLayer = buckets.mouth.length > 0 || buckets.jaw.length > 0 || hasManualMouthInsideHead || hasModularImageHead;
   const needAutoFullFace =
+    !strictCustomRig &&
     !isBackView &&
     !isCreatureCustomRig &&
     !hasModularImageHead &&
@@ -24366,6 +24513,7 @@ function drawArticulatedCustomCharacter2D(
     !hasCustomMouthLayer &&
     buckets.eyebrows.length === 0;
   const needAutoMouthOnly =
+    !strictCustomRig &&
     !isBackView &&
     !isCreatureCustomRig &&
     !hasModularImageHead &&
@@ -24404,6 +24552,7 @@ function drawArticulatedCustomCharacter2D(
     return false;
   };
   if (
+    !strictCustomRig &&
     buckets.left_arm.length > 1 &&
     !hasExplicitLimbAuthoring(buckets.left_arm, ['left_arm', 'left_upper_arm', 'left_forearm', 'left_hand'])
   ) {
@@ -24414,6 +24563,7 @@ function drawArticulatedCustomCharacter2D(
     );
   }
   if (
+    !strictCustomRig &&
     buckets.right_arm.length > 1 &&
     !hasExplicitLimbAuthoring(buckets.right_arm, ['right_arm', 'right_upper_arm', 'right_forearm', 'right_hand'])
   ) {
@@ -24424,6 +24574,7 @@ function drawArticulatedCustomCharacter2D(
     );
   }
   if (
+    !strictCustomRig &&
     buckets.left_leg.length > 1 &&
     !hasExplicitLimbAuthoring(buckets.left_leg, ['left_leg', 'left_thigh', 'left_shin', 'left_foot'])
   ) {
@@ -24434,6 +24585,7 @@ function drawArticulatedCustomCharacter2D(
     );
   }
   if (
+    !strictCustomRig &&
     buckets.right_leg.length > 1 &&
     !hasExplicitLimbAuthoring(buckets.right_leg, ['right_leg', 'right_thigh', 'right_shin', 'right_foot'])
   ) {
@@ -24975,7 +25127,7 @@ function drawArticulatedCustomCharacter2D(
   // Auto-clamp displaced thin horizontal waist/belt shapes (`partRole: "torso"`, `w > h * 2.5`)
   // and any companion small buckle (`h <= 12` within ±3u of the belt's original y) so neither
   // belt nor buckle ever renders down on the character's knees/legs.
-  if (effectiveRigType === 'humanoid' && buckets.torso.length >= 2) {
+  if (!strictCustomRig && effectiveRigType === 'humanoid' && buckets.torso.length >= 2) {
     let primaryTorsoMaxY = -Infinity;
     let primaryFallbackMaxY = -Infinity;
     let primaryFallbackArea = -1;
@@ -25184,7 +25336,9 @@ function drawArticulatedCustomCharacter2D(
     });
   };
   const cleanBodyDecorShapes = bodyDecorShapes;
-  const cleanUpperBodyTorsoShapes = softenInternalTorsoOverlaysList(upperBodyTorsoShapes);
+  const cleanUpperBodyTorsoShapes = strictCustomRig
+    ? upperBodyTorsoShapes
+    : softenInternalTorsoOverlaysList(upperBodyTorsoShapes);
   const cleanLowerBodyTorsoShapes = lowerBodyTorsoShapes;
   const cleanPelvisShapes = buckets.pelvis;
   const cleanLeftLegShapes = buckets.left_leg;
@@ -25952,7 +26106,7 @@ function drawArticulatedCustomCharacter2D(
       blendOriginCap: true,
       volumetricOpts: p.volumetricOpts,
     });
-    if (p.volumetricOpts?.enabled && !jumpState.isAirborne && gait.liftPx < 16) {
+    if (!strictCustomRig && !spec.suppressShadow && p.volumetricOpts?.enabled && !jumpState.isAirborne && gait.liftPx < 16) {
       drawPerFootContactShadows(ctx, {
         feet: [
           {
@@ -26180,12 +26334,13 @@ function drawArticulatedCustomCharacter2D(
             : 0;
       // Keep planted stance sole anchored to footY across pelvis bounce while freeing swinging foot clearance
       const maxStanceStretch = isLocomoting && swingLiftFactor > 0.08 ? 1.02 : 1.18;
-      const groundLockedScaleY = isGroundedLegLock
-        ? Math.max(0.55, Math.min(maxStanceStretch, (origLegSpanY - hipShiftY) / origLegSpanY))
-        : combatPose.legScaleY;
+      const groundLockedScaleY =
+        !strictCustomRig && isGroundedLegLock
+          ? Math.max(0.55, Math.min(maxStanceStretch, (origLegSpanY - hipShiftY) / origLegSpanY))
+          : combatPose.legScaleY;
       // Subtle inverse hip-to-foot shear during stationary stances keeps hips synced to pelvis while soles stay planted
       const groundedFootAnchorSkew =
-        isGroundedLegLock && !isLocomoting && Math.abs(hipShiftX) > 0.02
+        !strictCustomRig && isGroundedLegLock && !isLocomoting && Math.abs(hipShiftX) > 0.02
           ? -hipShiftX / Math.max(18, origLegSpanY * groundLockedScaleY)
           : 0;
 
@@ -26315,7 +26470,7 @@ function drawArticulatedCustomCharacter2D(
         : 1;
       const effectiveLegScaleY = groundLockedScaleY * nonCrossingLeg.strideScaleY * frontBackStrideSquashY;
 
-      if (p.volumetricOpts?.enabled && !isFlying && !jumpState.isAirborne && !isSeated && !isMeditating) {
+      if (!strictCustomRig && !spec.suppressShadow && p.volumetricOpts?.enabled && !isFlying && !jumpState.isAirborne && !isSeated && !isMeditating) {
         const footContactX = px + hipShiftX - Math.sin(effectiveLegRot) * origLegSpanY * effectiveLegScaleY;
         const footContactY = Math.min(100, py + hipShiftY + origLegSpanY * effectiveLegScaleY);
         drawPerFootContactShadows(ctx, {
@@ -26447,6 +26602,7 @@ function drawArticulatedCustomCharacter2D(
           fallbackRadius: number,
           strokeMode: 'both' | 'under_stroke' | 'fill_only' = 'both',
         ) => {
+          if (strictCustomRig) return;
           const capSource =
             source.find((s) => typeof s.fill === 'string' && s.fill !== 'none' && s.fill !== 'transparent') ??
             source.find((s) => typeof s.stroke === 'string' && s.stroke !== 'none' && s.stroke !== 'transparent');
@@ -26485,6 +26641,7 @@ function drawArticulatedCustomCharacter2D(
           ctx.restore();
         };
         const drawLegInnerSeamBridge = (source: BlueprintCustomShape[], jx: number, jy: number, fallbackRadius: number) => {
+          if (strictCustomRig) return;
           const capSource = source.find(
             (s) => typeof s.fill === 'string' && s.fill !== 'none' && s.fill !== 'transparent',
           );
@@ -26522,7 +26679,7 @@ function drawArticulatedCustomCharacter2D(
             : [kneeAnchorX, kneeAnchorY];
         const shinGap = thighShapes.length > 0 && shinShapes.length > 0 ? Math.hypot(spx - kneeAnchorX, spy - kneeAnchorY) : 0;
         // Strict hip -> knee socket lock so `shin` NEVER detaches from `thigh` during walk/lift/bend cycles
-        const weldShinToKnee = thighShapes.length > 0 && shinShapes.length > 0 && shinGap > 0.25;
+        const weldShinToKnee = !strictCustomRig && thighShapes.length > 0 && shinShapes.length > 0 && shinGap > 0.25;
         const shinOriginX = weldShinToKnee ? kneeAnchorX : spx;
         const shinOriginY = weldShinToKnee ? kneeAnchorY : spy;
         const totalShinRot = (shinKf?.rotationRad ?? 0) + autoKneeBend;
@@ -26619,14 +26776,14 @@ function drawArticulatedCustomCharacter2D(
         const [fpx, fpy] =
           footShapes.length === 0
             ? [ankleAnchorX, ankleAnchorY]
-            : hasExplicitFootPivot && rawFootGap <= 0.5
+            : hasExplicitFootPivot && (strictCustomRig || rawFootGap <= 0.5)
               ? [rawFpx, rawFpy]
               : footAlreadyTouchesAnkle
                 ? [ankleAnchorX, ankleAnchorY]
                 : [proxAttachX, proxAttachY];
         const footGap = hasFootParent && footShapes.length > 0 ? Math.hypot(fpx - ankleAnchorX, fpy - ankleAnchorY) : 0;
         // Strict knee -> ankle socket lock so `foot` NEVER detaches from `shin` during walk/lift/bend cycles
-        const weldFootToAnkle = hasFootParent && footShapes.length > 0 && footGap > 0.25;
+        const weldFootToAnkle = !strictCustomRig && hasFootParent && footShapes.length > 0 && footGap > 0.25;
         const totalFootRot = (footKf?.rotationRad ?? 0) + autoAnklePitch;
         const footWorldRot = (shinShapes.length > 0 ? totalShinRot : 0) + totalFootRot;
         const fSx = footKf?.sx ?? 1;
@@ -26924,7 +27081,7 @@ function drawArticulatedCustomCharacter2D(
           blendOriginCap: true,
           volumetricOpts: p.volumetricOpts,
         });
-        if (p.volumetricOpts?.enabled && !isFlying && !jumpState.isAirborne && lift < 16) {
+        if (!strictCustomRig && !spec.suppressShadow && p.volumetricOpts?.enabled && !isFlying && !jumpState.isAirborne && lift < 16) {
           drawPerFootContactShadows(ctx, {
             feet: [
               {
@@ -27543,13 +27700,15 @@ function drawArticulatedCustomCharacter2D(
       buckets.chest.length > 0
         ? (shoulderY - getPivot(buckets.chest, 0, shoulderY + 10)[1]) * (-Math.sin(globalSec * 2.5 - 0.25) * 0.025 * 0.6)
         : 0;
-    const { snapDx: shoulderSnapDx, snapDy: shoulderSnapDy } = computeCustomArmShoulderSnap(
-      shoulderProbeShapes,
-      side,
-      torsoHalfW,
-      shoulderY + chestBreathShiftY,
-      { isBackView },
-    );
+    const { snapDx: shoulderSnapDx, snapDy: shoulderSnapDy } = strictCustomRig
+      ? { snapDx: 0, snapDy: 0 }
+      : computeCustomArmShoulderSnap(
+          shoulderProbeShapes,
+          side,
+          torsoHalfW,
+          shoulderY + chestBreathShiftY,
+          { isBackView },
+        );
 
     const hasUpperArmKf = Boolean(partKfMap?.has(upperKey) || partKfMap?.has(armRoleKey));
     const isAutoNamasteIk = Boolean(
@@ -27794,6 +27953,7 @@ function drawArticulatedCustomCharacter2D(
       fallbackRadius: number,
       strokeMode: 'both' | 'under_stroke' | 'fill_only' = 'both',
     ) => {
+      if (strictCustomRig) return;
       const capColorSource =
         source.find((s) => typeof s.fill === 'string' && s.fill !== 'none' && s.fill !== 'transparent') ??
         source.find((s) => typeof s.stroke === 'string' && s.stroke !== 'none' && s.stroke !== 'transparent') ??
@@ -27833,6 +27993,7 @@ function drawArticulatedCustomCharacter2D(
       ctx.restore();
     };
     const drawArmInnerSeamBridge = (source: BlueprintCustomShape[], capX: number, capY: number, fallbackRadius: number) => {
+      if (strictCustomRig) return;
       const capColorSource = source.find(
         (s) => typeof s.fill === 'string' && s.fill !== 'none' && s.fill !== 'transparent',
       );
@@ -27874,7 +28035,7 @@ function drawArticulatedCustomCharacter2D(
 
       const foreGap = upperShapes.length > 0 && forearmShapes.length > 0 ? Math.hypot(foreProxX - upperEndX, foreProxY - upperEndY) : 0;
       // Strict shoulder -> elbow socket lock so `forearm` NEVER detaches from `upper_arm` in idle/speaking/bend poses
-      const weldForeToElbow = upperShapes.length > 0 && forearmShapes.length > 0 && foreGap > 0.25;
+      const weldForeToElbow = !strictCustomRig && upperShapes.length > 0 && forearmShapes.length > 0 && foreGap > 0.25;
       const elbowSrcX = weldForeToElbow ? upperEndX : foreProxX;
       const elbowSrcY = weldForeToElbow ? upperEndY : foreProxY;
       const scaledElbowRelX = (elbowSrcX - px) * uSx;
@@ -27969,7 +28130,7 @@ function drawArticulatedCustomCharacter2D(
                 ? genericParentEndY
                 : handProxY;
         const handGap = hasHandParent ? Math.hypot(handProxX - handParentX, handProxY - handParentY) : 0;
-        const weldHandToWrist = hasHandParent && handGap > 0.25;
+        const weldHandToWrist = !strictCustomRig && hasHandParent && handGap > 0.25;
         if (forearmShapes.length > 0) {
           const wristSrcX = weldHandToWrist ? foreEndX : handProxX;
           const wristSrcY = weldHandToWrist ? foreEndY : handProxY;
@@ -31170,7 +31331,20 @@ function drawBackgroundCustomShapes(
     : usesCenteredCoords
       ? shapes
       : clampStrayNegativePolygonY(resolveStageTopLeftRects(shapes, 100));
+  const rawRefToOrigIdx = new Map<BlueprintCustomShape, number[]>();
+  for (let ri = 0; ri < rawDrawSpaceShapes.length; ri++) {
+    const ref = rawDrawSpaceShapes[ri];
+    const list = rawRefToOrigIdx.get(ref);
+    if (list) list.push(ri);
+    else rawRefToOrigIdx.set(ref, [ri]);
+  }
   const drawSpaceShapes = sortBackgroundShapesForDraw(rawDrawSpaceShapes, true);
+  // Preserve original `shapes[]` indices after zIndex/text sorting so `onlyIndices` and
+  // `stageLayoutCtx.excludeIndices` (from `collectInterleavedMidBgShapeIndices`) match the right shapes.
+  const drawSpaceOrigIndices = drawSpaceShapes.map((ref) => {
+    const list = rawRefToOrigIdx.get(ref);
+    return list && list.length > 0 ? list.shift()! : -1;
+  });
   const drawOpts = {
     clipRect: [0, 0, width, height] as [number, number, number, number],
     offsetX: usesCenteredCoords ? width * 0.5 : 0,
@@ -32597,6 +32771,7 @@ function drawBackgroundCustomShapes(
   for (let i = 0; i < drawSpaceShapes.length; i++) {
     if (skippedTopBadgeIndices.has(i)) continue;
     const sh = drawSpaceShapes[i];
+    const origIdx = drawSpaceOrigIndices[i];
     const include =
       renderLayerFilter === 'all'
         ? true
@@ -32605,12 +32780,12 @@ function drawBackgroundCustomShapes(
           : renderLayerFilter === 'hud_overlay'
             ? isHudOverlayIndex(i)
             : renderLayerFilter === 'mid_stage'
-              ? ((onlyIndices && onlyIndices.has(i)) || sh.layer === 'mid') &&
+              ? ((onlyIndices && onlyIndices.has(origIdx)) || sh.layer === 'mid') &&
                 !isForegroundCoverShape(sh, i) &&
                 !isHudOverlayIndex(i) &&
-                (!onlyIndices || onlyIndices.has(i))
+                (!onlyIndices || onlyIndices.has(origIdx))
               : sh.layer !== 'mid' &&
-                !stageLayoutCtx?.excludeIndices?.has(i) &&
+                !stageLayoutCtx?.excludeIndices?.has(origIdx) &&
                 !isForegroundCoverShape(sh, i) &&
                 !isHudOverlayIndex(i);
     if (include) layerIndices.push(i);
@@ -42742,23 +42917,64 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     }
     return localBgLighting;
   };
-  bgLighting = renderCachedStaticBackgroundStage(ctx, {
-    key: staticBgBakeKey,
-    width,
-    height,
-    cam: {
-      stageScale: camFrame.stageScale,
-      bgScale: camFrame.bgScale,
-      offsetX: camFrame.offsetX,
-      offsetY: camFrame.offsetY,
-      orbitDeg: camFrame.orbitDeg,
-      pitchDeg: camFrame.pitchDeg,
-      rotationRad: camFrame.rotationRad,
-      dofBlurPx: camFrame.dofBlurBgPx,
-    },
-    enabled: staticBgBakeEligible,
-    drawBg: renderBgStage,
-  });
+  const webgl3dActive =
+    isWebgl3dShot(shot) &&
+    runAddonSafe(
+      'webgl3dLayerAddon',
+      () =>
+        drawWebgl3dLayerIfReady(ctx, {
+          shot,
+          width,
+          height,
+          globalSec,
+          sceneProgress,
+          durationSec: shot.durationSec,
+          orbitDeg: camFrame.orbitDeg,
+          pitchDeg: camFrame.pitchDeg,
+          rollDeg: camFrame.rollDeg,
+        }),
+      false,
+    ) === true;
+  const resolveWebgl3dRimColor = (targetShot: BlueprintShotSpec): string => {
+    const raw3d = targetShot as {
+      webgl3d?: { lights?: Array<{ color?: unknown }> };
+      scene3d?: { lights?: Array<{ color?: unknown }> };
+    };
+    const cfg = raw3d.webgl3d ?? raw3d.scene3d;
+    const lights = Array.isArray(cfg?.lights) ? cfg.lights : [];
+    for (const light of lights) {
+      const hex = normalizeCssColorToHex6(light?.color);
+      if (hex) return hex;
+    }
+    return '#E2E8F0';
+  };
+  if (isWebgl3dShot(shot) && !webgl3dActive && bg === 'blank_canvas' && !shot.canvasBaseColor) {
+    ctx.save();
+    ctx.fillStyle = getWebgl3dFallbackBackgroundHex(shot);
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+    bgLighting = { rimColor: resolveWebgl3dRimColor(shot), isDaylight: false };
+  } else {
+    bgLighting = webgl3dActive
+      ? { rimColor: resolveWebgl3dRimColor(shot), isDaylight: false }
+      : renderCachedStaticBackgroundStage(ctx, {
+          key: staticBgBakeKey,
+          width,
+          height,
+          cam: {
+            stageScale: camFrame.stageScale,
+            bgScale: camFrame.bgScale,
+            offsetX: camFrame.offsetX,
+            offsetY: camFrame.offsetY,
+            orbitDeg: camFrame.orbitDeg,
+            pitchDeg: camFrame.pitchDeg,
+            rotationRad: camFrame.rotationRad,
+            dofBlurPx: camFrame.dofBlurBgPx,
+          },
+          enabled: staticBgBakeEligible,
+          drawBg: renderBgStage,
+        });
+  }
   bgVolumetricOpts.rimColor = bgLighting.rimColor;
   bgVolumetricOpts.isDaylight = bgLighting.isDaylight;
 
@@ -43430,6 +43646,9 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     runtimeScaleX?: number;
     runtimeScaleY?: number;
     runtimeOpacity?: number;
+    runtimeBlur?: number;
+    runtimeShadowBlur?: number;
+    runtimeClipProgress?: number;
     runtimeFlipX?: 1 | -1;
     attachedSocket?: BlueprintPropSocketName | 'entity';
     attachedHostDepthY?: number;
@@ -43947,6 +44166,9 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     let propRuntimeScaleX: number | undefined;
     let propRuntimeScaleY: number | undefined;
     let propRuntimeOpacity: number | undefined;
+    let propRuntimeBlur: number | undefined;
+    let propRuntimeShadowBlur: number | undefined;
+    let propRuntimeClipProgress: number | undefined;
     const rawPropScaleX = (prop as { scaleX?: number }).scaleX;
     const rawPropScaleY = (prop as { scaleY?: number }).scaleY;
     const basePropScaleX =
@@ -43979,6 +44201,9 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       if (typeof pKfState.scaleY === 'number') propRuntimeScaleY = pKfState.scaleY;
       propRuntimeRotationDeg = pKfState.rotationDeg;
       propRuntimeOpacity = pKfState.opacity;
+      if (pKfState.blur !== undefined) propRuntimeBlur = pKfState.blur;
+      if (pKfState.shadowBlur !== undefined) propRuntimeShadowBlur = pKfState.shadowBlur;
+      if (pKfState.clipProgress !== undefined) propRuntimeClipProgress = pKfState.clipProgress;
     }
     if (typeof prop.atWord === 'string' && prop.atWord.trim()) {
       const propAtWordMul = evaluateAtWordOpacity(prop.atWord, sceneProgress, {
@@ -44387,6 +44612,9 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       ...(propRuntimeScaleX !== undefined ? { runtimeScaleX: propRuntimeScaleX } : {}),
       ...(propRuntimeScaleY !== undefined ? { runtimeScaleY: propRuntimeScaleY } : {}),
       ...(propRuntimeOpacity !== undefined ? { runtimeOpacity: propRuntimeOpacity } : {}),
+      ...(propRuntimeBlur !== undefined ? { runtimeBlur: propRuntimeBlur } : {}),
+      ...(propRuntimeShadowBlur !== undefined ? { runtimeShadowBlur: propRuntimeShadowBlur } : {}),
+      ...(propRuntimeClipProgress !== undefined ? { runtimeClipProgress: propRuntimeClipProgress } : {}),
     };
   });
 
@@ -44980,6 +45208,9 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     depthParallaxDy?: number;
     runtimeOpacity?: number;
     runtimeRotationDeg?: number;
+    runtimeBlur?: number;
+    runtimeShadowBlur?: number;
+    runtimeClipProgress?: number;
   }
 
   const zOrderRank = (z?: BlueprintCharacterSpec['zLayer']) =>
@@ -46741,6 +46972,9 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     sc.finalCharScale = cKfState.scale;
     sc.runtimeOpacity = cKfState.opacity;
     sc.runtimeRotationDeg = cKfState.rotationDeg;
+    if (cKfState.blur !== undefined) sc.runtimeBlur = cKfState.blur;
+    if (cKfState.shadowBlur !== undefined) sc.runtimeShadowBlur = cKfState.shadowBlur;
+    if (cKfState.clipProgress !== undefined) sc.runtimeClipProgress = cKfState.clipProgress;
   }
 
   // CHARACTER-AWARE PROP FACE-CLEARANCE & Z-LAYER GUARDRAIL:
@@ -48706,6 +48940,10 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           ctx.translate(depthDx, depthDy);
         }
         ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
+        if (rp.runtimeBlur !== undefined || rp.runtimeShadowBlur !== undefined || rp.runtimeClipProgress !== undefined) {
+          const ps = rp.propSize * Math.max(0.4, rp.runtimeScale ?? rp.prop.scale ?? 1);
+          applyExtendedCanvasEffects(ctx, { blur: rp.runtimeBlur, shadowBlur: rp.runtimeShadowBlur, clipProgress: rp.runtimeClipProgress }, { x: rp.px - ps * 0.75, y: rp.py - ps * 1.4, w: ps * 1.5, h: ps * 1.6 });
+        }
         if (!propInWater && rp.prop.floating !== true) {
           const largeShadowScale = Math.max(0.5, Math.min(2.2, rp.prop.scale ?? 1));
           drawStudioGroundContactShadow(ctx, {
@@ -48778,6 +49016,10 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           ctx.translate(depthDx, depthDy);
         }
         ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
+        if (rp.runtimeBlur !== undefined || rp.runtimeShadowBlur !== undefined || rp.runtimeClipProgress !== undefined) {
+          const ps = rp.propSize * Math.max(0.4, rp.runtimeScale ?? rp.prop.scale ?? 1);
+          applyExtendedCanvasEffects(ctx, { blur: rp.runtimeBlur, shadowBlur: rp.runtimeShadowBlur, clipProgress: rp.runtimeClipProgress }, { x: rp.px - ps * 0.75, y: rp.py - ps * 0.75, w: ps * 1.5, h: ps * 1.5 });
+        }
         const shouldDrawSmallGroundedShadow =
           (rp.isGroundedSurface ||
             (rp.py >= (minGroundHorizonFloorY ?? height * 0.648) &&
@@ -48973,6 +49215,10 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           ctx.translate(depthDx, depthDy);
         }
         ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
+        if (rp.runtimeBlur !== undefined || rp.runtimeShadowBlur !== undefined || rp.runtimeClipProgress !== undefined) {
+          const ps = rp.propSize * Math.max(0.4, rp.runtimeScale ?? rp.prop.scale ?? 1);
+          applyExtendedCanvasEffects(ctx, { blur: rp.runtimeBlur, shadowBlur: rp.runtimeShadowBlur, clipProgress: rp.runtimeClipProgress }, { x: rp.px - ps * 0.75, y: rp.py - ps * 1.4, w: ps * 1.5, h: ps * 1.6 });
+        }
         if (typeof item.clipTopY === 'number' && Number.isFinite(item.clipTopY)) {
           const sideClipHalfW = Math.max(width * 0.45, rp.propSize * Math.max(1, rp.prop.scale ?? 1) * 1.8);
           ctx.beginPath();
@@ -49014,6 +49260,10 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           ctx.translate(depthDx, depthDy);
         }
         ctx.globalAlpha *= fgAlpha * (rp.runtimeOpacity ?? 1);
+        if (rp.runtimeBlur !== undefined || rp.runtimeShadowBlur !== undefined || rp.runtimeClipProgress !== undefined) {
+          const ps = rp.propSize * Math.max(0.4, rp.runtimeScale ?? rp.prop.scale ?? 1);
+          applyExtendedCanvasEffects(ctx, { blur: rp.runtimeBlur, shadowBlur: rp.runtimeShadowBlur, clipProgress: rp.runtimeClipProgress }, { x: rp.px - ps * 0.75, y: rp.py - ps * 0.75, w: ps * 1.5, h: ps * 1.5 });
+        }
         if (typeof item.clipTopY === 'number' && Number.isFinite(item.clipTopY)) {
           // Chariot / enclosed vehicle foreground side-panel pass: clip strictly below `seatTopY`
           // so the foreground side wall covers the rider's lower legs while keeping torso/head 100% unobstructed!
@@ -49352,6 +49602,23 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
         fgAlpha >= 0.999 && effectiveCharOpacity >= 0.999 && charKfAlpha >= 0.999
           ? 1
           : baseStageAlpha * effectiveCharOpacity * charKfAlpha;
+      if (
+        item.sc.runtimeBlur !== undefined ||
+        item.sc.runtimeShadowBlur !== undefined ||
+        item.sc.runtimeClipProgress !== undefined
+      ) {
+        const chW = 190 * finalCharScale;
+        const chH = 260 * finalCharScale;
+        applyExtendedCanvasEffects(
+          ctx,
+          {
+            blur: item.sc.runtimeBlur,
+            shadowBlur: item.sc.runtimeShadowBlur,
+            clipProgress: item.sc.runtimeClipProgress,
+          },
+          { x: cx - chW * 0.5, y: charFootY - chH, w: chW, h: chH + 16 },
+        );
+      }
       if (Math.abs(charKfRotDeltaDeg) > 0.01) {
         const charRotPivotY = charFootY - 82 * finalCharScale;
         ctx.translate(cx, charRotPivotY);
@@ -50002,6 +50269,80 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       }
 
       const placedWorldPillRects: Array<{ x: number; y: number; w: number; h: number; ownerIdx: number }> = [];
+      // Seed visible non-full-bleed upper/mid-screen backgroundShapes card rects in WORLD space
+      // (matching drawBackgroundCustomShapes inside applyCinematicCameraTransform) with live keyframe sampling.
+      const bgCardObstaclesWorld: Array<{ x: number; y: number; w: number; h: number }> = [];
+      if (Array.isArray(shot.backgroundShapes) && shot.backgroundShapes.length > 0) {
+        const collectBgCardObstacle = (sh: BlueprintCustomShape, parentOffX = 0, parentOffY = 0, parentScaleX = 1, parentScaleY = 1) => {
+          if (!sh || typeof sh !== 'object') return;
+          const k = String(sh.kind ?? sh.type ?? '').toLowerCase();
+          if (k === 'group' && Array.isArray(sh.children)) {
+            const gx = typeof sh.x === 'number' && Number.isFinite(sh.x) ? sh.x : 0;
+            const gy = typeof sh.y === 'number' && Number.isFinite(sh.y) ? sh.y : 0;
+            const gScale = typeof sh.scale === 'number' && Number.isFinite(sh.scale) ? sh.scale : 1;
+            const gSx = (typeof sh.scaleX === 'number' && Number.isFinite(sh.scaleX) ? sh.scaleX : 1) * gScale;
+            const gSy = (typeof sh.scaleY === 'number' && Number.isFinite(sh.scaleY) ? sh.scaleY : 1) * gScale;
+            for (const child of sh.children) {
+              if (child && typeof child === 'object') {
+                collectBgCardObstacle(child, parentOffX + gx, parentOffY + gy, parentScaleX * gSx, parentScaleY * gSy);
+              }
+            }
+            return;
+          }
+          if (k !== 'rect' && k !== 'rounded_rect') return;
+          if (
+            typeof sh.x !== 'number' || !Number.isFinite(sh.x) ||
+            typeof sh.y !== 'number' || !Number.isFinite(sh.y) ||
+            typeof sh.w !== 'number' || !Number.isFinite(sh.w) ||
+            typeof sh.h !== 'number' || !Number.isFinite(sh.h)
+          ) {
+            return;
+          }
+          const baseOp = typeof sh.opacity === 'number' && Number.isFinite(sh.opacity) ? sh.opacity : 1;
+          const baseSx = typeof sh.scaleX === 'number' && Number.isFinite(sh.scaleX) ? sh.scaleX : 1;
+          const baseSy = typeof sh.scaleY === 'number' && Number.isFinite(sh.scaleY) ? sh.scaleY : 1;
+          const kf = Array.isArray(sh.keyframes) && sh.keyframes.length > 0
+            ? evaluateKeyframes(sh.keyframes, sceneProgress, {
+                x: sh.x,
+                y: sh.y,
+                scale: typeof sh.scale === 'number' && Number.isFinite(sh.scale) ? sh.scale : 1,
+                scaleX: baseSx,
+                scaleY: baseSy,
+                rotationDeg: typeof sh.rotationDeg === 'number' && Number.isFinite(sh.rotationDeg) ? sh.rotationDeg : 0,
+                opacity: baseOp,
+              })
+            : null;
+          const effOp = kf ? kf.opacity : baseOp;
+          if (effOp <= 0.05) return;
+          const effX = (kf ? kf.x : sh.x) + parentOffX;
+          const effY = (kf ? kf.y : sh.y) + parentOffY;
+          const effScale = kf ? kf.scale : (typeof sh.scale === 'number' && Number.isFinite(sh.scale) ? sh.scale : 1);
+          const effScaleX = (kf && typeof kf.scaleX === 'number' ? kf.scaleX : baseSx) * effScale * parentScaleX;
+          const effScaleY = (kf && typeof kf.scaleY === 'number' ? kf.scaleY : baseSy) * effScale * parentScaleY;
+          const normW = (Math.abs(sh.w) > 1.5 ? Math.abs(sh.w) / 100 : Math.abs(sh.w)) * Math.abs(effScaleX);
+          const normH = (Math.abs(sh.h) > 1.5 ? Math.abs(sh.h) / 100 : Math.abs(sh.h)) * Math.abs(effScaleY);
+          if (normW >= 0.90 || normH >= 0.48 || normW <= 0.04 || normH <= 0.02) return;
+          const normX = Math.abs(effX) > 1.5 ? effX / 100 : effX;
+          const normY = Math.abs(effY) > 1.5 ? effY / 100 : effY;
+          const anchor = (sh as { anchor?: string }).anchor;
+          const isExplicitTopLeft = anchor === 'top_left';
+          const isExplicitCenter = anchor === 'center';
+          const isAmbiguousStageAnchor =
+            !isExplicitTopLeft && !isExplicitCenter && normX >= 0 && normY >= 0 && Math.abs(effX) > 1.5;
+          const wx = (isExplicitTopLeft ? normX : normX - normW * 0.5) * width;
+          const wWorld = normW * width;
+          // Omitted-anchor rects in 0..100 stage space may be shifted from top-left to center by resolveStageTopLeftRects;
+          // take the conservative vertical union of center-origin and top-left-origin bounds so pills never clip either placement.
+          const wy = (isExplicitTopLeft ? normY : normY - normH * 0.5) * height;
+          const wyBot = (isExplicitTopLeft || isAmbiguousStageAnchor ? normY + normH : normY + normH * 0.5) * height;
+          const hWorld = wyBot - wy;
+          if (wy >= height * 0.72 || wyBot <= 0) return;
+          bgCardObstaclesWorld.push({ x: wx, y: wy, w: wWorld, h: hWorld });
+        };
+        for (const sh of shot.backgroundShapes) {
+          collectBgCardObstacle(sh);
+        }
+      }
       const deferredNamePillDraws: Array<{
         ownerIdx: number;
         pillName: string;
@@ -50202,14 +50543,43 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           worldPillY = shiftedY;
         }
 
-        // Clamp inside top safe margin; if no headroom remains between the top title/header and character head,
-        // move pill below the character's feet/waterline instead of stamping directly over the top title.
+        // Clamp inside top safe margin and avoid upper-half non-full-bleed background card rects;
+        // if no headroom remains above head, move pill below feet/waterline instead of overlapping.
         if (sc.charSpec.namePillPosition !== 'bottom') {
           if (worldPillY < minWorldPillY) {
             if (minWorldPillY + pillH <= sc.headTopY + dDy) {
               worldPillY = minWorldPillY;
             } else {
               worldPillY = (sc.waterClipMetrics ? sc.waterClipMetrics.waterlineY : sc.charFootY) + dDy + 8 * invCamScale;
+            }
+          }
+          if (bgCardObstaclesWorld.length > 0) {
+            const cardGap = 8 * invCamScale;
+            for (let cardAttempt = 0; cardAttempt < 4; cardAttempt++) {
+              const cardHit = bgCardObstaclesWorld.find(
+                (r) =>
+                  worldPillX < r.x + r.w + cardGap &&
+                  worldPillX + pillW + cardGap > r.x &&
+                  worldPillY < r.y + r.h + cardGap &&
+                  worldPillY + pillH + cardGap > r.y,
+              );
+              if (!cardHit) break;
+              const aboveHeadY = sc.headTopY + dDy - cardGap - pillH;
+              const aboveHeadClearsCard =
+                aboveHeadY + pillH + cardGap <= cardHit.y ||
+                aboveHeadY >= cardHit.y + cardHit.h + cardGap;
+              const belowCardY = cardHit.y + cardHit.h + cardGap;
+              const aboveCardY = cardHit.y - pillH - cardGap;
+              if (aboveHeadClearsCard && aboveHeadY >= minWorldPillY) {
+                worldPillY = aboveHeadY;
+              } else if (belowCardY + pillH <= sc.headTopY + dDy - 2 * invCamScale) {
+                worldPillY = belowCardY;
+              } else if (aboveCardY >= minWorldPillY) {
+                worldPillY = aboveCardY;
+              } else {
+                worldPillY = (sc.waterClipMetrics ? sc.waterClipMetrics.waterlineY : sc.charFootY) + dDy + 8 * invCamScale;
+                break;
+              }
             }
           }
         }
@@ -50453,6 +50823,24 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
   if (shot.customOverride?.colorGrade) {
     drawCustomColorGradeOverlay(ctx, width, height, shot.customOverride.colorGrade);
   }
+  const addonColorGrade = (shot as { colorGrading?: BlueprintAddonColorGrading }).colorGrading;
+  if (addonColorGrade) {
+    runAddonSafe('colorGradingAddon', () => applyColorGradingAddon(ctx, width, height, addonColorGrade));
+  }
+  const addonDof =
+    (shot as { depthOfField?: BlueprintAddonDof }).depthOfField ??
+    (shot.camera as { depthOfField?: BlueprintAddonDof } | undefined)?.depthOfField;
+  const effDof =
+    camFrame.dofFocalY !== undefined || camFrame.dofBlurAmount !== undefined
+      ? {
+          ...(addonDof || {}),
+          focalY: camFrame.dofFocalY ?? addonDof?.focalY,
+          blurAmount: camFrame.dofBlurAmount ?? addonDof?.blurAmount,
+        }
+      : addonDof;
+  if (effDof && (effDof.focalY !== undefined || effDof.blurAmount !== undefined)) {
+    runAddonSafe('depthOfFieldBandMask', () => applyDepthOfFieldBandMask(ctx, { width, height, depthOfField: effDof }));
+  }
 
   // 4c-fx. Lightweight 60fps directional camera Motion-Blur & optical Depth-of-Field edge softness
   if (!shot.lighting?.crispEdges) {
@@ -50466,14 +50854,16 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     });
   }
 
-  // 4c. Gentle optical studio lens vignette (skipped/ultra-light on white blank_canvas)
+  // 4c. Gentle optical studio lens vignette (skipped/ultra-light on white blank_canvas, or when explicitly vignette: 0)
   const isLightBlankCanvas = bg === 'blank_canvas' && bgLighting.isDaylight;
-  drawStudioOpticalVignette(ctx, {
-    width,
-    height,
-    isDaylight: effectiveLighting.isDaylight,
-    isLightBlankCanvas,
-  });
+  if (addonColorGrade?.vignette !== 0) {
+    drawStudioOpticalVignette(ctx, {
+      width,
+      height,
+      isDaylight: effectiveLighting.isDaylight,
+      isLightBlankCanvas,
+    });
+  }
 
   // 4d. Screen-Space Top HUD & Custom Pill+Text Overlay shapes extracted from `backgroundShapes[]`
   // Runs for BOTH parallax and non-parallax scenes with exact solved character/prop/card obstacle avoidance!

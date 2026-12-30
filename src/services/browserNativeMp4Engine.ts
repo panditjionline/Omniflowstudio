@@ -1,4 +1,5 @@
 import { ArrayBufferTarget, Muxer, StreamTarget } from 'mp4-muxer';
+import { ensureWebgl3dPreloadedForShots } from './addons/webgl3dLayerAddon';
 import { CreatorBrandProfile, VisualPresetId } from '../data/creatorPresets';
 import { ChunkedStreamMp4Buffer, computeExportSegments } from './segmentedMp4Concat';
 import {
@@ -4192,6 +4193,10 @@ export async function exportBrowserNativeMp4(
       }
     }
 
+    // Preload lazy WebGL3D addon once before Frame 0 (instant false no-op on 2D/2.5D shots)
+    await ensureWebgl3dPreloadedForShots(
+      storyboard.scenes?.map((sc) => sc?.customAnim?.blueprintShot).filter(Boolean),
+    );
     // Preload only the rolling window (Shot 0 + Shot 1) before Frame 0 to keep mobile RAM low
     await preloadBlueprintShotWindow(storyboard, 0, { awaitActive: true });
 

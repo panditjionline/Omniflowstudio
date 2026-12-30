@@ -4,6 +4,15 @@ import {
   BrowserExportResolution,
 } from './browserNativeMp4Engine';
 import {
+  BlueprintAddonColorGrading,
+  BlueprintAddonFlags,
+  BlueprintAddonWebgl3dConfig,
+  BlueprintEngineLayer,
+  OPTIONAL_ADDON_BOUNDS,
+  extractOptionalRootAddonKeys,
+  normalizeBlueprintAddons,
+} from './addons/addonRegistry';
+import {
   normalizeBlueprintBlendMode,
   normalizeSixDigitHexAndOpacity,
   normalizeUniversalBlueprintGradient,
@@ -594,6 +603,12 @@ export interface OmniFlowSmartPresetFile {
   customCharacters?: CustomCharacterSpriteEntry[];
   /** Non-blocking import warnings (e.g., oversized inline media or repaired contract fields) */
   importWarnings?: string[];
+  /** Optional Phase 1+ opt-in add-on pass-through keys (omitted for legacy v4/v5 exports) */
+  engineLayer?: BlueprintEngineLayer;
+  addons?: BlueprintAddonFlags;
+  colorGrading?: BlueprintAddonColorGrading;
+  webgl3d?: BlueprintAddonWebgl3dConfig;
+  scene3d?: BlueprintAddonWebgl3dConfig;
   /** Legacy optional field (accepted if importing older JSONs) */
   content?: {
     topic?: string;
@@ -4079,6 +4094,11 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         const refKey = normalizeAssetRefKey(rec.assetRef) || normalizeAssetRefKey(rec.$ref);
         return refKey ? { assetRef: refKey } : {};
       })(),
+      ...(typeof rec.strictCustomRig === 'boolean' ? { strictCustomRig: rec.strictCustomRig } : {}),
+      ...(typeof rec.suppressShadow === 'boolean' ? { suppressShadow: rec.suppressShadow } : {}),
+      ...(rec.authoredSideFacing === 'left' || rec.authoredSideFacing === 'right'
+        ? { authoredSideFacing: rec.authoredSideFacing }
+        : {}),
     };
   };
 
@@ -6092,6 +6112,8 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
                 'ember',
                 'snowflake',
                 'heart',
+                'line',
+                'glow',
               ] as const;
               const shape = (validEmitterShapes as readonly string[]).includes(shapeRaw)
                 ? (shapeRaw as BlueprintParticleEmitterSpec['shape'])
@@ -6121,6 +6143,26 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
                 ...(typeof e.vy === 'number' && Number.isFinite(e.vy) ? { vy: Math.max(-5, Math.min(5, e.vy)) } : {}),
                 ...(typeof e.wind === 'number' && Number.isFinite(e.wind) ? { wind: Math.max(-5, Math.min(5, e.wind)) } : {}),
                 ...(typeof e.gravity === 'number' && Number.isFinite(e.gravity) ? { gravity: Math.max(-5, Math.min(5, e.gravity)) } : {}),
+                ...(typeof e.turbulence === 'number' && Number.isFinite(e.turbulence)
+                  ? {
+                      turbulence: Number(
+                        Math.max(
+                          OPTIONAL_ADDON_BOUNDS.particles.turbulence.min,
+                          Math.min(OPTIONAL_ADDON_BOUNDS.particles.turbulence.max, e.turbulence),
+                        ).toFixed(3),
+                      ),
+                    }
+                  : {}),
+                ...(typeof e.trailLength === 'number' && Number.isFinite(e.trailLength)
+                  ? {
+                      trailLength: Number(
+                        Math.max(
+                          OPTIONAL_ADDON_BOUNDS.particles.trailLength.min,
+                          Math.min(OPTIONAL_ADDON_BOUNDS.particles.trailLength.max, e.trailLength),
+                        ).toFixed(2),
+                      ),
+                    }
+                  : {}),
                 ...(typeof e.spinDegPerSec === 'number' && Number.isFinite(e.spinDegPerSec) ? { spinDegPerSec: Math.max(-720, Math.min(720, e.spinDegPerSec)) } : {}),
                 ...(typeof e.lifeSec === 'number' && Number.isFinite(e.lifeSec) ? { lifeSec: Math.max(0.5, Math.min(12, e.lifeSec)) } : {}),
                 ...(typeof e.opacity === 'number' && Number.isFinite(e.opacity) ? { opacity: Math.max(0.05, Math.min(1, e.opacity)) } : {}),
@@ -6246,6 +6288,73 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
                 ...(typeof kRec.tiltDeg === 'number' && Number.isFinite(kRec.tiltDeg)
                   ? { tiltDeg: Number(Math.max(-30, Math.min(30, kRec.tiltDeg)).toFixed(2)) }
                   : {}),
+                ...(typeof kRec.focusY === 'number' && Number.isFinite(kRec.focusY)
+                  ? {
+                      focusY: Number(
+                        Math.max(
+                          OPTIONAL_ADDON_BOUNDS.depthOfField.focalY.min,
+                          Math.min(OPTIONAL_ADDON_BOUNDS.depthOfField.focalY.max, kRec.focusY),
+                        ).toFixed(4),
+                      ),
+                    }
+                  : {}),
+                ...(typeof kRec.focalY === 'number' && Number.isFinite(kRec.focalY)
+                  ? {
+                      focalY: Number(
+                        Math.max(
+                          OPTIONAL_ADDON_BOUNDS.depthOfField.focalY.min,
+                          Math.min(OPTIONAL_ADDON_BOUNDS.depthOfField.focalY.max, kRec.focalY),
+                        ).toFixed(4),
+                      ),
+                    }
+                  : {}),
+                ...(typeof kRec.blurAmount === 'number' && Number.isFinite(kRec.blurAmount)
+                  ? {
+                      blurAmount: Number(
+                        Math.max(
+                          OPTIONAL_ADDON_BOUNDS.depthOfField.blurAmount.min,
+                          Math.min(OPTIONAL_ADDON_BOUNDS.depthOfField.blurAmount.max, kRec.blurAmount),
+                        ).toFixed(3),
+                      ),
+                    }
+                  : {}),
+                ...(() => {
+                  const kb = OPTIONAL_ADDON_BOUNDS.keyframe;
+                  if (
+                    Array.isArray(kRec.cubicBezier) &&
+                    kRec.cubicBezier.length === 4 &&
+                    kRec.cubicBezier.every((v) => typeof v === 'number' && Number.isFinite(v))
+                  ) {
+                    const cb = kRec.cubicBezier as number[];
+                    return {
+                      cubicBezier: [
+                        Number(Math.max(kb.cubicBezierX.min, Math.min(kb.cubicBezierX.max, cb[0])).toFixed(4)),
+                        Number(Math.max(kb.cubicBezierY.min, Math.min(kb.cubicBezierY.max, cb[1])).toFixed(4)),
+                        Number(Math.max(kb.cubicBezierX.min, Math.min(kb.cubicBezierX.max, cb[2])).toFixed(4)),
+                        Number(Math.max(kb.cubicBezierY.min, Math.min(kb.cubicBezierY.max, cb[3])).toFixed(4)),
+                      ] as [number, number, number, number],
+                    };
+                  }
+                  return {};
+                })(),
+                ...(() => {
+                  const kb = OPTIONAL_ADDON_BOUNDS.keyframe;
+                  if (kRec.spring && typeof kRec.spring === 'object' && !Array.isArray(kRec.spring)) {
+                    const sp = kRec.spring as Record<string, unknown>;
+                    const outSp: { stiffness?: number; damping?: number; mass?: number } = {};
+                    if (typeof sp.stiffness === 'number' && Number.isFinite(sp.stiffness)) {
+                      outSp.stiffness = Number(Math.max(kb.springStiffness.min, Math.min(kb.springStiffness.max, sp.stiffness)).toFixed(3));
+                    }
+                    if (typeof sp.damping === 'number' && Number.isFinite(sp.damping)) {
+                      outSp.damping = Number(Math.max(kb.springDamping.min, Math.min(kb.springDamping.max, sp.damping)).toFixed(3));
+                    }
+                    if (typeof sp.mass === 'number' && Number.isFinite(sp.mass)) {
+                      outSp.mass = Number(Math.max(kb.springMass.min, Math.min(kb.springMass.max, sp.mass)).toFixed(3));
+                    }
+                    if (Object.keys(outSp).length > 0) return { spring: outSp };
+                  }
+                  return {};
+                })(),
                 ...(kfCoordMode ? { coordMode: kfCoordMode } : {}),
                 ...(kfEasing ? { easing: kfEasing } : {}),
               };
@@ -6616,6 +6725,32 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
               : {}),
           };
         })(),
+        ...(() => {
+          const addonPassthrough: Record<string, unknown> = {};
+          if (rec.engineLayer !== undefined) addonPassthrough.engineLayer = rec.engineLayer;
+          if (rec.webgl3d !== undefined) addonPassthrough.webgl3d = rec.webgl3d;
+          if (rec.scene3d !== undefined) addonPassthrough.scene3d = rec.scene3d;
+          if (rec.colorGrading !== undefined) addonPassthrough.colorGrading = rec.colorGrading;
+          if (rec.addons !== undefined) addonPassthrough.addons = rec.addons;
+          const rawShake = rec.shake ?? cameraObj?.shake;
+          if (rawShake !== undefined) addonPassthrough.shake = rawShake;
+          const rawHandheld = rec.handheld ?? cameraObj?.handheld;
+          if (rawHandheld && typeof rawHandheld === 'object' && !Array.isArray(rawHandheld)) {
+            const hh = rawHandheld as Record<string, unknown>;
+            const clampedHh: { amp?: number; freq?: number } = {};
+            if (typeof hh.amp === 'number' && Number.isFinite(hh.amp)) {
+              clampedHh.amp = Number(Math.max(0, Math.min(24, hh.amp)).toFixed(3));
+            }
+            if (typeof hh.freq === 'number' && Number.isFinite(hh.freq)) {
+              clampedHh.freq = Number(Math.max(0.05, Math.min(3.0, hh.freq)).toFixed(3));
+            }
+            if (Object.keys(clampedHh).length > 0) addonPassthrough.handheld = clampedHh;
+          }
+          if (Object.keys(addonPassthrough).length === 0) return {};
+          const normalizedWrapper = normalizeBlueprintAddons({ shots: [addonPassthrough] });
+          const normShot = normalizedWrapper.shots?.[0];
+          return (normShot && typeof normShot === 'object' ? normShot : {}) as Partial<BlueprintShotSpec>;
+        })(),
       };
     })
     .filter((s, sIdx) => {
@@ -6625,6 +6760,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           (s.props && s.props.length > 0) ||
           (s.backgroundShapes && s.backgroundShapes.length > 0) ||
           (s.layers && s.layers.length > 0) ||
+          (s as { engineLayer?: string }).engineLayer === 'webgl_3d' ||
           s.splitScreen ||
           s.customScenePrompt ||
           s.backgroundAssetRef ||
@@ -8045,6 +8181,7 @@ export function buildCurrentStudioPresetFile(params: {
     ...(storyboard?.assetLibrary ? { assetLibrary: storyboard.assetLibrary } : {}),
     ...(includeShots ? { shots: enrichedV5Shots } : {}),
     ...(customChars.length > 0 ? { customCharacters: customChars } : {}),
+    ...extractOptionalRootAddonKeys(storyboard),
   };
 
   return includeShots ? fullV5File : stripBlueprintToStyleOnlyPreset(fullV5File);
@@ -8721,6 +8858,83 @@ export function sanitizeEntityKeyframes(rawKfs: unknown): BlueprintEntityKeyfram
       ...(typeof kRec.opacity === 'number' && Number.isFinite(kRec.opacity)
         ? { opacity: Number(Math.max(0, Math.min(1, kRec.opacity)).toFixed(4)) }
         : {}),
+      ...(typeof kRec.blur === 'number' && Number.isFinite(kRec.blur)
+        ? {
+            blur: Number(
+              Math.max(OPTIONAL_ADDON_BOUNDS.keyframe.blur.min, Math.min(OPTIONAL_ADDON_BOUNDS.keyframe.blur.max, kRec.blur)).toFixed(3),
+            ),
+          }
+        : {}),
+      ...(typeof kRec.fill === 'string' && kRec.fill.trim().length > 0
+        ? { fill: kRec.fill.trim() }
+        : {}),
+      ...(typeof kRec.strokeWidth === 'number' && Number.isFinite(kRec.strokeWidth)
+        ? {
+            strokeWidth: Number(
+              Math.max(
+                OPTIONAL_ADDON_BOUNDS.keyframe.strokeWidth.min,
+                Math.min(OPTIONAL_ADDON_BOUNDS.keyframe.strokeWidth.max, kRec.strokeWidth),
+              ).toFixed(3),
+            ),
+          }
+        : {}),
+      ...(typeof kRec.clipProgress === 'number' && Number.isFinite(kRec.clipProgress)
+        ? {
+            clipProgress: Number(
+              Math.max(
+                OPTIONAL_ADDON_BOUNDS.keyframe.clipProgress.min,
+                Math.min(OPTIONAL_ADDON_BOUNDS.keyframe.clipProgress.max, kRec.clipProgress),
+              ).toFixed(4),
+            ),
+          }
+        : {}),
+      ...(typeof kRec.shadowBlur === 'number' && Number.isFinite(kRec.shadowBlur)
+        ? {
+            shadowBlur: Number(
+              Math.max(
+                OPTIONAL_ADDON_BOUNDS.keyframe.shadowBlur.min,
+                Math.min(OPTIONAL_ADDON_BOUNDS.keyframe.shadowBlur.max, kRec.shadowBlur),
+              ).toFixed(3),
+            ),
+          }
+        : {}),
+      ...(() => {
+        const kb = OPTIONAL_ADDON_BOUNDS.keyframe;
+        if (
+          Array.isArray(kRec.cubicBezier) &&
+          kRec.cubicBezier.length === 4 &&
+          kRec.cubicBezier.every((v) => typeof v === 'number' && Number.isFinite(v))
+        ) {
+          const cb = kRec.cubicBezier as number[];
+          return {
+            cubicBezier: [
+              Number(Math.max(kb.cubicBezierX.min, Math.min(kb.cubicBezierX.max, cb[0])).toFixed(4)),
+              Number(Math.max(kb.cubicBezierY.min, Math.min(kb.cubicBezierY.max, cb[1])).toFixed(4)),
+              Number(Math.max(kb.cubicBezierX.min, Math.min(kb.cubicBezierX.max, cb[2])).toFixed(4)),
+              Number(Math.max(kb.cubicBezierY.min, Math.min(kb.cubicBezierY.max, cb[3])).toFixed(4)),
+            ] as [number, number, number, number],
+          };
+        }
+        return {};
+      })(),
+      ...(() => {
+        const kb = OPTIONAL_ADDON_BOUNDS.keyframe;
+        if (kRec.spring && typeof kRec.spring === 'object' && !Array.isArray(kRec.spring)) {
+          const sp = kRec.spring as Record<string, unknown>;
+          const outSp: { stiffness?: number; damping?: number; mass?: number } = {};
+          if (typeof sp.stiffness === 'number' && Number.isFinite(sp.stiffness)) {
+            outSp.stiffness = Number(Math.max(kb.springStiffness.min, Math.min(kb.springStiffness.max, sp.stiffness)).toFixed(3));
+          }
+          if (typeof sp.damping === 'number' && Number.isFinite(sp.damping)) {
+            outSp.damping = Number(Math.max(kb.springDamping.min, Math.min(kb.springDamping.max, sp.damping)).toFixed(3));
+          }
+          if (typeof sp.mass === 'number' && Number.isFinite(sp.mass)) {
+            outSp.mass = Number(Math.max(kb.springMass.min, Math.min(kb.springMass.max, sp.mass)).toFixed(3));
+          }
+          if (Object.keys(outSp).length > 0) return { spring: outSp };
+        }
+        return {};
+      })(),
       ...(easing ? { easing } : {}),
     });
   }

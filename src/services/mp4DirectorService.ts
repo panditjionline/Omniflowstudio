@@ -685,13 +685,17 @@ export interface BlueprintParticleEmitterSpec {
     | 'confetti'
     | 'ember'
     | 'snowflake'
-    | 'heart';
+    | 'heart'
+    | 'line'
+    | 'glow';
   /** Optional arbitrary custom vector shape emitted per particle */
   customShape?: BlueprintCustomShape;
   vx?: number;
   vy?: number;
   wind?: number;
   gravity?: number;
+  turbulence?: number;
+  trailLength?: number;
   spinDegPerSec?: number;
   size?: number;
   color?: string;
@@ -1177,6 +1181,18 @@ export interface BlueprintEntityKeyframe {
   rotationDeg?: number;
   opacity?: number;
   easing?: BlueprintMotionEasing;
+  /** Optional Phase 2 extended keyframe & easing properties */
+  blur?: number;
+  fill?: string;
+  strokeWidth?: number;
+  clipProgress?: number;
+  shadowBlur?: number;
+  cubicBezier?: [number, number, number, number];
+  spring?: {
+    stiffness?: number;
+    damping?: number;
+    mass?: number;
+  };
 }
 
 export interface BlueprintCharacterSpec {
@@ -1323,6 +1339,12 @@ export interface BlueprintCharacterSpec {
   gravity?: boolean;
   /** Default true: keeps planted stance feet locked cleanly to footY during idle, breathing, walk, run, and crouch */
   lockFeetToGround?: boolean;
+  /** Opt-in (default false): disables all auto-injected limbs/face/joint caps/shadows/heuristic re-bucketing/force-welds on `style: "custom"` rigs */
+  strictCustomRig?: boolean;
+  /** Opt-in (default false): suppresses outer studio ground contact shadow under this character */
+  suppressShadow?: boolean;
+  /** Opt-in: declares which direction authored `views.side` artwork faces (`"left"` avoids double-flipping & inverted knees/shoes) */
+  authoredSideFacing?: 'left' | 'right';
   /** Set true when character is wading/submerged in water (clips lower body cleanly below animated waterline with concentric ripples) */
   inWater?: boolean;
   /** Explicit divine/superhero override allowing a character to stand directly on top of an open water surface without shore-snapping or submersion */
@@ -1831,6 +1853,16 @@ export interface BlueprintCameraKeyframe {
   tiltDeg?: number;
   /** Optional explicit coordinate mode for x/y/targetX/targetY ('percent': 0..100, 'normalized': 0..1). Omitted keeps legacy auto-heuristic. */
   coordMode?: 'percent' | 'normalized';
+  /** Optional animated rack-focus vertical focal plane (0..1, alias for `focalY`) */
+  focusY?: number;
+  /** Optional animated rack-focus vertical focal plane (0..1) */
+  focalY?: number;
+  /** Optional animated rack-focus blur strength in px (capped 0..6) */
+  blurAmount?: number;
+  /** Optional parameterized cubic-bezier easing `[x1, y1, x2, y2]` */
+  cubicBezier?: [number, number, number, number];
+  /** Optional deterministic spring easing `{ stiffness, damping, mass }` */
+  spring?: { stiffness?: number; damping?: number; mass?: number };
   easing?: BlueprintMotionEasing;
 }
 
@@ -1861,6 +1893,16 @@ export interface BlueprintShotCameraConfig {
   carryFromPrevShot?: boolean;
   /** Optional explicit coordinate mode for keyframe/target coordinates ('percent': 0..100, 'normalized': 0..1) */
   coordMode?: 'percent' | 'normalized';
+  /** Optional organic handheld breathing sway (`amp: 0..24`, `freq: 0.05..3.0`), separate from impact `shake` */
+  handheld?: { amp?: number; freq?: number };
+  /** Optional base rack-focus vertical focal plane (0..1) */
+  focusY?: number;
+  /** Optional base rack-focus vertical focal plane (0..1) */
+  focalY?: number;
+  /** Optional base rack-focus blur strength in px (capped 0..6) */
+  blurAmount?: number;
+  /** Optional lens depth-of-field (`focalY`/`blurAmount` or `focusZ`/`blurPx`) */
+  depthOfField?: boolean | { focusZ?: number; blurPx?: number; focalY?: number; blurAmount?: number };
   easing?: BlueprintMotionEasing;
   keyframes?: BlueprintCameraKeyframe[];
   cameraKeyframes?: BlueprintCameraKeyframe[];
@@ -2033,8 +2075,10 @@ export interface BlueprintShotSpec {
   orbitTargetY?: number;
   /** Optional 2.5D vertical camera tilt angle in degrees (-30..30) */
   tiltDeg?: number;
-  /** Optional depth-of-field optical focus plane (`true` or `{ focusZ?: number; blurPx?: number }`) */
-  depthOfField?: boolean | { focusZ?: number; blurPx?: number };
+  /** Optional depth-of-field optical focus plane (`true` or `{ focusZ?: number; blurPx?: number; focalY?: number; blurAmount?: number }`) */
+  depthOfField?: boolean | { focusZ?: number; blurPx?: number; focalY?: number; blurAmount?: number };
+  /** Optional organic handheld breathing sway (`amp: 0..24`, `freq: 0.05..3.0`), separate from impact `shake` */
+  handheld?: { amp?: number; freq?: number };
   /** Optional directional camera motion blur strength (`0..1` or `boolean`) */
   motionBlur?: boolean | number;
   /** Optional deterministic camera smoothing/damping factor (0..1; 0/omitted = exact legacy behavior) */
