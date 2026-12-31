@@ -3506,8 +3506,8 @@ export function getAiBuilderGoldenExamples(
           backgroundColor: '#F8FAFC',
           transparent: false,
           layers: [
-            { kind: 'roundedRect', x: 0.08, y: 0.12, w: 0.84, h: 0.76, r: 0.08, fill: '#E2E8F0', opacity: 1 },
-            { kind: 'text', text: 'LABEL', x: 0.5, y: 0.52, fontSize: 32, fill: '#0F172A', align: 'center', opacity: 1 },
+            { kind: 'roundedRect', cx: 0.5, cy: 0.5, w: 0.84, h: 0.76, borderRadius: 0.08, fill: '#E2E8F0', opacity: 1 },
+            { kind: 'text', text: 'LABEL', x: 0.5, y: 0.52, fontSize: 0.14, fill: '#0F172A', align: 'center', opacity: 1 },
           ],
           maps: { bump: { scale: 0.03, invert: false }, roughness: { range: [0.35, 0.85], invert: false } },
         },

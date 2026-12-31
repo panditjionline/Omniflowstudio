@@ -639,6 +639,7 @@ export interface Webgl3dMeshSpec {
   clipExempt?: boolean;
   castShadow?: boolean;
   receiveShadow?: boolean;
+  renderOrder?: number;
 }
 
 export interface Webgl3dLightSpec {
@@ -3008,6 +3009,62 @@ function buildGeometry(
   }
 }
 
+export function resolveWebgl3dCanvasMaterialFlags(params: {
+  hasCanvasTex: boolean;
+  canvasSpec: NormalizedWebgl3dCanvasMap;
+  materialTransparent?: boolean;
+  materialPolygonOffset?: boolean;
+  txTransparent: boolean;
+  txDepthWrite: boolean;
+}): {
+  isExplicitOpaqueCanvas: boolean;
+  isAlphaCutoutCanvas: boolean;
+  isTransparentCanvasDecal: boolean;
+  transparent: boolean;
+  depthWrite: boolean;
+  alphaTest: number;
+  polygonOffset: boolean;
+} {
+  const { hasCanvasTex, canvasSpec, materialTransparent, materialPolygonOffset, txTransparent, txDepthWrite } = params;
+  const isExplicitOpaqueCanvas = Boolean(
+    hasCanvasTex &&
+      canvasSpec.backgroundColor !== null &&
+      !canvasSpec.transparent &&
+      !canvasSpec.alphaCutout,
+  );
+  const isAlphaCutoutCanvas = Boolean(
+    hasCanvasTex &&
+      !isExplicitOpaqueCanvas &&
+      (canvasSpec.alphaCutout || materialTransparent === false || !canvasSpec.transparent),
+  );
+  const isTransparentCanvasDecal = Boolean(
+    hasCanvasTex && canvasSpec.transparent && !isAlphaCutoutCanvas && !isExplicitOpaqueCanvas,
+  );
+  const polygonOffset =
+    materialPolygonOffset === true ||
+    ((isTransparentCanvasDecal || isAlphaCutoutCanvas) && materialPolygonOffset !== false);
+  const transparent =
+    isExplicitOpaqueCanvas || isAlphaCutoutCanvas
+      ? false
+      : txTransparent || isTransparentCanvasDecal;
+  const depthWrite =
+    isExplicitOpaqueCanvas || isAlphaCutoutCanvas
+      ? true
+      : isTransparentCanvasDecal
+        ? false
+        : txDepthWrite;
+  const alphaTest = isTransparentCanvasDecal || isAlphaCutoutCanvas ? 0.05 : 0;
+  return {
+    isExplicitOpaqueCanvas,
+    isAlphaCutoutCanvas,
+    isTransparentCanvasDecal,
+    transparent,
+    depthWrite,
+    alphaTest,
+    polygonOffset,
+  };
+}
+
 function buildMaterial(
   THREE: typeof ThreeNS,
   spec: Webgl3dMaterialSpec | undefined,
@@ -3050,12 +3107,16 @@ function buildMaterial(
   };
   if (atlasEntry) {
     const slotTf = getAtlasSlotTransform(canvasSpec.atlasSlot);
+    const halfTexel = 0.5 / WEBGL3D_ATLAS_CANVAS_SIZE;
     const subTex = atlasEntry.baseTex.clone();
     subTex.source = atlasEntry.baseTex.source;
+    subTex.colorSpace = THREE.SRGBColorSpace;
+    subTex.flipY = true;
     subTex.wrapS = THREE.ClampToEdgeWrapping;
     subTex.wrapT = THREE.ClampToEdgeWrapping;
-    subTex.repeat.set(slotTf.uvRepeatX, slotTf.uvRepeatY);
-    subTex.offset.set(slotTf.uvOffsetX, slotTf.uvOffsetY);
+    subTex.repeat.set(slotTf.uvRepeatX - halfTexel * 2, slotTf.uvRepeatY - halfTexel * 2);
+    subTex.offset.set(slotTf.uvOffsetX + halfTexel, slotTf.uvOffsetY + halfTexel);
+    subTex.updateMatrix();
     subTex.needsUpdate = true;
     disposables.push(subTex);
     canvasTexSet = { map: subTex };
@@ -3099,10 +3160,18 @@ function buildMaterial(
   );
 
   const albedoMap = canvasTex ?? noiseMaps.albedoTex;
-  const isTransparentCanvasDecal = Boolean(canvasTex && canvasSpec.transparent);
-  const usePolygonOffset = m.polygonOffset === true || (isTransparentCanvasDecal && m.polygonOffset !== false);
-  const effectiveTransparent = tx.transparent || isTransparentCanvasDecal;
-  const effectiveDepthWrite = isTransparentCanvasDecal ? false : tx.depthWrite;
+  const canvasFlags = resolveWebgl3dCanvasMaterialFlags({
+    hasCanvasTex: Boolean(canvasTex),
+    canvasSpec,
+    materialTransparent: m.transparent,
+    materialPolygonOffset: m.polygonOffset,
+    txTransparent: tx.transparent,
+    txDepthWrite: tx.depthWrite,
+  });
+  const usePolygonOffset = canvasFlags.polygonOffset;
+  const effectiveTransparent = canvasFlags.transparent;
+  const effectiveDepthWrite = canvasFlags.depthWrite;
+  const effectiveAlphaTest = canvasFlags.alphaTest;
   const resolvedFog = resolveWebgl3dMaterialFog(m);
   const resolvedEmissive = sanitizeHex(m.emissive, '#000000');
   const resolvedEmissiveIntensity = clamp(isFiniteNum(m.emissiveIntensity) ? m.emissiveIntensity : 0, 0, 3);
@@ -3143,7 +3212,7 @@ function buildMaterial(
         polygonOffset: usePolygonOffset,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
-        alphaTest: isTransparentCanvasDecal ? 0.05 : 0,
+        alphaTest: effectiveAlphaTest,
         toonSteps: m.toonSteps,
         toonBands: m.toonBands,
       },
@@ -3167,7 +3236,7 @@ function buildMaterial(
     envMapIntensity: tx.envMapIntensity,
     wireframe: m.wireframe === true,
     ...(usePolygonOffset ? { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 } : {}),
-    ...(isTransparentCanvasDecal ? { alphaTest: 0.05 } : {}),
+    ...(effectiveAlphaTest > 0 ? { alphaTest: effectiveAlphaTest } : {}),
     ...(albedoMap ? { map: albedoMap } : {}),
     ...(effectiveBumpMap ? { bumpMap: effectiveBumpMap, bumpScale: effectiveBumpScale } : {}),
     ...(effectiveRoughnessMap ? { roughnessMap: effectiveRoughnessMap } : {}),
@@ -3469,7 +3538,13 @@ function rebuildScene(
         actx.beginPath();
         actx.rect(0, 0, WEBGL3D_ATLAS_TILE_SIZE, WEBGL3D_ATLAS_TILE_SIZE);
         actx.clip();
-        renderCanvasMapToContext(actx, { ...sp, size: WEBGL3D_ATLAS_TILE_SIZE });
+        if (sp.coordSpace === 'pixel' && sp.size !== WEBGL3D_ATLAS_TILE_SIZE) {
+          const tileScale = WEBGL3D_ATLAS_TILE_SIZE / Math.max(1, sp.size);
+          actx.scale(tileScale, tileScale);
+          renderCanvasMapToContext(actx, sp);
+        } else {
+          renderCanvasMapToContext(actx, { ...sp, size: WEBGL3D_ATLAS_TILE_SIZE });
+        }
         actx.restore();
       }
       const baseTex = new THREE.CanvasTexture(cvs);
@@ -3889,6 +3964,26 @@ function rebuildScene(
         }
         mesh.castShadow = allowShadowsThisScene && !useWater && ms.castShadow !== false;
         mesh.receiveShadow = allowShadowsThisScene && ms.receiveShadow !== false;
+        {
+          const matSpecForOrder = ms.materialId ? materialSpecMap.get(ms.materialId) : ms.material;
+          const isTransmissiveOrGlass =
+            (mat instanceof THREE.MeshPhysicalMaterial && mat.transmission > 0.01) ||
+            Boolean(
+              matSpecForOrder &&
+                isFiniteNum(matSpecForOrder.transmission) &&
+                matSpecForOrder.transmission > 0.01,
+            );
+          if (isFiniteNum(ms.renderOrder)) {
+            mesh.renderOrder = Math.round(clamp(ms.renderOrder, -100, 100));
+          } else if (isTransmissiveOrGlass) {
+            mesh.renderOrder = 2;
+          } else if (
+            mat.transparent &&
+            Boolean(matSpecForOrder?.canvasMap)
+          ) {
+            mesh.renderOrder = 1;
+          }
+        }
         pivotGroup.add(mesh);
 
         // Opt-in additive radial glow sprite fallback (draft / software GL / transparent hybrid sandwich / missing addons)

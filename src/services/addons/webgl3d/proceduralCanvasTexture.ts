@@ -109,6 +109,7 @@ export interface Webgl3dCanvasMapSpec {
   coordSpace?: 'normalized' | 'pixel';
   backgroundColor?: string;
   transparent?: boolean;
+  alphaCutout?: boolean;
   repeat?: number | [number, number];
   layers?: Webgl3dCanvasMapLayer[];
   maps?: Webgl3dCanvasMapReliefSpec;
@@ -124,6 +125,7 @@ export interface NormalizedWebgl3dCanvasMap {
   coordSpace: 'normalized' | 'pixel';
   backgroundColor: string | null;
   transparent: boolean;
+  alphaCutout: boolean;
   repeat: [number, number];
   layers: Webgl3dCanvasMapLayer[];
   bump: NormalizedWebgl3dCanvasBumpMap;
@@ -168,6 +170,7 @@ export function normalizeWebgl3dCanvasMap(
       coordSpace: 'normalized',
       backgroundColor: null,
       transparent: false,
+      alphaCutout: false,
       repeat: [1, 1],
       layers: [],
       bump: emptyBump,
@@ -196,7 +199,11 @@ export function normalizeWebgl3dCanvasMap(
     typeof raw.backgroundColor === 'string' && HEX_6_RE.test(raw.backgroundColor.trim())
       ? sanitizeStrictHex6(raw.backgroundColor, '#000000')
       : null;
-  const transparent = raw.transparent === true || bg === null;
+  const alphaCutout = raw.alphaCutout === true;
+  const transparent =
+    alphaCutout || raw.transparent === false
+      ? false
+      : raw.transparent === true || bg === null;
   const repX = Array.isArray(raw.repeat)
     ? clampNumeric(isFiniteNumber(raw.repeat[0]) ? raw.repeat[0] : 1, 0.25, 16)
     : isFiniteNumber(raw.repeat)
@@ -255,6 +262,7 @@ export function normalizeWebgl3dCanvasMap(
     coordSpace,
     backgroundColor: bg,
     transparent,
+    alphaCutout,
     repeat: [repX, repY],
     layers,
     bump,
@@ -320,6 +328,23 @@ function buildFillStyle(
   return null;
 }
 
+function resolveCanvasMetric(
+  val: number | undefined,
+  size: number,
+  coordSpace: 'normalized' | 'pixel',
+  fallbackNormalized: number,
+  minPx: number,
+  maxPx: number,
+): number {
+  const n = isFiniteNum(val) ? val : fallbackNormalized;
+  if (coordSpace === 'pixel') {
+    return clamp(n, minPx, maxPx);
+  }
+  // Guard against pixel-unit sizes (e.g. fontSize: 32, strokeWidth: 4) authored inside coordSpace: 'normalized'
+  const px = n > 1 ? n * (size / 256) : n * size;
+  return clamp(px, minPx, maxPx);
+}
+
 export function renderCanvasMapToContext(
   ctx: CanvasRenderingContext2D,
   spec: NormalizedWebgl3dCanvasMap,
@@ -344,13 +369,32 @@ export function renderCanvasMapToContext(
       typeof layer.stroke === 'string' && HEX_6_RE.test(layer.stroke.trim())
         ? layer.stroke.trim().toUpperCase()
         : null;
-    const lineWidth = resolveCoord(layer.strokeWidth, s, spec.coordSpace, 0.02);
+    const lineWidth = resolveCanvasMetric(
+      layer.strokeWidth,
+      s,
+      spec.coordSpace,
+      0.02,
+      0.5,
+      s * 0.25,
+    );
     ctx.lineCap = layer.lineCap || 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(0.5, lineWidth);
 
-    const cx = resolveCoord(layer.cx ?? layer.x, s, spec.coordSpace, 0.5);
-    const cy = resolveCoord(layer.cy ?? layer.y, s, spec.coordSpace, 0.5);
+    const isRectKind = layer.kind === 'rect' || layer.kind === 'roundedRect';
+    const isTopLeftRect =
+      isRectKind &&
+      layer.cx === undefined &&
+      layer.cy === undefined &&
+      (isFiniteNum(layer.x) || isFiniteNum(layer.y));
+    const rectW = isRectKind ? resolveCoord(layer.w, s, spec.coordSpace, 0.4) : 0;
+    const rectH = isRectKind ? resolveCoord(layer.h, s, spec.coordSpace, 0.4) : 0;
+    const cx = isTopLeftRect
+      ? resolveCoord(layer.x, s, spec.coordSpace, 0) + rectW * 0.5
+      : resolveCoord(layer.cx ?? layer.x, s, spec.coordSpace, 0.5);
+    const cy = isTopLeftRect
+      ? resolveCoord(layer.y, s, spec.coordSpace, 0) + rectH * 0.5
+      : resolveCoord(layer.cy ?? layer.y, s, spec.coordSpace, 0.5);
 
     if (isFiniteNum(layer.rotationDeg) && Math.abs(layer.rotationDeg) > 0.001) {
       ctx.translate(cx, cy);
@@ -361,21 +405,22 @@ export function renderCanvasMapToContext(
     ctx.beginPath();
     switch (layer.kind) {
       case 'rect': {
-        const w = resolveCoord(layer.w, s, spec.coordSpace, 0.4);
-        const h = resolveCoord(layer.h, s, spec.coordSpace, 0.4);
-        ctx.rect(cx - w * 0.5, cy - h * 0.5, w, h);
+        ctx.rect(cx - rectW * 0.5, cy - rectH * 0.5, rectW, rectH);
         break;
       }
       case 'roundedRect': {
-        const w = resolveCoord(layer.w, s, spec.coordSpace, 0.4);
-        const h = resolveCoord(layer.h, s, spec.coordSpace, 0.4);
-        const rad = Math.min(w * 0.5, h * 0.5, resolveCoord(layer.borderRadius ?? layer.radius, s, spec.coordSpace, 0.06));
-        const x0 = cx - w * 0.5;
-        const y0 = cy - h * 0.5;
+        const radRaw = layer.borderRadius ?? layer.radius ?? layer.r;
+        const rad = Math.min(
+          rectW * 0.5,
+          rectH * 0.5,
+          resolveCanvasMetric(radRaw, s, spec.coordSpace, 0.06, 0, Math.max(rectW, rectH) * 0.5),
+        );
+        const x0 = cx - rectW * 0.5;
+        const y0 = cy - rectH * 0.5;
         if (typeof ctx.roundRect === 'function') {
-          ctx.roundRect(x0, y0, w, h, rad);
+          ctx.roundRect(x0, y0, rectW, rectH, rad);
         } else {
-          ctx.rect(x0, y0, w, h);
+          ctx.rect(x0, y0, rectW, rectH);
         }
         break;
       }
@@ -435,7 +480,14 @@ export function renderCanvasMapToContext(
       }
       case 'text': {
         if (typeof layer.text === 'string' && layer.text.length > 0) {
-          const fs = Math.max(8, resolveCoord(layer.fontSize, s, spec.coordSpace, 0.14));
+          const fs = resolveCanvasMetric(
+            layer.fontSize,
+            s,
+            spec.coordSpace,
+            0.14,
+            8,
+            s * 0.8,
+          );
           ctx.font = `${layer.fontWeight || 'bold'} ${Math.round(fs)}px sans-serif`;
           ctx.textAlign = layer.align || 'center';
           ctx.textBaseline = 'middle';

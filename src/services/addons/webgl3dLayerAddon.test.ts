@@ -26,6 +26,7 @@ import {
 import {
   WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE,
   deriveGrayscaleReliefBuffer,
+  renderCanvasMapToContext,
 } from './webgl3d/proceduralCanvasTexture';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -100,6 +101,7 @@ import {
   normalizeWebgl3dTubePath,
   normalizeWebgl3dTubeTaper,
   normalizeWebgl3dWaterShader,
+  resolveWebgl3dCanvasMaterialFlags,
   resolveWebgl3dMaterialFog,
   resolveWebgl3dParentLinks,
   resolveWebgl3dShadowLightIndex,
@@ -2338,5 +2340,142 @@ test('Phase 6 lazyDispose window policy, validator stats, and _aiBuilderContract
   assert.ok(String(contractW.lazyDispose).includes('renderLists'));
 });
 
+test('Audit fixes: canvasMap alphaCutout/transparent:false stay opaque for transmission, legacy defaults preserved, and selectiveBloom note present', () => {
+  const layer = [{ kind: 'circle' as const, x: 0.5, y: 0.5, r: 0.3, fill: '#0F766E' }];
 
+  const legacy = normalizeWebgl3dCanvasMap({ layers: layer });
+  assert.equal(legacy.transparent, true);
+  assert.equal(legacy.alphaCutout, false);
 
+  const explicitOpaque = normalizeWebgl3dCanvasMap({ transparent: false, layers: layer });
+  assert.equal(explicitOpaque.transparent, false);
+  assert.equal(explicitOpaque.alphaCutout, false);
+
+  const cutout = normalizeWebgl3dCanvasMap({ alphaCutout: true, transparent: true, layers: layer });
+  assert.equal(cutout.alphaCutout, true);
+  assert.equal(cutout.transparent, false);
+
+  const contractW = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractW.selectiveBloom).includes('bloom.forceFallback: true'));
+});
+
+test('Atlas v2 fixes: normalized rect top-left x/y, pixel-valued fontSize/strokeWidth guard, and explicit opaque canvasMap flags', () => {
+  const ops: Array<unknown[]> = [];
+  const mockCtx = {
+    save: () => ops.push(['save']),
+    restore: () => ops.push(['restore']),
+    translate: (x: number, y: number) => ops.push(['translate', x, y]),
+    rotate: (a: number) => ops.push(['rotate', a]),
+    beginPath: () => ops.push(['beginPath']),
+    rect: (x: number, y: number, w: number, h: number) => ops.push(['rect', x, y, w, h]),
+    roundRect: (x: number, y: number, w: number, h: number, r: number) =>
+      ops.push(['roundRect', Math.round(x * 100) / 100, Math.round(y * 100) / 100, Math.round(w * 100) / 100, Math.round(h * 100) / 100, Math.round(r * 100) / 100]),
+    clip: () => ops.push(['clip']),
+    clearRect: (x: number, y: number, w: number, h: number) => ops.push(['clearRect', x, y, w, h]),
+    fillRect: (x: number, y: number, w: number, h: number) => ops.push(['fillRect', x, y, w, h]),
+    fill: () => ops.push(['fill']),
+    stroke: () => ops.push(['stroke', mockCtx.lineWidth]),
+    arc: (...a: number[]) => ops.push(['arc', ...a]),
+    fillText: (t: string, x: number, y: number) => ops.push(['fillText', t, x, y, mockCtx.font, mockCtx.fillStyle]),
+    strokeText: (t: string, x: number, y: number) => ops.push(['strokeText', t, x, y]),
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: '',
+    lineJoin: '',
+    font: '',
+    textAlign: '',
+    textBaseline: '',
+  } as unknown as CanvasRenderingContext2D;
+
+  // date_plate in slot 1 with top-left roundedRect (x,y,w,h,r) and pixel-unit fontSize in coordSpace: normalized
+  const dateSpec = normalizeWebgl3dCanvasMap({
+    atlasId: 'ghadi_atlas',
+    atlasSlot: 1,
+    size: 256,
+    coordSpace: 'normalized',
+    layers: [
+      { kind: 'roundedRect', x: 0.08, y: 0.12, w: 0.84, h: 0.76, r: 0.08, fill: '#0F172A', stroke: '#F59E0B', strokeWidth: 4, opacity: 1 },
+      { kind: 'text', text: 'आज की रात', x: 0.5, y: 0.35, fontSize: 28, fill: '#FFFFFF', align: 'center' },
+      { kind: 'text', text: '12:05', x: 0.5, y: 0.68, fontSize: 42, fill: '#F59E0B', align: 'center' },
+    ],
+  });
+  const slotTf = getAtlasSlotTransform(dateSpec.atlasSlot);
+  assert.equal(slotTf.pxX, 256);
+  assert.equal(slotTf.pxY, 0);
+  renderCanvasMapToContext(mockCtx, { ...dateSpec, size: WEBGL3D_ATLAS_TILE_SIZE });
+
+  const rrOp = ops.find((o) => o[0] === 'roundRect');
+  assert.deepEqual(rrOp, ['roundRect', 20.48, 30.72, 215.04, 194.56, 20.48]);
+  assert.deepEqual(ops.find((o) => o[0] === 'stroke'), ['stroke', 4]);
+
+  const textOps = ops.filter((o) => o[0] === 'fillText');
+  assert.deepEqual(textOps[0], ['fillText', 'आज की रात', 128, 89.6, 'bold 28px sans-serif', '#FFFFFF']);
+  assert.deepEqual(textOps[1], ['fillText', '12:05', 128, 174.08, 'bold 42px sans-serif', '#F59E0B']);
+
+  // Centered roundedRect (cx, cy) and normalized fontSize remain intact
+  ops.length = 0;
+  const centeredSpec = normalizeWebgl3dCanvasMap({
+    size: 256,
+    coordSpace: 'normalized',
+    layers: [
+      { kind: 'roundedRect', cx: 0.5, cy: 0.5, w: 0.84, h: 0.76, borderRadius: 0.08, fill: '#E2E8F0' },
+      { kind: 'text', text: 'LABEL', x: 0.5, y: 0.52, fontSize: 0.14, fill: '#0F172A' },
+    ],
+  });
+  renderCanvasMapToContext(mockCtx, centeredSpec);
+  assert.deepEqual(ops.find((o) => o[0] === 'roundRect'), ['roundRect', 20.48, 30.72, 215.04, 194.56, 20.48]);
+  assert.deepEqual(ops.find((o) => o[0] === 'fillText'), ['fillText', 'LABEL', 128, 133.12, 'bold 36px sans-serif', '#0F172A']);
+
+  // Full-tile rect without x/y stays centered at (0, 0, 256, 256)
+  ops.length = 0;
+  renderCanvasMapToContext(mockCtx, normalizeWebgl3dCanvasMap({
+    size: 256,
+    layers: [{ kind: 'rect', w: 1, h: 1, fill: '#FFFFFF' }],
+  }));
+  assert.deepEqual(ops.find((o) => o[0] === 'rect'), ['rect', 0, 0, 256, 256]);
+
+  // Explicit opaque canvasMap (dial behind transmission glass) compiles as pure opaque (alphaTest 0, transparent false, depthWrite true)
+  const dialSpec = normalizeWebgl3dCanvasMap({
+    atlasId: 'ghadi_atlas',
+    atlasSlot: 0,
+    backgroundColor: '#EFE3CC',
+    transparent: false,
+    layers: [{ kind: 'circle', cx: 0.5, cy: 0.5, r: 0.45, fill: '#EFE3CC' }],
+  });
+  const dialFlags = resolveWebgl3dCanvasMaterialFlags({
+    hasCanvasTex: true,
+    canvasSpec: dialSpec,
+    materialTransparent: false,
+    txTransparent: false,
+    txDepthWrite: true,
+  });
+  assert.equal(dialFlags.isExplicitOpaqueCanvas, true);
+  assert.equal(dialFlags.transparent, false);
+  assert.equal(dialFlags.depthWrite, true);
+  assert.equal(dialFlags.alphaTest, 0);
+
+  // Explicit alphaCutout keeps transparent:false + depthWrite:true + alphaTest:0.05
+  const cutoutFlags = resolveWebgl3dCanvasMaterialFlags({
+    hasCanvasTex: true,
+    canvasSpec: normalizeWebgl3dCanvasMap({ alphaCutout: true, transparent: true, layers: [{ kind: 'circle', cx: 0.5, cy: 0.5, r: 0.3, fill: '#FFFFFF' }] }),
+    txTransparent: false,
+    txDepthWrite: true,
+  });
+  assert.equal(cutoutFlags.transparent, false);
+  assert.equal(cutoutFlags.depthWrite, true);
+  assert.equal(cutoutFlags.alphaTest, 0.05);
+
+  // Legacy transparent decal defaults remain unchanged
+  const legacyFlags = resolveWebgl3dCanvasMaterialFlags({
+    hasCanvasTex: true,
+    canvasSpec: normalizeWebgl3dCanvasMap({ layers: [{ kind: 'circle', cx: 0.5, cy: 0.5, r: 0.3, fill: '#FFFFFF' }] }),
+    txTransparent: false,
+    txDepthWrite: true,
+  });
+  assert.equal(legacyFlags.isTransparentCanvasDecal, true);
+  assert.equal(legacyFlags.transparent, true);
+  assert.equal(legacyFlags.depthWrite, false);
+  assert.equal(legacyFlags.alphaTest, 0.05);
+});
