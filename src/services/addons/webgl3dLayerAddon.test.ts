@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
+import { attachFogClampingToMaterial, buildToonMaterial } from './webgl3d/toonMaterialHelper';
 import {
   WEBGL3D_MAX_AUDIO_REACTIVE_TRACKS,
   WEBGL3D_MAX_CLOTH_SEGMENTS,
@@ -21,29 +23,48 @@ import {
   computeWebgl3dBackingSize,
   disposeWebgl3dAddon,
   drawWebgl3dLayerIfReady,
+  evaluateDampedNoise1D,
+  evaluateGazeRotationOffset,
   evaluateSpringFollowResponse,
   evaluateWebgl3dAudioReactive,
   evaluateWebgl3dBlinkScaleY,
   evaluateWebgl3dMeshKeyframes,
   evaluateWebgl3dProceduralMotion,
   isWebgl3dShot,
+  normalizeToonGradientStops,
   normalizeWebgl3dAudioReactive,
   normalizeWebgl3dBlink,
+  normalizeWebgl3dCanvasMap,
   normalizeWebgl3dClothWave,
   normalizeWebgl3dConfig,
+  normalizeWebgl3dExtrudeOutline,
+  normalizeWebgl3dGaze,
   normalizeWebgl3dKeyframes,
   normalizeWebgl3dLathePoints,
+  normalizeWebgl3dOutline,
   normalizeWebgl3dProceduralMotion,
   normalizeWebgl3dProceduralNoise,
   normalizeWebgl3dSpringFollow,
+  normalizeWebgl3dTubePath,
+  normalizeWebgl3dTubeTaper,
   normalizeWebgl3dWaterShader,
   resolveWebgl3dMaterialFog,
   resolveWebgl3dParentLinks,
   resolveWebgl3dShadowLightIndex,
   resolveWebgl3dTransmissionParams,
   sampleProceduralPatternValue,
+  WEBGL3D_MAX_CANVAS_TEX_SIZE,
+  WEBGL3D_MAX_EXTRUDE_POINTS,
+  WEBGL3D_MAX_TUBE_POINTS,
+  WEBGL3D_MIN_CANVAS_TEX_SIZE,
 } from './webgl3dLayerAddon';
-import { createCompactAiBuilderContract } from '../blueprintSchemaValidator';
+import { buildJsonSourceMap, lookupJsonSourceLocation } from './webgl3d/jsonSourceMap';
+import { validateWebgl3dShotConfig, type Webgl3dValidationDiagnostic } from './webgl3d/webgl3dValidator';
+import {
+  createCompactAiBuilderContract,
+  runBlueprintImportPreflight,
+  validateAndAutoFixBlueprint,
+} from '../blueprintSchemaValidator';
 
 test('isWebgl3dShot opts in strictly on engineLayer: "webgl_3d" only', () => {
   assert.equal(isWebgl3dShot(undefined), false);
@@ -131,7 +152,8 @@ test('resolveWebgl3dParentLinks handles valid chains, orphans, self-parents, cyc
   assert.equal(res.parentIndices[9], -1); // 3-cycle -> root
   assert.deepEqual(res.detachedToRoot.sort((a, b) => a - b), [3, 4, 5, 6, 7, 8, 9]);
 
-  // Chain deeper than WEBGL3D_MAX_RIG_DEPTH (12) detaches deeper nodes safely to root
+  // Chain deeper than WEBGL3D_MAX_RIG_DEPTH (16) detaches deeper nodes safely to root
+  assert.equal(WEBGL3D_MAX_RIG_DEPTH, 16);
   const deepChain = Array.from({ length: WEBGL3D_MAX_RIG_DEPTH + 4 }, (_, i) => ({
     id: `n${i}`,
     parentId: i === 0 ? undefined : `n${i - 1}`,
@@ -342,7 +364,7 @@ test('normalizeWebgl3dProceduralMotion and evaluateWebgl3dProceduralMotion suppo
 });
 
 test('normalizeWebgl3dSpringFollow and evaluateSpringFollowResponse clamp limits and are seek-deterministic', () => {
-  assert.equal(WEBGL3D_MAX_SPRING_NODES, 16);
+  assert.equal(WEBGL3D_MAX_SPRING_NODES, 24);
   assert.equal(normalizeWebgl3dSpringFollow(undefined).enabled, false);
   const spec = normalizeWebgl3dSpringFollow({
     lagSec: 2,
@@ -623,3 +645,224 @@ test('normalizeWebgl3dClothWave, normalizeWebgl3dLathePoints, and normalizeWebgl
   assert.equal(normCfg.meshes[1].phiStartDeg, 45);
   assert.equal(normCfg.meshes[1].phiLengthDeg, 270);
 });
+
+test('Phase 1 helpers normalize toon gradient stops, inverted-hull outline, fog near/maxFog, and sky envIntensity', () => {
+  // Omitted outline disables cleanly
+  assert.equal(normalizeWebgl3dOutline(undefined).enabled, false);
+  assert.equal(normalizeWebgl3dOutline(false).enabled, false);
+
+  const ol = normalizeWebgl3dOutline({ color: '#1a2b3c', thickness: 0.9 });
+  assert.equal(ol.enabled, true);
+  assert.equal(ol.color, '#1A2B3C');
+  assert.equal(ol.thickness, 0.25); // clamped max 0.25
+
+  // Step gradient stops (2..5) & custom unsorted bands
+  assert.equal(normalizeToonGradientStops(1).length, 2);
+  assert.equal(normalizeToonGradientStops(9).length, 5);
+  assert.deepEqual(Array.from(normalizeToonGradientStops(undefined, [0.9, 0.25, 0.55])), [64, 140, 230]);
+
+  const norm = normalizeWebgl3dConfig({
+    volumetricFog: { enabled: true, near: 12, maxFog: 0.45 },
+    hdriSky: { enabled: true, envIntensity: 2.8 },
+  });
+  assert.equal(norm.fogNear, 12);
+  assert.equal(norm.fogMax, 0.45);
+  assert.equal(norm.skyEnvIntensity, 1.5);
+
+  // Default omissions stay backward-compatible (fogNear=0, fogMax=1, skyEnvIntensity=null)
+  const legacyNorm = normalizeWebgl3dConfig({ volumetricFog: true, hdriSky: true });
+  assert.equal(legacyNorm.fogNear, 0);
+  assert.equal(legacyNorm.fogMax, 1);
+  assert.equal(legacyNorm.skyEnvIntensity, null);
+});
+
+test('Phase 2 helpers normalize procedural canvasMap, deduplicate extrude outlines, and taper tubes', () => {
+  const cm = normalizeWebgl3dCanvasMap({
+    size: 420,
+    transparent: true,
+    layers: [
+      { kind: 'ellipse', cx: 0.35, cy: 0.45, rx: 0.08, ry: 0.11, fill: '#111827' },
+      { kind: 'arc', cx: 0.5, cy: 0.65, r: 0.1, startDeg: 10, endDeg: 170, stroke: '#be123c' },
+    ],
+  });
+  assert.ok(cm);
+  assert.equal(cm!.size, 512); // snapped pow2 in 128..512
+  assert.equal(cm!.transparent, true);
+  assert.equal(cm!.layers.length, 2);
+
+  const cmMin = normalizeWebgl3dCanvasMap({ size: 32, layers: [{ kind: 'circle', cx: 0.5, cy: 0.5, r: 0.2 }] });
+  assert.equal(cmMin!.size, WEBGL3D_MIN_CANVAS_TEX_SIZE);
+
+  // Dedupe consecutive identical points & enforce 32-pt cap on extrude
+  const deduped = normalizeWebgl3dExtrudeOutline([
+    [0, 0],
+    [0, 0],
+    [1, 0],
+    [0.5, 1],
+  ]);
+  assert.equal(deduped.length, 3);
+  const cappedExtrude = normalizeWebgl3dExtrudeOutline(
+    Array.from({ length: 50 }, (_, i) => [Math.cos(i), Math.sin(i)] as [number, number]),
+  );
+  assert.equal(cappedExtrude.length, WEBGL3D_MAX_EXTRUDE_POINTS);
+
+  // Tube path & taper
+  const cappedTube = normalizeWebgl3dTubePath(
+    Array.from({ length: 40 }, (_, i) => [i * 0.1, Math.sin(i), 0] as [number, number, number]),
+  );
+  assert.equal(cappedTube.length, WEBGL3D_MAX_TUBE_POINTS);
+  assert.deepEqual(normalizeWebgl3dTubeTaper([1.5, 0.25]), [1.5, 0.25]);
+});
+
+test('Phase 3 jsonSourceMap & webgl3dValidator emit accurate line numbers cleanly without blocking legacy imports', () => {
+  const sampleJson = JSON.stringify(
+    {
+      schemaVersion: 'omniflow-master-blueprint-v5',
+      shots: [
+        {
+          shotId: 'bad_3d',
+          durationSec: 4,
+          engineLayer: 'webgl_3d',
+          webgl3d: {
+            volumetricFog: { enabled: true, density: 0.12 },
+            materials: [{ id: 'badMat', color: '#XYZ', shaderMode: 'ultraToon' }],
+            meshes: [
+              { id: 'bgWall', geometry: 'box', position: [0, 0, -25] },
+              { id: 'head', geometry: 'pyramid', materialId: 'missingMat', parentId: 'head' },
+            ],
+          },
+        },
+      ],
+    },
+    null,
+    2,
+  );
+
+  const sm = buildJsonSourceMap(sampleJson);
+  const geomLoc = lookupJsonSourceLocation(sm, '$.shots[0].webgl3d.meshes[1].geometry');
+  assert.ok(geomLoc && geomLoc.line > 1 && geomLoc.column >= 1);
+
+  const directDiags: Webgl3dValidationDiagnostic[] = [];
+  validateWebgl3dShotConfig(JSON.parse(sampleJson).shots[0].webgl3d, '$.shots[0].webgl3d', directDiags);
+  const codes = new Set(directDiags.map((d) => d.code));
+  assert.ok(codes.has('WEBGL3D_UNKNOWN_GEOMETRY'));
+  assert.ok(codes.has('WEBGL3D_MISSING_MATERIAL_ID'));
+  assert.ok(codes.has('WEBGL3D_SELF_PARENT'));
+  assert.ok(codes.has('WEBGL3D_INVALID_HEX6'));
+  assert.ok(codes.has('WEBGL3D_UNKNOWN_SHADER_MODE'));
+  assert.ok(codes.has('WEBGL3D_FOG_WASHOUT_RISK'));
+
+  const preflight = runBlueprintImportPreflight(sampleJson);
+  assert.equal(preflight.blocking, false);
+  const geomPreflight = preflight.findings.find((f) => f.code === 'WEBGL3D_UNKNOWN_GEOMETRY');
+  assert.ok(geomPreflight && typeof geomPreflight.line === 'number' && geomPreflight.line === geomLoc!.line);
+
+  const report = validateAndAutoFixBlueprint(sampleJson);
+  assert.equal(report.ok, false);
+  const errGeom = report.errors.find((e) => e.code === 'WEBGL3D_UNKNOWN_GEOMETRY');
+  assert.ok(errGeom && errGeom.line === geomLoc!.line);
+
+  // Legacy 2D blueprint still passes cleanly with zero false webgl3d errors
+  const legacyRes = validateAndAutoFixBlueprint({
+    schemaVersion: 'omniflow-master-blueprint-v5',
+    shots: [{ shotId: 's1', durationSec: 3, narration: 'Hello world' }],
+  });
+  assert.equal(legacyRes.ok, true);
+  assert.equal(legacyRes.errors.length, 0);
+});
+
+test('Phase 4 rigMotionHelper, 2-channel audioReactive, dampedNoise, and _aiBuilderContract updates work cleanly', () => {
+  const n1 = evaluateDampedNoise1D(1.25, 2.0, 0.5);
+  const n2 = evaluateDampedNoise1D(1.25, 2.0, 0.5);
+  assert.equal(n1, n2);
+  assert.ok(Math.abs(n1) <= 1.0);
+
+  const motion = normalizeWebgl3dProceduralMotion([
+    { wave: 'dampedNoise', property: 'rotationDeg', axis: 'y', amp: 10, freq: 1.5, phase: 0.3 },
+  ]);
+  const motOut = evaluateWebgl3dProceduralMotion(motion, 0.7);
+  assert.ok(Number.isFinite(motOut.rotY) && Math.abs(motOut.rotY) <= (10 * Math.PI) / 180 + 1e-6);
+
+  // 2-channel speech openness/width vs energy
+  const speechTracks = normalizeWebgl3dAudioReactive([
+    { source: 'openness', target: 'scaleY', amp: 1.0 },
+    { source: 'width', target: 'scaleX', amp: 0.5 },
+  ]);
+  const speechOut = evaluateWebgl3dAudioReactive(speechTracks, 0.1, 0, undefined, 0.8, 0.6);
+  assert.ok(Math.abs(speechOut.scaleYMul - 1.8) < 1e-6);
+  assert.ok(Math.abs(speechOut.scaleXMul - 1.3) < 1e-6);
+
+  // Gaze target clamps yaw/pitch safely and reuses scratch object
+  const gaze = normalizeWebgl3dGaze({ target: 'camera', maxYawDeg: 25, maxPitchDeg: 15, weight: 1 });
+  assert.equal(gaze.enabled, true);
+  const scratchGaze = { pitchAdd: 0, yawAdd: 0 };
+  const gazeRes = evaluateGazeRotationOffset(gaze, 0, 1.5, 0, 4, 3, 2, 0, 0, scratchGaze);
+  assert.equal(gazeRes, scratchGaze);
+  assert.ok(Math.abs(scratchGaze.yawAdd) <= (25 * Math.PI) / 180 + 1e-6);
+  assert.ok(Math.abs(scratchGaze.pitchAdd) <= (15 * Math.PI) / 180 + 1e-6);
+
+  // Contract reflects all 4 phases cleanly without breaking legacy substrings
+  const webgl3d = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(webgl3d.primitives).includes('extrude'));
+  assert.ok(String(webgl3d.primitives).includes('tube'));
+  assert.ok(String(webgl3d.materials).includes('shaderMode'));
+  assert.ok(String(webgl3d.canvasMap).includes('512'));
+  assert.ok(String(webgl3d.gazeTarget).includes('maxYawDeg'));
+  assert.ok(String(webgl3d.proceduralMotion).includes('dampedNoise'));
+  assert.ok(String(webgl3d.audioReactive).includes('openness'));
+  assert.ok(String(webgl3d.mobileNote).includes('24 spring nodes'));
+  assert.ok(String(webgl3d.mobileNote).includes('24 outlines'));
+  assert.ok(String(webgl3d.mobileNote).includes('8 canvasMaps'));
+});
+
+test('attachFogClampingToMaterial preserves Material.prototype.customProgramCacheKey and chained onBeforeCompile this-binding', () => {
+  const disposables: Array<{ dispose: () => void }> = [];
+  const stdMat = new THREE.MeshStandardMaterial({ color: '#ff0000', fog: true });
+  attachFogClampingToMaterial(stdMat, 6, 0.45);
+  const stdKey = stdMat.customProgramCacheKey();
+  assert.ok(stdKey.endsWith('_fogclamp_v1'));
+
+  const toonMat = buildToonMaterial(
+    THREE,
+    {
+      color: '#38bdf8',
+      emissive: '#000000',
+      emissiveIntensity: 0,
+      fog: true,
+      transparent: false,
+      opacity: 1,
+      depthWrite: true,
+      side: THREE.FrontSide,
+      wireframe: false,
+      toonSteps: 3,
+    },
+    disposables,
+  );
+  let prevCompileThis: unknown = null;
+  let prevKeyThis: unknown = null;
+  toonMat.customProgramCacheKey = function () {
+    prevKeyThis = this;
+    return 'custom_base_key';
+  };
+  toonMat.onBeforeCompile = function (shader) {
+    prevCompileThis = this;
+    shader.uniforms.uExtra = { value: 1 };
+  };
+
+  attachFogClampingToMaterial(toonMat, 4, 0.5);
+  assert.equal(toonMat.customProgramCacheKey(), 'custom_base_key_fogclamp_v1');
+  assert.equal(prevKeyThis, toonMat);
+
+  const mockShader = {
+    uniforms: {} as Record<string, { value: unknown }>,
+    vertexShader: '',
+    fragmentShader: '#include <fog_fragment>',
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  toonMat.onBeforeCompile(mockShader, {} as THREE.WebGLRenderer);
+  assert.equal(prevCompileThis, toonMat);
+  assert.equal(mockShader.uniforms.uFogNearOffset?.value, 4);
+  assert.equal(mockShader.uniforms.uFogMaxFactor?.value, 0.5);
+  assert.equal(mockShader.uniforms.uExtra?.value, 1);
+  assert.ok(mockShader.fragmentShader.includes('uFogMaxFactor'));
+});
+

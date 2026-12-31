@@ -24,6 +24,15 @@ import {
   mergeVaultIntoAssetLibrary,
 } from './customAssetVaultService';
 import { estimateCssColorLuminance } from './indicTextMetrics';
+import {
+  buildJsonSourceMap,
+  lookupJsonSourceLocation,
+  type JsonSourceMap,
+} from './addons/webgl3d/jsonSourceMap';
+import {
+  validateWebgl3dShotConfig,
+  type Webgl3dValidationDiagnostic,
+} from './addons/webgl3d/webgl3dValidator';
 import type { BlueprintAssetLibrary } from './mp4DirectorService';
 import {
   applyDirectorEmotionToCharacter,
@@ -730,26 +739,28 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       },
       webgl3d: {
         status: 'active',
-        schema: 'webgl3d?: { resolutionScale?: 0.4..0.75, backgroundColor?: "#RRGGBB", transparent?: boolean, camera?: { fov?: 18..95, position?: [x,y,z]|{x?,y?,z?}, target?: [x,y,z]|{x?,y?,z?} }, meshes?: [{ id?, parentId?, pivotOffset?: [x,y,z]|{x?,y?,z?}, kind?: "mesh"|"group", geometry?: "box"|"sphere"|"plane"|"cylinder"|"cone"|"torus"|"icosahedron"|"capsule"|"lathe", size?: number|[x,y,z], width?, height?, depth?, segments?: 2..64, radius?, radiusTop?, radiusBottom?, length?, tube?, points?: [[r,y]|{r?,x?,y}], phiStartDeg?: number, phiLengthDeg?: 10..360, position?: [x,y,z]|{x?,y?,z?}, rotationDeg?: [x,y,z]|{x?,y?,z?}, scale?: number|[x,y,z]|{x?,y?,z?}, materialId?, material?, fog?: boolean, spinDegPerSec?: [x,y,z]|{x?,y?,z?}, proceduralMotion?, springFollow?, audioReactive?, blink?, clothWave?, waterShader?, keyframes?: [{ t, position?: [x,y,z]|{x?,y?,z?}, rotationDeg?: [x,y,z]|{x?,y?,z?}, scale?: number|[x,y,z]|{x?,y?,z?}, opacity?, color?, easing?, cubicBezier?, spring? }] }], lights?: [{ type?: "ambient"|"hemisphere"|"directional"|"point"|"spot", color?: "#RRGGBB", groundColor?: "#RRGGBB", intensity?: 0..12, position?: [x,y,z]|{x?,y?,z?}, castShadow?: boolean }], materials?: [{ id?, color?, roughness?, metalness?, clearCoat?, clearcoatRoughness?, sheen?, sheenColor?, sheenRoughness?, transmission?, thickness?, ior?, emissive?, emissiveIntensity?, fog?: boolean, proceduralNoise?, displacementMap?, opacity? }], volumetricFog?: boolean|{ enabled?: boolean, color?: "#RRGGBB", density?: 0.002..0.25 }, hdriSky?: boolean|"#RRGGBB"|{ enabled?: boolean, topColor?: "#RRGGBB", horizonColor?: "#RRGGBB", bottomColor?: "#RRGGBB", exposure?: 0.3..2.0 }, planarReflection?: boolean|{ enabled?: boolean, y?: number, width?: 2..120, depth?: 2..120, opacity?: 0.05..0.85, tintColor?: "#RRGGBB" } }',
-        primitives: 'box | sphere | plane | cylinder | cone | torus | icosahedron | capsule | lathe (lathe uses points: [[radius,y]] 2..32 pts + optional phiStartDeg/phiLengthDeg; named dimension args width/height/depth/radius/radiusTop/radiusBottom/length/tube override size; size accepts number or [number, number, number], not {x,y,z})',
-        hierarchy: 'parentId links child pivot group to parent id (max depth 12; orphans, self-parents, and cycles fall back safely to root scene); pivotOffset rotates around joint anchor; kind: "group" creates empty transform node',
+        schema: 'webgl3d?: { resolutionScale?: 0.4..0.75, backgroundColor?: "#RRGGBB", transparent?: boolean, camera?: { fov?: 18..95, position?: [x,y,z]|{x?,y?,z?}, target?: [x,y,z]|{x?,y?,z?} }, meshes?: [{ id?, parentId?, pivotOffset?: [x,y,z]|{x?,y?,z?}, kind?: "mesh"|"group", geometry?: "box"|"sphere"|"plane"|"cylinder"|"cone"|"torus"|"icosahedron"|"capsule"|"lathe"|"extrude"|"tube", size?: number|[x,y,z], width?, height?, depth?, segments?: 2..64, radius?, radiusTop?, radiusBottom?, length?, tube?, points?: [[r,y]|{r?,x?,y}], outline?: [[x,y]]|{ enabled?, color?, thickness? }, outlinePoints?: [[x,y]], outlineStyle?: { enabled?, color?, thickness? }, curveSegments?: 2..12, bevel?: boolean, path?: [[x,y,z]], radiusTaper?: [start,end], tubularSegments?: 4..24, radialSegments?: 3..8, phiStartDeg?: number, phiLengthDeg?: 10..360, position?: [x,y,z]|{x?,y?,z?}, rotationDeg?: [x,y,z]|{x?,y?,z?}, scale?: number|[x,y,z]|{x?,y?,z?}, materialId?, material?, fog?: boolean, spinDegPerSec?: [x,y,z]|{x?,y?,z?}, proceduralMotion?, springFollow?, audioReactive?, blink?, gazeTarget?, clothWave?, waterShader?, keyframes?: [{ t, position?: [x,y,z]|{x?,y?,z?}, rotationDeg?: [x,y,z]|{x?,y?,z?}, scale?: number|[x,y,z]|{x?,y?,z?}, opacity?, color?, easing?, cubicBezier?, spring? }] }], lights?: [{ type?: "ambient"|"hemisphere"|"directional"|"point"|"spot", color?: "#RRGGBB", groundColor?: "#RRGGBB", intensity?: 0..12, position?: [x,y,z]|{x?,y?,z?}, castShadow?: boolean }], materials?: [{ id?, shaderMode?: "pbr"|"toon", toonSteps?: 2..5, toonBands?: number[], color?, roughness?, metalness?, clearCoat?, clearcoatRoughness?, sheen?, sheenColor?, sheenRoughness?, transmission?, thickness?, ior?, emissive?, emissiveIntensity?, fog?: boolean, proceduralNoise?, canvasMap?, displacementMap?, opacity? }], volumetricFog?: boolean|{ enabled?: boolean, color?: "#RRGGBB", density?: 0.002..0.25, near?: 0..80, maxFog?: 0.02..1 }, hdriSky?: boolean|"#RRGGBB"|{ enabled?: boolean, topColor?: "#RRGGBB", horizonColor?: "#RRGGBB", bottomColor?: "#RRGGBB", exposure?: 0.3..2.0, envIntensity?: 0..1.5 }, planarReflection?: boolean|{ enabled?: boolean, y?: number, width?: 2..120, depth?: 2..120, opacity?: 0.05..0.85, tintColor?: "#RRGGBB" } }',
+        primitives: 'box | sphere | plane | cylinder | cone | torus | icosahedron | capsule | lathe | extrude | tube (lathe uses points: [[radius,y]] 2..32 pts; extrude uses outline/outlinePoints [[x,y]] 3..32 pts + optional depth/bevel/curveSegments<=12; tube uses path [[x,y,z]] 2..32 pts + tubularSegments<=24/radialSegments<=8/radiusTaper; named dimension args override size; size accepts number or [number, number, number])',
+        hierarchy: 'parentId links child pivot group to parent id (max depth 16; orphans, self-parents, and cycles fall back safely to root scene); pivotOffset rotates around joint anchor; kind: "group" creates empty transform node',
         keyframes: 'Max 32 deterministic keyframes per mesh (position, rotationDeg, scale, opacity, color, easing, cubicBezier, spring) driven by sceneProgress',
-        materials: 'color ("#RRGGBB"), roughness (0..1; defaults to 0.06 when transmission > 0.01), metalness (0..1; defaults to 0 when transmission > 0.01), clearCoat/clearcoat (0..1; defaults to 0.9 when transmission > 0.01), clearcoatRoughness (0..1), sheen (0..1), sheenColor ("#RRGGBB"), sheenRoughness (0..1), transmission (0..1; crystal attenuation + translucent DoubleSide fallback on software GL), thickness (0..5), ior (1.0..2.333), emissive ("#RRGGBB"), emissiveIntensity (0..3), fog?: boolean (high-emissive >= 0.8 auto-opts out when omitted), opacity (0.05..1), transparent, wireframe, proceduralNoise, displacementMap',
+        materials: 'shaderMode?: "pbr"|"toon" (toon uses toonSteps 2..5 or toonBands[] stepped gradientMap + single-pass BackSide smooth-normal mesh.outline/outlineStyle, max 24 outlined meshes), color ("#RRGGBB"), roughness (0..1; defaults to 0.06 when transmission > 0.01), metalness (0..1; defaults to 0 when transmission > 0.01), clearCoat/clearcoat (0..1; defaults to 0.9 when transmission > 0.01), clearcoatRoughness (0..1), sheen (0..1), sheenColor ("#RRGGBB"), sheenRoughness (0..1), transmission (0..1; crystal attenuation + translucent DoubleSide fallback on software GL), thickness (0..5), ior (1.0..2.333), emissive ("#RRGGBB"), emissiveIntensity (0..3), fog?: boolean (high-emissive >= 0.8 auto-opts out when omitted), opacity (0.05..1), transparent, wireframe, proceduralNoise, canvasMap, displacementMap',
         proceduralNoise: 'boolean | { enabled?, type?: "fbm"|"grid"|"stripes"|"cells", seed?, size?: 64..256 (default 128), freq?: 0.5..24, octaves?: 1..4, repeat?: number|[x,y]|{x?,y?} (0.25..16), albedoMap? (default true), color?, secondaryColor?, contrast?: 0..1, bumpMap? (default true), bumpScale?: 0..0.15, roughnessMap? (default true), roughnessRange?: [min, max] }',
-        proceduralMotion: 'Track or array (max 6 tracks/mesh): { wave?: "sin"|"cos"|"bounce"|"triangle", property?: "position"|"rotationDeg"|"scale", axis?: "x"|"y"|"z", amp?: number|[x,y,z]|{x?,y?,z?} (position -20..20, rotationDeg -180..180, scale -2..2), freq?: 0..12 (Hz), phase?: rad, phaseDeg?: deg, offset?: number|[x,y,z]|{x?,y?,z?} } driven deterministically by globalSec',
-        springFollow: 'boolean | { enabled?, lagSec?: 0.02..0.45 (default 0.12), stiffness?: 1..40 (default 12), damping?: 0.1..2.0 (default 0.72), maxAngleDeg?: 0..65 (default 28), maxOffset?: 0..2 (default 0.35), gravity?: -2..2, axes?: [x,y,z]|{x?,y?,z?} (-2..2) } — seek-deterministic velocity lag (max 16 spring nodes)',
-        audioReactive: 'Track or array (max 4 tracks/mesh): { target?: "scaleY"|"scaleX"|"scaleZ"|"scale"|"positionY"|"rotationX"|"emissiveIntensity", amp?: number (-90..90), min?: number, max?: number, offset?: number } driven by shot audio RMS / viseme speech energy',
+        canvasMap: '{ size?: 128..512, coordSpace?: "normalized"|"pixel", backgroundColor?: "#RRGGBB", transparent?: boolean, layers: [{ kind: "rect"|"roundedRect"|"circle"|"ellipse"|"arc"|"polygon"|"polyline"|"bezier"|"text", ... }] } — static vector 2D-to-3D face/decal texture (max 8/shot, auto polygonOffset on transparent decals)',
+        proceduralMotion: 'Track or array (max 6 tracks/mesh): { wave?: "sin"|"cos"|"bounce"|"triangle"|"dampedNoise", property?: "position"|"rotationDeg"|"scale", axis?: "x"|"y"|"z", amp?: number|[x,y,z]|{x?,y?,z?} (position -20..20, rotationDeg -180..180, scale -2..2), freq?: 0..12 (Hz), phase?: rad, phaseDeg?: deg, offset?: number|[x,y,z]|{x?,y?,z?} } driven deterministically by globalSec',
+        springFollow: 'boolean | { enabled?, lagSec?: 0.02..0.45 (default 0.12), stiffness?: 1..40 (default 12), damping?: 0.1..2.0 (default 0.72), maxAngleDeg?: 0..65 (default 28), maxOffset?: 0..2 (default 0.35), gravity?: -2..2, axes?: [x,y,z]|{x?,y?,z?} (-2..2) } — seek-deterministic velocity lag (max 24 spring nodes)',
+        audioReactive: 'Track or array (max 4 tracks/mesh): { source?: "energy"|"openness"|"width" (default "energy"), target?: "scaleY"|"scaleX"|"scaleZ"|"scale"|"positionY"|"rotationX"|"emissiveIntensity", amp?: number (-90..90), min?: number, max?: number, offset?: number } driven by shot audio RMS / 2-channel viseme openness & width',
         blink: 'boolean | { enabled?, intervalSec?: 1.2..10 (default 3.5), durationSec?: 0.08..0.45 (default 0.16), phaseSec?: -10..10, minScaleY?: 0.04..0.6 (default 0.08) } — smooth deterministic eyelid blink cadence',
+        gazeTarget: 'boolean | "camera" | meshId | [x,y,z] | { target?, maxYawDeg?: 0..60, maxPitchDeg?: 0..45, weight?: 0..1, invertZ?: boolean } — clamped head/eye aim without full lookAt flips',
         clothWave: 'boolean | { enabled?, amp?: 0..0.6 (default 0.12), freq?: 0.5..12 (default 3.2), speed?: 0..8 (default 2.4), pinEdge?: "top"|"bottom"|"left"|"right"|"center"|"none" (default "top"), axis?: "x"|"y"|"z" (default "z"), segments?: 4..24 (default 12) } — GPU vertex wave + DoubleSide shading on plane/box cloth meshes (max 8 cloth shaders/shot)',
         waterShader: 'boolean | { enabled?, waveFreq?: 0.2..16 (default 3.5), waveAmp?: 0..1.5 (default 0.08), speed?: 0..6 (default 1.4), baseColor? ("#RRGGBB"), deepColor? ("#RRGGBB"), highlightColor? ("#RRGGBB"), reflectivity?: 0..1 (default 0.65), opacity?: 0.1..1 (default 0.92), segments?: 4..64 (default 48) } — single-pass GLSL plane shader with rotated swells & per-fragment ripple normals (max 2 water meshes/shot)',
         lights: 'Max 6 items. Valid type: "ambient"|"hemisphere"|"directional"|"point"|"spot" (unknown/omitted defaults to "directional"). Optional keys: color ("#RRGGBB", fallback "#FFFFFF"), groundColor (hemisphere only, "#RRGGBB", fallback "#1E293B"), intensity (0..12, default 1), position ([x,y,z]|{x?,y?,z?}, directional/point/spot only, default [4,6,4]), castShadow?: boolean. At most 1 primary shadow-casting light is enabled per shot (explicit castShadow: true wins, else strongest directional light > 0); rim/fill/point lights never cast double shadows. point uses fixed distance 60 & quadratic decay 2; spot uses fixed distance 80, angle pi/5, penumbra 0.5, & decay 2 (values ~2..12 drive physically scaled falloff; 0 = off). Omitted lights injects 3 neutral defaults (hemisphere #E2E8F0/#1E293B 0.7, directional #FFFBEB 1.8 [5,8,6], point #38BDF8 0.9 [-5,3,-3]); explicit lights: [] adds zero lights.',
-        volumetricFog: 'boolean | { enabled?: boolean, color?: "#RRGGBB", density?: 0.002..0.25 }. Enabled when true or object with enabled !== false ({} enables). color falls back to backgroundColor (default "#0B1120"); density default 0.045. Non-boolean/non-object silently disables. Materials with emissiveIntensity >= 0.8 auto-skip fog unless fog: true.',
-        hdriSky: 'boolean | "#RRGGBB" | { enabled?: boolean, topColor?: "#RRGGBB", horizonColor?: "#RRGGBB", bottomColor?: "#RRGGBB", exposure?: 0.3..2.0 }. Enabled when true, any string (even "" or "none" enables fallback sky), or object with enabled !== false. Only false/omitted/{ enabled: false } disables. Fallbacks: topColor bg or "#1E293B", horizonColor bg or "#334155", bottomColor bg or "#0F172A", exposure default 0.95.',
+        volumetricFog: 'boolean | { enabled?: boolean, color?: "#RRGGBB", density?: 0.002..0.25, near?: 0..80, maxFog?: 0.02..1 }. Enabled when true or object with enabled !== false ({} enables). color falls back to backgroundColor (default "#0B1120"); density default 0.045; near skips foreground attenuation and maxFog preserves crisp far silhouettes. Materials with emissiveIntensity >= 0.8 auto-skip fog unless fog: true.',
+        hdriSky: 'boolean | "#RRGGBB" | { enabled?: boolean, topColor?: "#RRGGBB", horizonColor?: "#RRGGBB", bottomColor?: "#RRGGBB", exposure?: 0.3..2.0, envIntensity?: 0..1.5 }. Enabled when true, any string (even "" or "none" enables fallback sky), or object with enabled !== false. Only false/omitted/{ enabled: false } disables.',
         planarReflection: 'boolean | { enabled?: boolean, y?: number, width?: 2..120, depth?: 2..120, opacity?: 0.05..0.85, tintColor?: "#RRGGBB" }. Enabled when true or object with enabled !== false ({} enables). Defaults: y 0 (unclamped), width 24, depth 24, opacity 0.35, tintColor "#CBD5E1". Non-boolean/non-object silently disables. Max 1 plane.',
         defaultsAndHybrid: 'Zero-default awareness: omitting lights injects 3 neutral studio lights — pass explicit lights: [] for dark/emissive-only scenes; omitting backgroundColor defaults to "#0B1120" (set backgroundColor or transparent: true); enable hdriSky when using metallic or transmissive crystal materials so IBL reflections appear; for 2D characters over 3D backdrops, pair top-level characters[] (lipSync: "rms_auto", facialExpression, autoBlink) with engineLayer: "webgl_3d" (rim light auto-tints from lights[0].color); NEVER copy sample character names, hex palettes, or prompt motifs.',
         transforms: 'position, rotationDeg, pivotOffset, spinDegPerSec accept [x,y,z] (length >= 3) or {x?,y?,z?} ONLY (default [0,0,0], unclamped; scalar or length < 3 silently reverts to default). scale accepts number (clamped 0.001..100) | [x,y,z] | {x?,y?,z?} (clamped -100..100 per axis; |v| <= 1e-4 including 0 reverts to fallback 1). camera.position (default [0,2.4,7.5]) and camera.target (default [0,0.4,0]) follow the same [x,y,z]|{x?,y?,z?} rule.',
         colorRule: 'Strict 6-digit "#RRGGBB" required for lights, volumetricFog, hdriSky, and planarReflection colors; #RGB, #RRGGBBAA, rgb(...), and named colors silently revert to field fallbacks.',
-        mobileNote: 'Lazy-loaded dual-canvas WebGL background (runtime resolutionScale clamped 0.4..0.75 on 1080p); max 64 meshes, 6 lights, 24 materials, 16 spring nodes, 8 cloth shaders, 2 water shaders, 256px procedural textures; zero bundle impact on 2D blueprints.',
+        mobileNote: 'Lazy-loaded dual-canvas WebGL background (runtime resolutionScale clamped 0.4..0.75 on 1080p); max 64 meshes, 6 lights, 24 materials, 24 outlines, 8 canvasMaps (512px), 24 spring nodes, 8 cloth shaders, 2 water shaders, 256px procedural textures; zero bundle impact on 2D blueprints.',
       },
     },
     minimalExample: {
@@ -1688,6 +1699,8 @@ export interface BlueprintDiagnosticItem {
   path: string;
   code: string;
   message: string;
+  line?: number;
+  column?: number;
 }
 
 export interface BlueprintValidationStats {
@@ -1733,6 +1746,8 @@ export interface BlueprintPreflightFinding {
   path: string;
   message: string;
   penalty?: number;
+  line?: number;
+  column?: number;
 }
 
 export interface BlueprintPreflightReport {
@@ -1971,6 +1986,7 @@ function preflightCheckMediaRef(
  */
 export function runBlueprintImportPreflight(rawInput: string | object): BlueprintPreflightReport {
   let root: Record<string, unknown> | null = null;
+  let sourceMap: JsonSourceMap | null = null;
   if (typeof rawInput === 'string') {
     const parsed = tryParseJsonLenient(rawInput);
     if (!parsed.parsed || typeof parsed.parsed !== 'object' || Array.isArray(parsed.parsed)) {
@@ -1991,6 +2007,7 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
       };
     }
     root = parsed.parsed as Record<string, unknown>;
+    sourceMap = buildJsonSourceMap(rawInput);
   } else if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
     root = rawInput as Record<string, unknown>;
   } else {
@@ -2024,6 +2041,13 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
 
     const current = countByCode.get(finding.code) ?? 0;
     if (current < PREFLIGHT_MAX_FINDINGS_PER_CODE) {
+      if (sourceMap && finding.line === undefined) {
+        const loc = lookupJsonSourceLocation(sourceMap, finding.path);
+        if (loc) {
+          finding.line = loc.line;
+          finding.column = loc.column;
+        }
+      }
       findings.push(finding);
       countByCode.set(finding.code, current + 1);
     }
@@ -2321,6 +2345,21 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
         }
       }
     }
+
+    const rawWebgl3d = shot.webgl3d !== undefined ? shot.webgl3d : shot.scene3d;
+    if (rawWebgl3d !== undefined) {
+      const cfgField = shot.webgl3d !== undefined ? 'webgl3d' : 'scene3d';
+      const wDiags: Webgl3dValidationDiagnostic[] = [];
+      validateWebgl3dShotConfig(rawWebgl3d, `${sPath}.${cfgField}`, wDiags);
+      for (const d of wDiags) {
+        pushFinding({
+          severity: d.severity,
+          code: d.code,
+          path: d.path,
+          message: d.message,
+        });
+      }
+    }
   }
 
   // Quality Score calculation (0..100)
@@ -2475,7 +2514,7 @@ const KNOWN_SHOT_KEYS = new Set([
   'leftLabel', 'rightLabel', 'leftText', 'rightText', 'items', 'highlightCallout', 'houses', 'slices', 'accent_keyword',
   'cardStyle', 'accentColor', 'fontFamily', 'fontWeight', 'typography',
   'blueprint', 'customAnim', 'cast', 'useAiImage', 'visual', 'audio', 'notes',
-  'directorSpec', 'imagePrompt', 'authoredDurationLocked',
+  'directorSpec', 'imagePrompt', 'authoredDurationLocked', 'engineLayer', 'webgl3d', 'scene3d',
 ]);
 
 const KNOWN_SHAPE_KEYS = new Set([
@@ -3381,7 +3420,9 @@ export function validateAndAutoFixBlueprint(
 
   let root: Record<string, unknown> | null = null;
   let preflight: BlueprintPreflightReport | undefined;
+  let sourceMap: JsonSourceMap | null = null;
   if (typeof rawInput === 'string') {
+    sourceMap = buildJsonSourceMap(rawInput);
     const res = tryParseJsonLenient(rawInput);
     if (!res.parsed) {
       preflight = runBlueprintImportPreflight(rawInput);
@@ -5189,6 +5230,18 @@ export function validateAndAutoFixBlueprint(
         });
       }
 
+      // Strict additive webgl3d / scene3d structural validator
+      const rawWebgl3d = bpContainer.webgl3d !== undefined ? bpContainer.webgl3d : bpContainer.scene3d;
+      if (rawWebgl3d !== undefined) {
+        const cfgField = bpContainer.webgl3d !== undefined ? 'webgl3d' : 'scene3d';
+        const wDiags: Webgl3dValidationDiagnostic[] = [];
+        validateWebgl3dShotConfig(rawWebgl3d, `${shotPath}.${cfgField}`, wDiags);
+        for (const d of wDiags) {
+          if (d.severity === 'error') errors.push(d);
+          else warnings.push(d);
+        }
+      }
+
       return shot;
     });
   }
@@ -6080,6 +6133,22 @@ export function validateAndAutoFixBlueprint(
     } else {
       compactedAutoFixes.push(...items);
     }
+  }
+
+  const attachSourceLocation = <T extends { path: string; line?: number; column?: number }>(item: T): T => {
+    if (!sourceMap || item.line !== undefined) return item;
+    const loc = lookupJsonSourceLocation(sourceMap, item.path);
+    if (loc) {
+      item.line = loc.line;
+      item.column = loc.column;
+    }
+    return item;
+  };
+  if (sourceMap) {
+    errors.forEach(attachSourceLocation);
+    warnings.forEach(attachSourceLocation);
+    compactedAutoFixes.forEach(attachSourceLocation);
+    preflight?.findings.forEach(attachSourceLocation);
   }
 
   const fixedJsonText = JSON.stringify(root, null, 2);

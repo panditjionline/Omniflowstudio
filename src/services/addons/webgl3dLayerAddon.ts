@@ -25,17 +25,77 @@ import {
   interpolateCssColor,
 } from './universalKeyframeAddon';
 
+import {
+  attachFogClampingToMaterial,
+  buildInvertedHullOutlineMesh,
+  buildToonMaterial,
+  normalizeToonGradientStops,
+  normalizeWebgl3dOutline,
+  WEBGL3D_MAX_OUTLINE_MESHES,
+  type NormalizedWebgl3dOutline,
+  type Webgl3dOutlineSpec,
+} from './webgl3d/toonMaterialHelper';
+import {
+  buildProceduralCanvasTexture,
+  normalizeWebgl3dCanvasMap,
+  WEBGL3D_MAX_CANVAS_MAPS,
+  WEBGL3D_MAX_CANVAS_TEX_SIZE,
+  WEBGL3D_MIN_CANVAS_TEX_SIZE,
+  type Webgl3dCanvasMapSpec,
+} from './webgl3d/proceduralCanvasTexture';
+import {
+  buildExtrudeGeometry,
+  buildTubeGeometry,
+  normalizeWebgl3dExtrudeOutline,
+  normalizeWebgl3dTubePath,
+  normalizeWebgl3dTubeTaper,
+  WEBGL3D_MAX_EXTRUDE_CURVE_SEGMENTS,
+  WEBGL3D_MAX_EXTRUDE_POINTS,
+  WEBGL3D_MAX_TUBE_POINTS,
+  WEBGL3D_MAX_TUBE_RADIAL_SEGMENTS,
+  WEBGL3D_MAX_TUBE_SEGMENTS,
+} from './webgl3d/curvedGeometryBuilder';
+import {
+  evaluateDampedNoise1D,
+  evaluateGazeRotationOffset,
+  normalizeWebgl3dGaze,
+  type NormalizedWebgl3dGaze,
+  type Webgl3dGazeRotOut,
+  type Webgl3dGazeTargetSpec,
+} from './webgl3d/rigMotionHelper';
+
+export {
+  normalizeToonGradientStops,
+  normalizeWebgl3dOutline,
+  normalizeWebgl3dCanvasMap,
+  normalizeWebgl3dExtrudeOutline,
+  normalizeWebgl3dTubePath,
+  normalizeWebgl3dTubeTaper,
+  evaluateDampedNoise1D,
+  normalizeWebgl3dGaze,
+  evaluateGazeRotationOffset,
+  WEBGL3D_MAX_OUTLINE_MESHES,
+  WEBGL3D_MAX_CANVAS_MAPS,
+  WEBGL3D_MIN_CANVAS_TEX_SIZE,
+  WEBGL3D_MAX_CANVAS_TEX_SIZE,
+  WEBGL3D_MAX_EXTRUDE_POINTS,
+  WEBGL3D_MAX_EXTRUDE_CURVE_SEGMENTS,
+  WEBGL3D_MAX_TUBE_POINTS,
+  WEBGL3D_MAX_TUBE_SEGMENTS,
+  WEBGL3D_MAX_TUBE_RADIAL_SEGMENTS,
+};
+
 export const WEBGL3D_MAX_RESOLUTION_SCALE = 0.75;
 export const WEBGL3D_MIN_RESOLUTION_SCALE = 0.4;
 export const WEBGL3D_MAX_MESHES = 64;
 export const WEBGL3D_MAX_LIGHTS = 6;
 export const WEBGL3D_MAX_MATERIALS = 24;
-export const WEBGL3D_MAX_RIG_DEPTH = 12;
+export const WEBGL3D_MAX_RIG_DEPTH = 16;
 export const WEBGL3D_MAX_KEYFRAMES_PER_MESH = 32;
 export const WEBGL3D_MAX_NOISE_TEX_SIZE = 256;
 export const WEBGL3D_MIN_NOISE_TEX_SIZE = 64;
 export const WEBGL3D_MAX_MOTION_TRACKS = 6;
-export const WEBGL3D_MAX_SPRING_NODES = 16;
+export const WEBGL3D_MAX_SPRING_NODES = 24;
 export const WEBGL3D_MAX_WATER_SHADERS = 2;
 export const WEBGL3D_MAX_WATER_SEGMENTS = 64;
 export const WEBGL3D_MAX_AUDIO_REACTIVE_TRACKS = 4;
@@ -70,6 +130,11 @@ export interface Webgl3dProceduralNoiseSpec {
 
 export interface Webgl3dMaterialSpec {
   id?: string;
+  shaderMode?: 'pbr' | 'toon';
+  toonSteps?: number;
+  toonBands?: number[];
+  canvasMap?: Webgl3dCanvasMapSpec;
+  polygonOffset?: boolean;
   color?: string;
   roughness?: number;
   metalness?: number;
@@ -114,7 +179,7 @@ export interface NormalizedWebgl3dKeyframe extends BlueprintEasingOptions {
 }
 
 export interface Webgl3dProceduralMotionTrack {
-  wave?: 'sin' | 'cos' | 'bounce' | 'triangle';
+  wave?: 'sin' | 'cos' | 'bounce' | 'triangle' | 'dampedNoise' | 'dampednoise';
   property?: 'position' | 'rotationDeg' | 'scale';
   axis?: 'x' | 'y' | 'z';
   amp?: number | Webgl3dVec3 | [number, number, number];
@@ -125,7 +190,7 @@ export interface Webgl3dProceduralMotionTrack {
 }
 
 export interface NormalizedWebgl3dMotionTrack {
-  wave: 'sin' | 'cos' | 'bounce' | 'triangle';
+  wave: 'sin' | 'cos' | 'bounce' | 'triangle' | 'dampedNoise';
   property: 'position' | 'rotationRad' | 'scale';
   amp: [number, number, number];
   freq: number;
@@ -183,6 +248,7 @@ export interface NormalizedWebgl3dWaterShader {
 
 export interface Webgl3dAudioReactiveTrack {
   target?: 'scaleY' | 'scaleX' | 'scaleZ' | 'scale' | 'positionY' | 'rotationX' | 'emissiveIntensity';
+  source?: 'energy' | 'openness' | 'width';
   amp?: number;
   min?: number;
   max?: number;
@@ -191,6 +257,7 @@ export interface Webgl3dAudioReactiveTrack {
 
 export interface NormalizedWebgl3dAudioReactiveTrack {
   target: 'scaleY' | 'scaleX' | 'scaleZ' | 'scale' | 'positionY' | 'rotationX' | 'emissiveIntensity';
+  source: 'energy' | 'openness' | 'width';
   amp: number;
   min: number | null;
   max: number | null;
@@ -238,7 +305,7 @@ export interface Webgl3dMeshSpec {
   parentId?: string;
   pivotOffset?: Webgl3dVec3 | [number, number, number];
   kind?: 'mesh' | 'group';
-  geometry?: 'box' | 'sphere' | 'plane' | 'cylinder' | 'cone' | 'torus' | 'icosahedron' | 'capsule' | 'lathe';
+  geometry?: 'box' | 'sphere' | 'plane' | 'cylinder' | 'cone' | 'torus' | 'icosahedron' | 'capsule' | 'lathe' | 'extrude' | 'tube';
   size?: number | [number, number, number];
   width?: number;
   height?: number;
@@ -252,6 +319,12 @@ export interface Webgl3dMeshSpec {
   points?: Array<[number, number] | { x?: number; y?: number; r?: number }>;
   phiStartDeg?: number;
   phiLengthDeg?: number;
+  outline?:
+    | Array<[number, number] | { x?: number; y?: number }>
+    | boolean
+    | Webgl3dOutlineSpec;
+  outlinePoints?: Array<[number, number] | { x?: number; y?: number }>;
+  outlineStyle?: boolean | Webgl3dOutlineSpec;
   position?: Webgl3dVec3 | [number, number, number];
   rotationDeg?: Webgl3dVec3 | [number, number, number];
   scale?: number | Webgl3dVec3 | [number, number, number];
@@ -264,6 +337,9 @@ export interface Webgl3dMeshSpec {
   audioReactive?: Webgl3dAudioReactiveTrack | Webgl3dAudioReactiveTrack[];
   blink?: boolean | Webgl3dBlinkSpec;
   clothWave?: boolean | Webgl3dClothWaveSpec;
+  gazeTarget?: string | [number, number, number] | Webgl3dVec3 | Webgl3dGazeTargetSpec | boolean;
+  maxYawDeg?: number;
+  maxPitchDeg?: number;
   fog?: boolean;
   keyframes?: Webgl3dMeshKeyframe[];
   castShadow?: boolean;
@@ -303,6 +379,8 @@ export interface Webgl3dSceneConfig {
         enabled?: boolean;
         color?: string;
         density?: number;
+        near?: number;
+        maxFog?: number;
       };
   hdriSky?:
     | boolean
@@ -313,6 +391,7 @@ export interface Webgl3dSceneConfig {
         horizonColor?: string;
         bottomColor?: string;
         exposure?: number;
+        envIntensity?: number;
       };
   planarReflection?: boolean | Webgl3dPlanarReflectionSpec;
   materials?: Webgl3dMaterialSpec[];
@@ -330,12 +409,15 @@ export interface NormalizedWebgl3dConfig {
   fogEnabled: boolean;
   fogColor: string;
   fogDensity: number;
+  fogNear: number;
+  fogMax: number;
   skyEnabled: boolean;
   skyTopColor: string;
   skyHorizonColor: string;
   skyBottomColor: string;
   skyExposure: number;
   hasExplicitSkyExposure: boolean;
+  skyEnvIntensity: number | null;
   planarReflection: {
     enabled: boolean;
     y: number;
@@ -420,6 +502,8 @@ export function normalizeWebgl3dConfig(raw: unknown): NormalizedWebgl3dConfig {
     cfg.volumetricFog === true || (Boolean(fogObj) && fogObj!.enabled !== false);
   const fogColor = sanitizeHex(fogObj?.color, backgroundColor);
   const fogDensity = clamp(isFiniteNum(fogObj?.density) ? fogObj!.density! : 0.045, 0.002, 0.25);
+  const fogNear = clamp(isFiniteNum(fogObj?.near) ? fogObj!.near! : 0, 0, 80);
+  const fogMax = clamp(isFiniteNum(fogObj?.maxFog) ? fogObj!.maxFog! : 1, 0.02, 1);
 
   const skyObj = cfg.hdriSky && typeof cfg.hdriSky === 'object' ? cfg.hdriSky : null;
   const skyEnabled =
@@ -432,6 +516,9 @@ export function normalizeWebgl3dConfig(raw: unknown): NormalizedWebgl3dConfig {
   const skyBottomColor = sanitizeHex(skyObj?.bottomColor, bgExplicit ? backgroundColor : '#0F172A');
   const hasExplicitSkyExposure = isFiniteNum(skyObj?.exposure);
   const skyExposure = clamp(hasExplicitSkyExposure ? skyObj!.exposure! : 0.95, 0.3, 2.0);
+  const skyEnvIntensity = isFiniteNum(skyObj?.envIntensity)
+    ? clamp(skyObj!.envIntensity!, 0, 1.5)
+    : null;
 
   const reflObj =
     cfg.planarReflection && typeof cfg.planarReflection === 'object' ? cfg.planarReflection : null;
@@ -459,12 +546,15 @@ export function normalizeWebgl3dConfig(raw: unknown): NormalizedWebgl3dConfig {
     fogEnabled,
     fogColor,
     fogDensity,
+    fogNear,
+    fogMax,
     skyEnabled,
     skyTopColor,
     skyHorizonColor,
     skyBottomColor,
     skyExposure,
     hasExplicitSkyExposure,
+    skyEnvIntensity,
     planarReflection,
     materials,
     lights,
@@ -1026,7 +1116,11 @@ export function normalizeWebgl3dProceduralMotion(
     if (!tr || typeof tr !== 'object') continue;
     const rawWave = String(tr.wave || 'sin').trim().toLowerCase();
     const wave: NormalizedWebgl3dMotionTrack['wave'] =
-      rawWave === 'cos' || rawWave === 'bounce' || rawWave === 'triangle' ? rawWave : 'sin';
+      rawWave === 'cos' || rawWave === 'bounce' || rawWave === 'triangle'
+        ? rawWave
+        : rawWave === 'dampednoise' || rawWave === 'damped_noise' || rawWave === 'noise'
+          ? 'dampedNoise'
+          : 'sin';
     const rawProp = String(tr.property || 'position').trim().toLowerCase();
     const axis = tr.axis === 'x' || tr.axis === 'y' || tr.axis === 'z' ? tr.axis : undefined;
     const property: NormalizedWebgl3dMotionTrack['property'] =
@@ -1121,6 +1215,9 @@ export function evaluateWebgl3dProceduralMotion(
         w = 1 - 4 * Math.abs(Math.round(cyc - 0.25) - (cyc - 0.25));
         break;
       }
+      case 'dampedNoise':
+        w = evaluateDampedNoise1D(t, tr.freq, tr.phaseRad);
+        break;
       case 'sin':
       default:
         w = Math.sin(theta);
@@ -1418,12 +1515,15 @@ export function normalizeWebgl3dAudioReactive(
       rawTgt === 'emissiveIntensity'
         ? rawTgt
         : 'scaleY';
+    const rawSrc = typeof tr.source === 'string' ? tr.source.trim().toLowerCase() : 'energy';
+    const source: NormalizedWebgl3dAudioReactiveTrack['source'] =
+      rawSrc === 'openness' || rawSrc === 'width' ? rawSrc : 'energy';
     const defaultAmp = target === 'rotationX' ? 18 : target === 'positionY' ? 0.12 : 0.65;
     const amp = clamp(isFiniteNum(tr.amp) ? tr.amp : defaultAmp, -90, 90);
     const offset = clamp(isFiniteNum(tr.offset) ? tr.offset : 0, -90, 90);
     const min = isFiniteNum(tr.min) ? tr.min : null;
     const max = isFiniteNum(tr.max) ? tr.max : null;
-    out.push({ target, amp, min, max, offset });
+    out.push({ target, source, amp, min, max, offset });
   }
   return out;
 }
@@ -1442,6 +1542,8 @@ export function evaluateWebgl3dAudioReactive(
   audioLevel: number,
   baseEmissiveIntensity: number,
   target?: Webgl3dAudioReactiveOut,
+  audioOpenness?: number,
+  audioWidth?: number,
 ): Webgl3dAudioReactiveOut {
   const out: Webgl3dAudioReactiveOut = target ?? {
     posYAdd: 0,
@@ -1459,9 +1561,12 @@ export function evaluateWebgl3dAudioReactive(
   out.emissiveIntensity = null;
   if (tracks.length === 0) return out;
 
-  const level = clamp(isFiniteNum(audioLevel) ? audioLevel : 0, 0, 1);
+  const energyLvl = clamp(isFiniteNum(audioLevel) ? audioLevel : 0, 0, 1);
+  const openLvl = clamp(isFiniteNum(audioOpenness) ? audioOpenness : energyLvl, 0, 1);
+  const widthLvl = clamp(isFiniteNum(audioWidth) ? audioWidth : energyLvl, 0, 1);
   for (let i = 0; i < tracks.length; i++) {
     const tr = tracks[i];
+    const level = tr.source === 'openness' ? openLvl : tr.source === 'width' ? widthLvl : energyLvl;
     if (tr.target === 'positionY') {
       const lo = tr.min !== null ? tr.min : -5;
       const hi = tr.max !== null ? tr.max : 5;
@@ -1626,9 +1731,12 @@ interface AnimatedWebgl3dNode {
   audioScratch: Webgl3dAudioReactiveOut;
   baseEmissiveIntensity: number;
   blinkSpec: NormalizedWebgl3dBlink;
+  gazeSpec: NormalizedWebgl3dGaze;
+  gazeTargetGroup: ThreeNS.Object3D | null;
+  gazeScratch: Webgl3dGazeRotOut;
   evalPos: [number, number, number];
   evalRot: [number, number, number];
-  colorMaterial: (ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial) | null;
+  colorMaterial: (ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial | ThreeNS.MeshToonMaterial) | null;
   hasColorKeyframes: boolean;
   hasOpacityKeyframes: boolean;
   scratchColor: ThreeNS.Color | null;
@@ -1648,6 +1756,9 @@ interface SharedWebgl3dState {
   reflectionPlane: ThreeNS.Mesh | null;
   activeSceneKey: string;
   animatedMeshes: AnimatedWebgl3dNode[];
+  hasAnyGazeNode: boolean;
+  scratchVecA: ThreeNS.Vector3;
+  scratchVecB: ThreeNS.Vector3;
   waterTimeUniforms: Array<{ value: number }>;
   clothTimeUniforms: Array<{ value: number }>;
   disposables: Array<{ dispose: () => void }>;
@@ -1801,6 +1912,9 @@ function ensureSharedRenderer(): SharedWebgl3dState | null {
     reflectionPlane: null,
     activeSceneKey: '',
     animatedMeshes: [],
+    hasAnyGazeNode: false,
+    scratchVecA: new THREE.Vector3(),
+    scratchVecB: new THREE.Vector3(),
     waterTimeUniforms: [],
     clothTimeUniforms: [],
     disposables: [],
@@ -1986,6 +2100,8 @@ function buildWaterShaderMaterial(
   fogEnabled: boolean,
   fogColor: string,
   fogDensity: number,
+  fogNear: number,
+  fogMax: number,
   sunDir: [number, number, number],
   waterTimeUniforms: Array<{ value: number }>,
   disposables: Array<{ dispose: () => void }>,
@@ -2009,6 +2125,8 @@ function buildWaterShaderMaterial(
       uFogEnabled: { value: fogEnabled ? 1.0 : 0.0 },
       uFogColor: { value: new THREE.Color(fogColor) },
       uFogDensity: { value: fogDensity },
+      uFogNearOffset: { value: fogNear },
+      uFogMaxFactor: { value: fogMax },
     },
     vertexShader: `
       uniform float uTime;
@@ -2070,6 +2188,8 @@ function buildWaterShaderMaterial(
       uniform float uFogEnabled;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
+      uniform float uFogNearOffset;
+      uniform float uFogMaxFactor;
       varying vec3 vWorldPos;
       varying vec2 vLocalPlanar;
       varying vec3 vPlaneTangentX;
@@ -2144,7 +2264,8 @@ function buildWaterShaderMaterial(
         col += uHighlightColor * spec;
 
         if (uFogEnabled > 0.5) {
-          float fFactor = 1.0 - exp(-uFogDensity * uFogDensity * vViewDist * vViewDist);
+          float fDist = max(0.0, vViewDist - uFogNearOffset);
+          float fFactor = min(1.0 - exp(-uFogDensity * uFogDensity * fDist * fDist), uFogMaxFactor);
           col = mix(col, uFogColor, clamp(fFactor, 0.0, 1.0));
         }
         gl_FragColor = vec4(col, uOpacity);
@@ -2157,7 +2278,7 @@ function buildWaterShaderMaterial(
 
 function attachClothWaveToMaterial(
   THREE: typeof ThreeNS,
-  mat: ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial,
+  mat: ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial | ThreeNS.MeshToonMaterial,
   cloth: NormalizedWebgl3dClothWave,
   clothTimeUniforms: Array<{ value: number }>,
 ): void {
@@ -2279,6 +2400,20 @@ function buildGeometry(
       const phiLen = (clamp(isFiniteNum(spec.phiLengthDeg) ? spec.phiLengthDeg : 360, 10, 360) * Math.PI) / 180;
       return new THREE.LatheGeometry(pts, latheSegs, phiStart, phiLen);
     }
+    case 'extrude':
+      return buildExtrudeGeometry(THREE, {
+        ...spec,
+        outline: Array.isArray(spec.outlinePoints)
+          ? spec.outlinePoints
+          : Array.isArray(spec.outline)
+            ? spec.outline
+            : undefined,
+      });
+    case 'tube':
+      return buildTubeGeometry(THREE, {
+        ...spec,
+        outline: undefined,
+      });
     case 'box':
     default: {
       const boxSegs = clothSegmentsOverride
@@ -2302,7 +2437,7 @@ function buildMaterial(
   THREE: typeof ThreeNS,
   spec: Webgl3dMaterialSpec | undefined,
   disposables: Array<{ dispose: () => void }>,
-  opts?: { isSoftwareGl?: boolean; maxAnisotropy?: number },
+  opts?: { isSoftwareGl?: boolean; maxAnisotropy?: number; canvasMapCounter?: { count: number } },
 ): ThreeNS.Material {
   const m = spec || {};
   const sheen = clamp(isFiniteNum(m.sheen) ? m.sheen : 0, 0, 1);
@@ -2321,10 +2456,21 @@ function buildMaterial(
     tx.isTransmissive ||
     hasIor;
 
+  const canvasSpec = normalizeWebgl3dCanvasMap(m.canvasMap);
+  const canAttachCanvasMap =
+    canvasSpec.enabled && (!opts?.canvasMapCounter || opts.canvasMapCounter.count < WEBGL3D_MAX_CANVAS_MAPS);
+  const canvasTex = canAttachCanvasMap
+    ? buildProceduralCanvasTexture(THREE, canvasSpec, opts?.maxAnisotropy ?? 4, disposables)
+    : null;
+  if (canvasTex && opts?.canvasMapCounter) {
+    opts.canvasMapCounter.count += 1;
+  }
+
   const noiseSpec = normalizeWebgl3dProceduralNoise(m.proceduralNoise, baseColorHex, tx.roughness);
-  const noiseMaps = noiseSpec.enabled
-    ? buildProceduralNoiseTextures(THREE, noiseSpec, opts?.maxAnisotropy ?? 4, disposables)
-    : {};
+  const noiseMaps =
+    !canvasTex && noiseSpec.enabled
+      ? buildProceduralNoiseTextures(THREE, noiseSpec, opts?.maxAnisotropy ?? 4, disposables)
+      : {};
 
   const dispObj = m.displacementMap && typeof m.displacementMap === 'object' ? m.displacementMap : null;
   const wantsDisp = Boolean(m.displacementMap);
@@ -2347,20 +2493,61 @@ function buildMaterial(
     1.5,
   );
 
+  const albedoMap = canvasTex ?? noiseMaps.albedoTex;
+  const isTransparentCanvasDecal = Boolean(canvasTex && canvasSpec.transparent);
+  const usePolygonOffset = m.polygonOffset === true || (isTransparentCanvasDecal && m.polygonOffset !== false);
+  const effectiveTransparent = tx.transparent || isTransparentCanvasDecal;
+  const effectiveDepthWrite = isTransparentCanvasDecal ? false : tx.depthWrite;
+  const resolvedFog = resolveWebgl3dMaterialFog(m);
+  const resolvedEmissive = sanitizeHex(m.emissive, '#000000');
+  const resolvedEmissiveIntensity = clamp(isFiniteNum(m.emissiveIntensity) ? m.emissiveIntensity : 0, 0, 3);
+  const resolvedSide = tx.doubleSide ? THREE.DoubleSide : THREE.FrontSide;
+
+  if (typeof m.shaderMode === 'string' && m.shaderMode.trim().toLowerCase() === 'toon') {
+    return buildToonMaterial(
+      THREE,
+      {
+        color: albedoMap ? '#FFFFFF' : tx.surfaceColor,
+        emissive: resolvedEmissive,
+        emissiveIntensity: resolvedEmissiveIntensity,
+        fog: resolvedFog,
+        transparent: effectiveTransparent,
+        opacity: tx.opacity,
+        depthWrite: effectiveDepthWrite,
+        side: resolvedSide,
+        wireframe: m.wireframe === true,
+        map: albedoMap,
+        bumpMap: noiseMaps.bumpTex,
+        bumpScale: noiseSpec.bumpScale,
+        displacementMap: dispTex ?? undefined,
+        displacementScale: dispScale,
+        polygonOffset: usePolygonOffset,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        alphaTest: isTransparentCanvasDecal ? 0.05 : 0,
+        toonSteps: m.toonSteps,
+        toonBands: m.toonBands,
+      },
+      disposables,
+    );
+  }
+
   const common: ThreeNS.MeshStandardMaterialParameters = {
-    color: noiseMaps.albedoTex ? '#FFFFFF' : tx.surfaceColor,
+    color: albedoMap ? '#FFFFFF' : tx.surfaceColor,
     roughness: noiseMaps.roughnessTex ? 1.0 : tx.roughness,
     metalness: tx.metalness,
-    emissive: sanitizeHex(m.emissive, '#000000'),
-    emissiveIntensity: clamp(isFiniteNum(m.emissiveIntensity) ? m.emissiveIntensity : 0, 0, 3),
-    fog: resolveWebgl3dMaterialFog(m),
-    transparent: tx.transparent,
+    emissive: resolvedEmissive,
+    emissiveIntensity: resolvedEmissiveIntensity,
+    fog: resolvedFog,
+    transparent: effectiveTransparent,
     opacity: tx.opacity,
-    depthWrite: tx.depthWrite,
-    side: tx.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    depthWrite: effectiveDepthWrite,
+    side: resolvedSide,
     envMapIntensity: tx.envMapIntensity,
     wireframe: m.wireframe === true,
-    ...(noiseMaps.albedoTex ? { map: noiseMaps.albedoTex } : {}),
+    ...(usePolygonOffset ? { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 } : {}),
+    ...(isTransparentCanvasDecal ? { alphaTest: 0.05 } : {}),
+    ...(albedoMap ? { map: albedoMap } : {}),
     ...(noiseMaps.bumpTex ? { bumpMap: noiseMaps.bumpTex, bumpScale: noiseSpec.bumpScale } : {}),
     ...(noiseMaps.roughnessTex ? { roughnessMap: noiseMaps.roughnessTex } : {}),
     ...(dispTex ? { displacementMap: dispTex, displacementScale: dispScale } : {}),
@@ -2423,11 +2610,10 @@ function rebuildScene(
       const envRt = pmrem.fromEquirectangular(skyTex);
       scene.environment = envRt.texture;
       if ('environmentIntensity' in scene) {
-        (scene as ThreeNS.Scene & { environmentIntensity: number }).environmentIntensity = clamp(
-          config.skyExposure * 0.72,
-          0.25,
-          1.4,
-        );
+        (scene as ThreeNS.Scene & { environmentIntensity: number }).environmentIntensity =
+          config.skyEnvIntensity !== null
+            ? config.skyEnvIntensity
+            : clamp(config.skyExposure * 0.72, 0.25, 1.4);
       }
       state.envTexture = envRt.texture;
       envRt.dispose();
@@ -2528,28 +2714,41 @@ function rebuildScene(
   }
 
   // Materials map
+  const canvasMapCounter = { count: 0 };
   const materialMap = new Map<string, ThreeNS.Material>();
   for (let i = 0; i < config.materials.length; i++) {
     const ms = config.materials[i];
-    const mat = buildMaterial(THREE, ms, state.disposables, {
-      isSoftwareGl: state.isSoftwareGl,
-      maxAnisotropy: maxAniso,
-    });
-    if (ms.id) materialMap.set(ms.id, mat);
+    try {
+      const mat = buildMaterial(THREE, ms, state.disposables, {
+        isSoftwareGl: state.isSoftwareGl,
+        maxAnisotropy: maxAniso,
+        canvasMapCounter,
+      });
+      if (ms.id) materialMap.set(ms.id, mat);
+    } catch (err) {
+      console.error(`[OmniFlow webgl_3d] Material "${ms?.id ?? i}" build failed; skipping:`, err);
+    }
   }
 
   // Two-pass procedural rig builder:
   // Pass 1 creates each node's pivot Group (plus optional Mesh offset by -pivotOffset).
-  // Pass 2 wires validated parentId links (orphans, cycles, self-parents, and depth > 12 attach to root scene).
+  // Pass 2 wires validated parentId links (orphans, cycles, self-parents, and depth > 16 attach to root scene).
   const parentPlan = resolveWebgl3dParentLinks(config.meshes, WEBGL3D_MAX_RIG_DEPTH);
   const pivotGroups: ThreeNS.Group[] = [];
+  const meshIdToPivotGroup = new Map<string, ThreeNS.Group>();
+  const pendingGazeTargets: Array<{ nodeIdx: number; targetId: string }> = [];
   let waterCount = 0;
   let springCount = 0;
   let clothCount = 0;
+  let outlineCount = 0;
+  const needFogClampPatch = config.fogEnabled && (config.fogNear > 0.001 || config.fogMax < 0.999);
 
   for (let i = 0; i < config.meshes.length; i++) {
     const ms = config.meshes[i];
     const pivotGroup = new THREE.Group();
+    if (typeof ms.id === 'string' && ms.id.trim()) {
+      meshIdToPivotGroup.set(ms.id.trim(), pivotGroup);
+    }
     const pos = toVec3Tuple(ms.position, [0, 0, 0]);
     const pivotOffset = toVec3Tuple(ms.pivotOffset, [0, 0, 0]);
     const rotDeg = toVec3Tuple(ms.rotationDeg, [0, 0, 0]);
@@ -2585,79 +2784,137 @@ function rebuildScene(
     const audioTracks = normalizeWebgl3dAudioReactive(ms.audioReactive);
     const hasAudioEmissive = audioTracks.some((tr) => tr.target === 'emissiveIntensity');
     const blinkSpec = normalizeWebgl3dBlink(ms.blink);
+    const gazeSpec = normalizeWebgl3dGaze(ms.gazeTarget, ms.maxYawDeg, ms.maxPitchDeg);
+    const rawHullOutline = ms.outlineStyle !== undefined
+      ? ms.outlineStyle
+      : !Array.isArray(ms.outline)
+        ? ms.outline
+        : undefined;
+    const outlineSpec = normalizeWebgl3dOutline(rawHullOutline);
 
     const hasColorKeyframes = kfs.some((k) => k.color !== undefined);
     const hasOpacityKeyframes = kfs.some((k) => k.opacity !== undefined);
     const hasOpacityBelowOne = kfs.some((k) => k.opacity !== undefined && k.opacity < 0.999);
-    let colorMaterial: (ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial) | null = null;
+    let colorMaterial: (ThreeNS.MeshStandardMaterial | ThreeNS.MeshPhysicalMaterial | ThreeNS.MeshToonMaterial) | null = null;
 
     if (ms.kind !== 'group') {
-      const geom = buildGeometry(
-        THREE,
-        ms,
-        useWater ? rawWater.segments : undefined,
-        useCloth ? rawCloth.segments : undefined,
-      );
-      state.disposables.push(geom);
-      let mat: ThreeNS.Material;
-      if (useWater) {
-        mat = buildWaterShaderMaterial(
+      try {
+        const geom = buildGeometry(
           THREE,
-          rawWater,
-          config.fogEnabled && ms.fog !== false,
-          config.fogColor,
-          config.fogDensity,
-          primarySunDir,
-          state.waterTimeUniforms,
-          state.disposables,
+          ms,
+          useWater ? rawWater.segments : undefined,
+          useCloth ? rawCloth.segments : undefined,
         );
-      } else {
-        const sharedMat = ms.materialId ? materialMap.get(ms.materialId) : undefined;
-        const hasMeshFogOverride = typeof ms.fog === 'boolean';
-        if (sharedMat) {
-          const needFogClone =
-            hasMeshFogOverride &&
-            sharedMat instanceof THREE.MeshStandardMaterial &&
-            sharedMat.fog !== ms.fog;
-          if (hasColorKeyframes || hasOpacityKeyframes || needFogClone || useCloth || hasAudioEmissive) {
-            mat = sharedMat.clone();
-            state.disposables.push(mat);
-          } else {
-            mat = sharedMat;
-          }
-          if (needFogClone && mat instanceof THREE.MeshStandardMaterial) {
-            mat.fog = ms.fog!;
-            mat.needsUpdate = true;
-          }
+        state.disposables.push(geom);
+        let mat: ThreeNS.Material;
+        let isTransparentOrTranslucent = hasOpacityBelowOne;
+        if (useWater) {
+          mat = buildWaterShaderMaterial(
+            THREE,
+            rawWater,
+            config.fogEnabled && ms.fog !== false,
+            config.fogColor,
+            config.fogDensity,
+            config.fogNear,
+            config.fogMax,
+            primarySunDir,
+            state.waterTimeUniforms,
+            state.disposables,
+          );
         } else {
-          const inlineSpec = hasMeshFogOverride ? { ...(ms.material || {}), fog: ms.fog } : ms.material;
-          mat = buildMaterial(THREE, inlineSpec, state.disposables, {
-            isSoftwareGl: state.isSoftwareGl,
-            maxAnisotropy: maxAniso,
-          });
+          const sharedMat = ms.materialId ? materialMap.get(ms.materialId) : undefined;
+          const hasMeshFogOverride = typeof ms.fog === 'boolean';
+          const supportsMutableProps = (m: ThreeNS.Material): m is ThreeNS.MeshStandardMaterial | ThreeNS.MeshToonMaterial =>
+            m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshToonMaterial;
+          if (sharedMat) {
+            const needFogClone =
+              hasMeshFogOverride &&
+              supportsMutableProps(sharedMat) &&
+              sharedMat.fog !== ms.fog;
+            if (
+              hasColorKeyframes ||
+              hasOpacityKeyframes ||
+              needFogClone ||
+              useCloth ||
+              hasAudioEmissive ||
+              needFogClampPatch
+            ) {
+              mat = sharedMat.clone();
+              state.disposables.push(mat);
+            } else {
+              mat = sharedMat;
+            }
+            if (needFogClone && supportsMutableProps(mat)) {
+              mat.fog = ms.fog!;
+              mat.needsUpdate = true;
+            }
+          } else {
+            const inlineSpec = hasMeshFogOverride ? { ...(ms.material || {}), fog: ms.fog } : ms.material;
+            mat = buildMaterial(THREE, inlineSpec, state.disposables, {
+              isSoftwareGl: state.isSoftwareGl,
+              maxAnisotropy: maxAniso,
+              canvasMapCounter,
+            });
+          }
+
+          if (supportsMutableProps(mat)) {
+            if (hasOpacityBelowOne && !mat.transparent) {
+              mat.transparent = true;
+              mat.needsUpdate = true;
+            }
+            if (useCloth) {
+              attachClothWaveToMaterial(THREE, mat, rawCloth, state.clothTimeUniforms);
+            }
+            if (needFogClampPatch && mat.fog) {
+              attachFogClampingToMaterial(mat, config.fogNear, config.fogMax);
+            }
+            if (hasColorKeyframes || hasOpacityKeyframes || hasAudioEmissive) {
+              colorMaterial = mat;
+            }
+            isTransparentOrTranslucent =
+              isTransparentOrTranslucent ||
+              Boolean(mat.transparent) ||
+              (mat instanceof THREE.MeshPhysicalMaterial && mat.transmission > 0.01);
+          }
         }
 
-        if (mat instanceof THREE.MeshStandardMaterial) {
-          if (hasOpacityBelowOne && !mat.transparent) {
-            mat.transparent = true;
-            mat.needsUpdate = true;
-          }
-          if (useCloth) {
-            attachClothWaveToMaterial(THREE, mat, rawCloth, state.clothTimeUniforms);
-          }
-          if (hasColorKeyframes || hasOpacityKeyframes || hasAudioEmissive) {
-            colorMaterial = mat;
+        const mesh = new THREE.Mesh(geom, mat);
+        if (pivotOffset[0] !== 0 || pivotOffset[1] !== 0 || pivotOffset[2] !== 0) {
+          mesh.position.set(-pivotOffset[0], -pivotOffset[1], -pivotOffset[2]);
+        }
+        mesh.castShadow = !state.isSoftwareGl && !useWater && ms.castShadow !== false;
+        mesh.receiveShadow = !state.isSoftwareGl && ms.receiveShadow !== false;
+        pivotGroup.add(mesh);
+
+        if (outlineSpec.enabled && outlineCount < WEBGL3D_MAX_OUTLINE_MESHES) {
+          try {
+            const outlineMesh = buildInvertedHullOutlineMesh(
+              THREE,
+              geom,
+              outlineSpec,
+              { isTransparentOrTranslucent, isWater: useWater, isCloth: useCloth },
+              state.disposables,
+            );
+            if (outlineMesh) {
+              outlineCount += 1;
+              if (pivotOffset[0] !== 0 || pivotOffset[1] !== 0 || pivotOffset[2] !== 0) {
+                outlineMesh.position.set(-pivotOffset[0], -pivotOffset[1], -pivotOffset[2]);
+              }
+              pivotGroup.add(outlineMesh);
+            }
+          } catch (outlineErr) {
+            console.error(
+              `[OmniFlow webgl_3d] Outline for "${ms.id ?? i}" failed; skipping outline:`,
+              outlineErr,
+            );
           }
         }
+      } catch (meshErr) {
+        console.error(
+          `[OmniFlow webgl_3d] Mesh "${ms.id ?? i}" build failed; skipping mesh:`,
+          meshErr,
+        );
       }
-
-      const mesh = new THREE.Mesh(geom, mat);
-      if (pivotOffset[0] !== 0 || pivotOffset[1] !== 0 || pivotOffset[2] !== 0) {
-        mesh.position.set(-pivotOffset[0], -pivotOffset[1], -pivotOffset[2]);
-      }
-      mesh.castShadow = !state.isSoftwareGl && !useWater && ms.castShadow !== false;
-      mesh.receiveShadow = !state.isSoftwareGl && ms.receiveShadow !== false;
-      pivotGroup.add(mesh);
     }
 
     const hasSpin = Boolean(ms.spinDegPerSec);
@@ -2667,12 +2924,21 @@ function rebuildScene(
       motionTracks.length > 0 ||
       springSpec.enabled ||
       audioTracks.length > 0 ||
-      blinkSpec.enabled
+      blinkSpec.enabled ||
+      gazeSpec.enabled
     ) {
       const spinDeg = hasSpin ? toVec3Tuple(ms.spinDegPerSec, [0, 0, 0]) : [0, 0, 0];
       const baseOpacity = colorMaterial ? colorMaterial.opacity : 1;
       const baseColor = colorMaterial ? `#${colorMaterial.color.getHexString().toUpperCase()}` : '#CBD5E1';
-      const baseEmissiveIntensity = colorMaterial ? colorMaterial.emissiveIntensity : 0;
+      const baseEmissiveIntensity =
+        colorMaterial && 'emissiveIntensity' in colorMaterial ? colorMaterial.emissiveIntensity : 0;
+      const animIdx = state.animatedMeshes.length;
+      if (gazeSpec.enabled) {
+        state.hasAnyGazeNode = true;
+        if (gazeSpec.targetMode === 'mesh' && gazeSpec.targetMeshId) {
+          pendingGazeTargets.push({ nodeIdx: animIdx, targetId: gazeSpec.targetMeshId });
+        }
+      }
       state.animatedMeshes.push({
         meshIndex: i,
         parentMeshIndex: parentPlan.parentIndices[i],
@@ -2727,6 +2993,9 @@ function rebuildScene(
         },
         baseEmissiveIntensity,
         blinkSpec,
+        gazeSpec,
+        gazeTargetGroup: null,
+        gazeScratch: { pitchAdd: 0, yawAdd: 0 },
         evalPos: [pos[0], pos[1], pos[2]],
         evalRot: [baseRot[0], baseRot[1], baseRot[2]],
         colorMaterial,
@@ -2734,6 +3003,14 @@ function rebuildScene(
         hasOpacityKeyframes,
         scratchColor: colorMaterial && hasColorKeyframes ? new THREE.Color() : null,
       });
+    }
+  }
+
+  for (let gi = 0; gi < pendingGazeTargets.length; gi++) {
+    const pg = pendingGazeTargets[gi];
+    const targetGrp = meshIdToPivotGroup.get(pg.targetId) ?? null;
+    if (targetGrp && state.animatedMeshes[pg.nodeIdx]) {
+      state.animatedMeshes[pg.nodeIdx].gazeTargetGroup = targetGrp;
     }
   }
 
@@ -2803,6 +3080,8 @@ export function drawWebgl3dLayerIfReady(
     pitchDeg?: number;
     rollDeg?: number;
     audioLevel?: number;
+    audioOpenness?: number;
+    audioWidth?: number;
   },
 ): boolean {
   const {
@@ -2816,6 +3095,8 @@ export function drawWebgl3dLayerIfReady(
     pitchDeg = 0,
     rollDeg = 0,
     audioLevel = 0,
+    audioOpenness,
+    audioWidth,
   } = opts;
   if (!isWebgl3dShot(shot)) return false;
 
@@ -2841,6 +3122,7 @@ export function drawWebgl3dLayerIfReady(
 
       const sceneKey = `${shotRec.shotId || 'shot'}:${backing.width}x${backing.height}:${JSON.stringify(rawCfg || {})}`;
       if (!state.scene || !state.camera || state.activeSceneKey !== sceneKey) {
+        state.hasAnyGazeNode = false;
         rebuildScene(state, config, backing.width, backing.height);
         state.activeSceneKey = sceneKey;
       }
@@ -2870,9 +3152,11 @@ export function drawWebgl3dLayerIfReady(
       }
       state.camera.updateProjectionMatrix();
 
-      // Seek-exact node keyframes + additive proceduralMotion + spin + audioReactive + blink + deterministic springFollow
+      // Seek-exact node keyframes + additive proceduralMotion + spin + audioReactive + blink + gaze + springFollow
       const t = isFiniteNum(globalSec) ? globalSec : 0;
       const clampedAudio = clamp(isFiniteNum(audioLevel) ? audioLevel : 0, 0, 1);
+      const clampedOpen = isFiniteNum(audioOpenness) ? clamp(audioOpenness, 0, 1) : undefined;
+      const clampedWidth = isFiniteNum(audioWidth) ? clamp(audioWidth, 0, 1) : undefined;
       for (let wi = 0; wi < state.waterTimeUniforms.length; wi++) {
         state.waterTimeUniforms[wi].value = t;
       }
@@ -2948,6 +3232,8 @@ export function drawWebgl3dLayerIfReady(
             clampedAudio,
             entry.baseEmissiveIntensity,
             entry.audioScratch,
+            clampedOpen,
+            clampedWidth,
           );
           pY += ar.posYAdd;
           rX += ar.rotXAdd;
@@ -2975,6 +3261,44 @@ export function drawWebgl3dLayerIfReady(
         );
         entry.pivotGroup.rotation.set(rX, rY, rZ);
         entry.pivotGroup.scale.set(sX, sY, sZ);
+      }
+
+      // Pass 1b (zero-alloc): opt-in gazeTarget head/eye tracking
+      if (state.hasAnyGazeNode) {
+        state.scene.updateMatrixWorld(true);
+        for (let i = 0; i < state.animatedMeshes.length; i++) {
+          const entry = state.animatedMeshes[i];
+          if (!entry.gazeSpec.enabled) continue;
+          entry.pivotGroup.getWorldPosition(state.scratchVecA);
+          let tx = state.camera.position.x;
+          let ty = state.camera.position.y;
+          let tz = state.camera.position.z;
+          if (entry.gazeSpec.targetMode === 'point') {
+            tx = entry.gazeSpec.targetPoint[0];
+            ty = entry.gazeSpec.targetPoint[1];
+            tz = entry.gazeSpec.targetPoint[2];
+          } else if (entry.gazeSpec.targetMode === 'mesh' && entry.gazeTargetGroup) {
+            entry.gazeTargetGroup.getWorldPosition(state.scratchVecB);
+            tx = state.scratchVecB.x;
+            ty = state.scratchVecB.y;
+            tz = state.scratchVecB.z;
+          }
+          const gOut = evaluateGazeRotationOffset(
+            entry.gazeSpec,
+            state.scratchVecA.x,
+            state.scratchVecA.y,
+            state.scratchVecA.z,
+            tx,
+            ty,
+            tz,
+            entry.evalRot[0],
+            entry.evalRot[1],
+            entry.gazeScratch,
+          );
+          entry.evalRot[0] += gOut.pitchAdd;
+          entry.evalRot[1] += gOut.yawAdd;
+          entry.pivotGroup.rotation.set(entry.evalRot[0], entry.evalRot[1], entry.evalRot[2]);
+        }
       }
 
       // Pass 2: apply seek-deterministic springFollow lag using parent (or self) finite-difference velocity
@@ -3055,18 +3379,23 @@ export function drawWebgl3dLayerIfReady(
         state.reflectionPlane.visible = true;
       }
 
-      // Synchronous render + immediate blit (preserveDrawingBuffer: false safe!)
-      state.renderer.setClearColor(new state.THREE.Color(config.backgroundColor), config.transparent ? 0 : 1);
-      state.renderer.clear();
-      state.renderer.render(state.scene, state.camera);
-      if (!config.transparent) {
-        ctx.save();
-        ctx.fillStyle = config.backgroundColor;
-        ctx.fillRect(0, 0, width, height);
-        ctx.restore();
+      try {
+        // Synchronous render + immediate blit (preserveDrawingBuffer: false safe!)
+        state.renderer.setClearColor(new state.THREE.Color(config.backgroundColor), config.transparent ? 0 : 1);
+        state.renderer.clear();
+        state.renderer.render(state.scene, state.camera);
+        if (!config.transparent) {
+          ctx.save();
+          ctx.fillStyle = config.backgroundColor;
+          ctx.fillRect(0, 0, width, height);
+          ctx.restore();
+        }
+        ctx.drawImage(state.canvas, 0, 0, width, height);
+        return true;
+      } catch (renderErr) {
+        console.error('[OmniFlow webgl_3d] Frame render error:', renderErr);
+        return false;
       }
-      ctx.drawImage(state.canvas, 0, 0, width, height);
-      return true;
     },
     false,
   );

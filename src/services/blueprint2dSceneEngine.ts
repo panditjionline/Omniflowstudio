@@ -42971,6 +42971,40 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
         ),
       )
     : 0;
+  let webgl3dAudioOpenness = insideVoiced3d
+    ? Math.max(0, Math.min(1, authoredViseme3d ? authoredViseme3d.mouthOpenness : driverState.mouthOpenness))
+    : 0;
+  let webgl3dAudioWidth = 0;
+  if (insideVoiced3d) {
+    if (authoredViseme3d) {
+      switch (authoredViseme3d.shape) {
+        case 'E':
+          webgl3dAudioWidth = 0.88;
+          break;
+        case 'F':
+          webgl3dAudioWidth = 0.55;
+          break;
+        case 'A':
+          webgl3dAudioWidth = 0.35;
+          break;
+        case 'M':
+          webgl3dAudioWidth = 0.25;
+          break;
+        case 'O':
+          webgl3dAudioWidth = 0.15;
+          break;
+        case 'U':
+          webgl3dAudioWidth = 0.12;
+          break;
+        default:
+          webgl3dAudioWidth = 0;
+          break;
+      }
+    } else {
+      webgl3dAudioWidth = Math.max(0, Math.min(1, driverState.energyPulse * 0.5));
+      webgl3dAudioOpenness = Math.max(webgl3dAudioOpenness, driverState.energyPulse * 0.6);
+    }
+  }
   const webgl3dActive =
     isWebgl3dShot(shot) &&
     runAddonSafe(
@@ -42987,6 +43021,8 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
           pitchDeg: camFrame.pitchDeg,
           rollDeg: camFrame.rollDeg,
           audioLevel: webgl3dAudioLevel,
+          audioOpenness: webgl3dAudioOpenness,
+          audioWidth: webgl3dAudioWidth,
         }),
       false,
     ) === true;
