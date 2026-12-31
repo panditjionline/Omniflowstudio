@@ -3341,169 +3341,402 @@ export function expandDirectorHorsesAndCrowdOnShot(shot: BlueprintShotSpec): Blu
   };
 }
 
+export type AiBuilderPromptMode = 'full' | '2d' | '25d' | '3d' | 'hybrid';
+
+export interface AiBuilderEngineModeEntry {
+  mode: Exclude<AiBuilderPromptMode, 'full'>;
+  label: string;
+  config: Record<string, unknown>;
+  useWhen: string;
+  keyFields: string[];
+}
+
+export interface AiBuilderEngineModeSelector {
+  rule: string;
+  defaultMode: '2d' | '25d';
+  modes: Record<Exclude<AiBuilderPromptMode, 'full'>, AiBuilderEngineModeEntry>;
+}
+
 /**
- * Generates the universal 2-step interactive v4.4 AI Director Prompt for any external AI
- * (ChatGPT, Gemini, Claude) to produce ready-to-render custom OmniFlow JSONs on the first try.
+ * Single source of truth for Engine-Mode selection across `_aiBuilderContract`
+ * and `buildUniversalAiDirectorPrompt(mode)`. Zero mandatory presets.
  */
-export function buildUniversalAiDirectorPrompt(): string {
-  return `You are an expert 2D Animated Film Director & YouTube/Reels SEO Producer generating an OmniFlow Studio Master Blueprint JSON (schemaVersion "4.4").
+export function getAiBuilderEngineModeSelector(): AiBuilderEngineModeSelector {
+  return {
+    rule: 'Pick the lightest engine mode that tells the script clearly. Derive palette, lighting direction, mood, and camera pacing freshly from the script (Dynamic Visual Brief) — never reuse a fixed template palette unless the user locks a Saved Style.',
+    defaultMode: '25d',
+    modes: {
+      '2d': {
+        mode: '2d',
+        label: 'Flat 2D Vector',
+        config: { renderMode: '2d', engineLayer: '2d' },
+        useWhen: 'Clean explainers, typography, charts, checklists, fast motion-graphics, or low-end mobile priority.',
+        keyFields: ['sceneType:"custom"', 'background:"blank_canvas"', 'canvasGradient', 'backgroundShapes[]', 'keyframes[]', 'relativeTiming', 'wordTriggers[]'],
+      },
+      '25d': {
+        mode: '25d',
+        label: 'Volumetric 2.5D',
+        config: { renderMode: 'volumetric_25d', engineLayer: '2d' },
+        useWhen: 'Storytelling, character dialogue, depth parallax, directional rim lighting, and crisp 60fps mobile shorts.',
+        keyFields: ['renderMode:"volumetric_25d"', 'lighting.lightDirectionDeg', 'parallaxSpeed', 'lights[]', 'cameraKeyframes[]', 'lipSync:"rms_auto"'],
+      },
+      '3d': {
+        mode: '3d',
+        label: 'Pure WebGL 3D',
+        config: { renderMode: '2d', engineLayer: 'webgl_3d', addons: { webgl3d: true } },
+        useWhen: 'Anatomy/cutaways, machines, rooms, spatial orbits, variable tubes, instanced crowds, or procedural 3D props (zero .glb).',
+        keyFields: ['webgl3d.meshes[]', 'webgl3d.lights[]', 'webgl3d.materials[]', 'tubeVariableRadius', 'clipPlane', 'instances', 'canvasMap', 'lazyDispose'],
+      },
+      hybrid: {
+        mode: 'hybrid',
+        label: 'Hybrid Sandwich (2D / 3D / 2D)',
+        config: {
+          renderMode: 'volumetric_25d',
+          engineLayer: 'webgl_3d',
+          addons: { webgl3d: true },
+          webgl3d: { transparent: true, layerOrder: '2d_sky_3d_mid_2d_front', depthMode: 'locked_front' },
+        },
+        useWhen: 'Expressive 2D/2.5D characters standing cleanly in front of a rotating, cross-sectioned, or atmospheric 3D mid-layer with a custom 2D sky behind.',
+        keyFields: ['webgl3d.layerOrder:"2d_sky_3d_mid_2d_front"', 'webgl3d.transparent:true', 'webgl3d.depthMode:"locked_front"', 'characters[]', 'wordTriggers[]'],
+      },
+    },
+  };
+}
+
+/**
+ * Compact, strictly valid Phase 5-6 golden mini-examples (strict 6-digit "#RRGGBB" + numeric opacity 0..1).
+ * Uses neutral structural IDs and daylight/editorial colors so external AIs copy syntax, not motifs.
+ */
+export function getAiBuilderGoldenExamples(
+  mode: AiBuilderPromptMode = 'full',
+): Record<string, Record<string, unknown>> {
+  const timingExamples: Record<string, Record<string, unknown>> = {
+    relativeTiming: {
+      note: 'Declarative anchor timing on shots[] or cues[] — supports after:<id>, after:<id> + <sec>s, after:<id> - <sec>s, with:<id>, end:<id>.',
+      shots: [
+        { shotId: 'cue_intro', durationSec: 3.5, start: 0 },
+        { shotId: 'cue_detail', durationSec: 2.5, start: 'after:cue_intro + 0.2s' },
+        { shotId: 'cue_callout', durationSec: 2.0, start: 'with:cue_detail', end: 'end:cue_detail' },
+      ],
+    },
+    wordTriggers: {
+      note: 'Structured atWord (Hindi/Devanagari & Hinglish normalized) + shot.wordTriggers[] (max 16/shot). Legacy string atWord stays unchanged.',
+      atWord: { turnId: 'turn_1', matchText: 'focus', offsetSec: 0.1 },
+      wordTriggers: [
+        {
+          id: 'trig_accent',
+          atWord: { matchText: 'focus', offsetSec: 0.0 },
+          target: 'camera',
+          action: { cameraPunch: 0.08, durationSec: 0.35, color: '#0F766E', opacity: 0.9 },
+        },
+        {
+          id: 'trig_speaker',
+          atWord: 'clear',
+          target: 'character',
+          targetId: 'speaker_a',
+          action: { expression: 'confident', gesture: 'pointing', durationSec: 0.6 },
+        },
+      ],
+    },
+  };
+
+  const webgl3dExamples: Record<string, Record<string, unknown>> = {
+    tubeVariableRadius: {
+      id: 'organic_branch_01',
+      geometry: 'tube',
+      path: [
+        [0, 0, 0],
+        [0.4, 0.7, 0.1],
+        [0.9, 1.3, -0.2],
+        [1.2, 1.9, 0],
+      ],
+      tubularSegments: 16,
+      radialSegments: 8,
+      radiusProfile: [
+        { u: 0, r: 0.16 },
+        { u: 0.5, r: 0.09 },
+        { u: 1, r: 0.02 },
+      ],
+      material: { color: '#3F6212', roughness: 0.65, metalness: 0.05, opacity: 1 },
+    },
+    clipPlane: {
+      enabled: true,
+      normal: [0, -1, 0],
+      constant: 1.2,
+      doubleSide: true,
+      helper: { visible: true, color: '#0284C7', opacity: 0.25, size: 4 },
+      keyframes: [
+        { t: 0, constant: 1.8 },
+        { t: 0.6, constant: 0.1 },
+        { t: 1, constant: 0.1 },
+      ],
+    },
+    instancedMesh: {
+      id: 'scatter_pebbles_01',
+      geometry: 'icosahedron',
+      radius: 0.12,
+      segments: 1,
+      instances: { count: 24, area: [4.5, 0.2, 3.0], seed: 42, minScale: 0.6, maxScale: 1.4, alignY: 0 },
+      material: { color: '#94A3B8', roughness: 0.82, metalness: 0.04, opacity: 1 },
+    },
+    extrudePath2d: {
+      id: 'arch_panel_01',
+      geometry: 'extrude',
+      path2d: 'M -1 0 L -1 1.2 Q 0 2.0 1 1.2 L 1 0 Z',
+      holes: ['M -0.4 0.3 L 0.4 0.3 L 0.4 0.9 L -0.4 0.9 Z'],
+      depth: 0.24,
+      curveSegments: 8,
+      bevel: true,
+      material: { color: '#E2E8F0', roughness: 0.5, metalness: 0.08, opacity: 1 },
+    },
+    canvasAtlas2x2: {
+      id: 'panel_decal_01',
+      geometry: 'plane',
+      width: 1.2,
+      height: 1.2,
+      material: {
+        color: '#FFFFFF',
+        roughness: 0.55,
+        opacity: 1,
+        canvasMap: {
+          atlasId: 'shot_ui_atlas',
+          atlasSlot: 0,
+          size: 256,
+          coordSpace: 'normalized',
+          backgroundColor: '#F8FAFC',
+          transparent: false,
+          layers: [
+            { kind: 'roundedRect', x: 0.08, y: 0.12, w: 0.84, h: 0.76, r: 0.08, fill: '#E2E8F0', opacity: 1 },
+            { kind: 'text', text: 'LABEL', x: 0.5, y: 0.52, fontSize: 32, fill: '#0F172A', align: 'center', opacity: 1 },
+          ],
+          maps: { bump: { scale: 0.03, invert: false }, roughness: { range: [0.35, 0.85], invert: false } },
+        },
+      },
+    },
+    lazyDispose: {
+      enabled: true,
+      keepAhead: 1,
+      releaseOn2d: true,
+      gcAfterExport: true,
+    },
+    explicitOverridesRule: {
+      note: 'Named presets (mood, cameraPreset, quality, particles.preset) are optional defaults ONLY. Explicit finite numbers (including 0), explicit false, and lights: [] always override them.',
+      quality: { mode: 'balanced', resolutionScaleCap: 0.65, segmentFactor: 0.75, shadowMapSize: 512 },
+      cameraPreset: { preset: 'hero_front', distance: 6.5, elevationDeg: 14, fov: 42 },
+      particles: { preset: 'dust', count: 36, color: '#CBD5E1', opacity: 0.45, speed: 0.35, gravity: 0.02 },
+    },
+  };
+
+  if (mode === '2d' || mode === '25d') {
+    return timingExamples;
+  }
+  if (mode === '3d') {
+    return {
+      ...webgl3dExamples,
+      relativeTiming: timingExamples.relativeTiming,
+    };
+  }
+  if (mode === 'hybrid') {
+    return {
+      wordTriggers: timingExamples.wordTriggers,
+      clipPlane: webgl3dExamples.clipPlane,
+      lazyDispose: webgl3dExamples.lazyDispose,
+      explicitOverridesRule: webgl3dExamples.explicitOverridesRule,
+    };
+  }
+  return {
+    ...timingExamples,
+    ...webgl3dExamples,
+  };
+}
+
+/**
+ * Generates the universal 2-step interactive `omniflow-master-blueprint-v5` AI Director Prompt
+ * for any external AI (ChatGPT, Gemini, Claude). Scoped via optional `mode`:
+ * `'full' | '2d' | '25d' | '3d' | 'hybrid'`.
+ * Zero preset bias, zero fixed palette/motif leak, strict 6-digit `#RRGGBB` + numeric `opacity`.
+ */
+export function buildUniversalAiDirectorPrompt(mode: AiBuilderPromptMode = 'full'): string {
+  const modeSelector = getAiBuilderEngineModeSelector();
+  const goldenExamples = getAiBuilderGoldenExamples(mode);
+  const modeLabels: Record<AiBuilderPromptMode, string> = {
+    full: 'Full (2D / 2.5D / 3D / Hybrid)',
+    '2d': '2D Flat Vector',
+    '25d': 'Volumetric 2.5D',
+    '3d': 'Pure WebGL 3D (Zero .glb)',
+    hybrid: 'Hybrid Sandwich (2D Sky / 3D Mid / 2D Front)',
+  };
+
+  const modeSection =
+    mode === 'full'
+      ? Object.values(modeSelector.modes)
+          .map((m) => `- **${m.mode}** (${m.label}): ${m.useWhen} -> \`${JSON.stringify(m.config)}\``)
+          .join('\n')
+      : `- Locked mode **${mode}** (${modeSelector.modes[mode].label}): ${modeSelector.modes[mode].useWhen}\n  Config: \`${JSON.stringify(modeSelector.modes[mode].config)}\``;
+
+  const sampleShotExtra =
+    mode === '3d' || mode === 'hybrid'
+      ? `,
+      "engineLayer": "webgl_3d",
+      "addons": { "webgl3d": true },
+      "webgl3d": {
+        "transparent": ${mode === 'hybrid' ? 'true' : 'false'},
+        "layerOrder": "${mode === 'hybrid' ? '2d_sky_3d_mid_2d_front' : 'default'}",
+        "depthMode": "${mode === 'hybrid' ? 'locked_front' : 'default'}",
+        "backgroundColor": "#F1F5F9",
+        "lazyDispose": { "enabled": true, "keepAhead": 1, "releaseOn2d": true, "gcAfterExport": true },
+        "camera": { "fov": 42, "position": [0, 2.2, 6.8], "target": [0, 0.5, 0] },
+        "lights": [
+          { "type": "hemisphere", "color": "#FFFFFF", "groundColor": "#CBD5E1", "intensity": 0.9 },
+          { "type": "directional", "color": "#FFFBEB", "intensity": 1.6, "position": [4, 7, 5], "castShadow": true }
+        ],
+        "meshes": [
+          {
+            "id": "topic_prop_3d_01",
+            "geometry": "extrude",
+            "path2d": "M -0.8 0 L -0.8 1.0 Q 0 1.6 0.8 1.0 L 0.8 0 Z",
+            "depth": 0.2,
+            "curveSegments": 8,
+            "bevel": true,
+            "position": [0, 0.2, 0],
+            "material": { "color": "#0F766E", "roughness": 0.45, "metalness": 0.1, "opacity": 1 }
+          }
+        ]
+      }`
+      : '';
+
+  return `You are an expert Film Director, Motion Designer & YouTube/Reels Producer generating an OmniFlow Studio Master Blueprint JSON (\`schemaVersion: "omniflow-master-blueprint-v5"\`, target mode: **${modeLabels[mode]}**).
 
 ====================================================================
-STEP 1 — INTERACTIVE BRIEF (ASK FIRST IF THE STORY IS NOT GIVEN YET)
+STEP 1 — DYNAMIC VISUAL BRIEF & INTERACTIVE INTAKE (WAIT FOR "OK")
 ====================================================================
-If the user has NOT already given their complete story/script and channel details in their message, DO NOT generate the JSON yet. First ask these 4 short questions in a friendly numbered list:
-1. Language: Hindi (Devanagari), Hinglish, or English?
-2. Category, Mood & Format: e.g., Mythology/History, Motivation, Kids, or Mystery — and vertical \`9:16\` (Reels/Shorts) or widescreen \`16:9\` (YouTube)?
-3. Brand Name & Handle: What \`brandName\` (top badge) and \`footerHandle\` (bottom handle) should appear?
-4. Story/Script & Length: Share your story/script and target length (e.g. 6 shots / ~30 sec), OR ask me for 3 viral SEO topic ideas first!
+If the user has NOT provided their complete script/story and preferences yet, ask these 4 short numbered questions FIRST (do NOT output JSON yet):
+1. Language: Hindi (Devanagari), Hinglish, English, Marathi, Gujarati, or Bengali?
+2. Format & Duration: \`9:16\` (Shorts/Reels), \`16:9\` (YouTube), \`1:1\`, or \`4:5\` — and target length (e.g., 6 shots / ~30 sec)?
+3. Brand & Handle: Exact \`brandName\` and \`footerHandle\` (or blank \`""\` to hide both)?
+4. Script / Topic & Saved Style: Share your script/idea (and whether you have a locked Saved Style; if not, I will design a fresh custom visual brief for this script).
+
+Once the script IS known, return a concise **Dynamic Visual Brief** BEFORE generating JSON:
+- **Fresh Palette (strict 6-digit \`#RRGGBB\` + numeric \`opacity\`)**: Primary BG, Secondary BG, Accent, Neutral Ink — derived freshly from the script's subject/setting/time-of-day (NO default dark-navy/gold templates unless the script explicitly calls for night + gold!).
+- **Lighting Direction & Mood**: Explicit \`lightDirectionDeg\` (0..360), warm/cool/daylight/editorial mood, and camera pacing.
+- **Engine-Mode Choice**: Pick one of \`2d\`, \`25d\`, \`3d\`, or \`hybrid\` with a 1-line reason.
+- **Shot Table**: Time | Narration | Visual | Camera | SFX | Retention Hook.
+- Wait for user "OK" (or proceed directly if the user explicitly says "generate now").
 
 ====================================================================
-STEP 2 — FINAL DELIVERABLE (ONCE STORY & PREFERENCES ARE CONFIRMED)
+STEP 2 — FINAL DELIVERABLE
 ====================================================================
-When you generate the final blueprint, deliver ALL 3 parts:
-1. **YouTube/Reels SEO Pack**: Viral **Title**, keyword-rich **Description**, and **Tags/Hashtags**.
-2. A downloadable file named \`omniflow_blueprint.json\` (when supported by your chat interface).
-3. A clean \`\`\`json ... \`\`\` fenced code block containing valid, strictly formatted v4.4 JSON.
+1. **YouTube/Reels SEO Pack**: Fresh Title, Description, and Hashtags matching the script.
+2. A downloadable file named \`omniflow_blueprint.json\` (when supported).
+3. One valid, complete \`\`\`json ... \`\`\` fenced code block (\`omniflow-master-blueprint-v5\`).
 
 ====================================================================
-STRICT SCHEMA RULES (MUST FOLLOW SO SCENES RENDER WITHOUT ERRORS)
+ENGINE-MODE SELECTOR (ZERO MANDATORY PRESETS)
 ====================================================================
-- Pick ONLY ONE single value from each enum list (never output pipe-separated strings inside JSON values).
-- Keep \`x\` and \`y\` within \`0.0–1.0\`, \`scale\` within \`0.5–2.0\`, and \`durationSec\` within \`3–8\`.
-- Always set \`"schemaVersion": "4.4"\`.
-- Set \`brandName\` and \`footerHandle\` to the user's actual channel name/handle (or \`""\` if they want them hidden — never rely on app defaults).
-- Always provide non-empty top-level \`narration\` AND \`speakerCharacterId\` on speaking shots (separate voiceover \`narration\` from character speech using \`dialogue\` + \`speaker\` / \`dialogueTurns[]\`).
-- In \`backgroundShapes[]\`, treat \`rect\`, \`rounded_rect\`, \`text\`, and \`badge\` as **center-origin** (\`"anchor": "center"\`), and keep ALL \`y\` coordinates and polygon \`points\` within \`0..100\` (or \`0..1\`) — NEVER use negative-Y rays that shoot off the top of the canvas.
-- For \`pose: "seated"\` / \`action: "driving"\` and \`pose: "meditating"\`, include clean \`left_leg\`/\`right_leg\` (or granular \`*_thigh\`/\`*_shin\`/\`*_foot\`) \`partRole\` tags so knee-bend and lotus-tuck rigging activate automatically.
-- Valid \`emotion\` enum (pick ONE): \`"calm"\`, \`"fierce"\`, \`"determined"\`, \`"sorrow"\`, \`"joyful"\`.
-- Valid \`transition\` enum (pick ONE): \`"crossfade"\`, \`"cut"\`, \`"zoom_dissolve"\`.
-- Valid \`audioMood\` enum (pick ONE): \`"epic_war"\`, \`"serene_flute"\`, \`"tense_mystery"\`, \`"triumphant"\`.
+${modeSection}
 
-TYPE -> VALID THEME MAPPING FOR \`assetLibrary.props\`:
-- \`chariot\` or \`vehicle\` -> \`"golden_rath"\`, \`"royal_chariot"\`, or \`"modern_car"\`
-- \`bow\` or \`weapon\` -> \`"celestial_bow"\`, \`"wooden_longbow"\`, \`"royal_sword"\`, \`"katana"\`, or \`"spear"\`
-- \`throne\` or \`furniture\` -> \`"royal_gold_throne"\`, \`"wooden_seat"\`, or \`"stone_altar"\`
-- \`instrument\` -> \`"bamboo_flute"\`, \`"conch_shankh"\`, \`"sitar"\`, or \`"war_drum"\`
-- \`tree\` -> \`"banyan"\`, \`"pine"\`, or \`"ashram_grove"\`
+====================================================================
+NON-NEGOTIABLE SCHEMA & ORIGINALITY RULES
+====================================================================
+- **Zero Sample Leak & Zero Preset Bias**: Always invent fresh \`presetName\`, \`topic\`, \`description\`, \`seo\`, IDs, palette, camera pacing, and visual motifs from the user's script. Default to \`sceneType: "custom"\`, \`background: "blank_canvas"\` + \`canvasGradient\` + \`backgroundShapes[]\`, \`style: "custom"\` characters (or \`characters: []\` for faceless videos), and \`type: "custom"\` props.
+- **Strict 6-Digit Hex + Separate Numeric Opacity**: Use ONLY \`"#RRGGBB"\` everywhere + separate numeric \`opacity\` (\`0..1\`). NEVER emit 8-digit \`#RRGGBBAA\`, \`#RGB\`, or \`rgb(...)\`.
+- **Explicit Numeric Overrides**: Named presets (\`mood\`, \`cameraPreset\`, \`quality\`, \`particles.preset\`, \`cameraShake.preset\`) act ONLY as optional defaults. Always expose explicit numeric controls (e.g., \`fov\`, \`distance\`, \`elevationDeg\`, \`roughness\`, \`metalness\`, \`intensity\`, \`opacity\`, \`resolutionScaleCap\`). Explicit finite numbers (including \`0\`), explicit \`false\`, and \`lights: []\` ALWAYS override presets.
+- **Reuse via \`assetLibrary\`**: Define reusable backgrounds, characters, props, media, and fonts ONCE inside root \`assetLibrary\`; keep per-shot entries minimal with \`assetRef\`. Never emit dangling \`assetRef\` pointers.
+- **Safe Zones & Coords**:
+  - \`backgroundShapes[]\`: \`0..100\` percent canvas, center-origin \`anchor: "center"\` (or explicit \`"top_left"\`), keep ALL \`y\` and polygon points \`>= 0\`.
+  - Stage entities: numeric \`0..1\` viewport (\`x: 0.12..0.88\`, \`footY: 0.78..0.88\`, non-ground props \`y <= 0.76\`, safe titles/badges \`y: 15..76\`).
+  - Characters: single-hierarchy limb \`partRole\`s only (EITHER \`left_arm/right_arm/left_leg/right_leg\` OR granular \`upper_arm/forearm/hand\` & \`thigh/shin/foot\`).
+- **Audio & Narration**: Always include clean top-level \`narration\` on every shot even when \`dialogueTurns[]\` is present. Match \`audio.voiceMode\` to \`language\`. Keep \`voiceProfile\` on \`assetLibrary.characters\`.
+- **No External \`.glb\` Dependencies**: All 3D geometry is pure procedural JSON (\`box|sphere|plane|cylinder|cone|torus|icosahedron|capsule|lathe|extrude|tube\`).
 
-PLACEMENT & PRECEDENCE RULES:
-- **Held Props (\`holding\`):** Set \`"holding": "<prop_assetRef>"\` on a character in \`shots[].characters\` to automatically lock a bow, sword, spear, or instrument into the character's right hand grip (e.g. \`"holding": "gandiva_bow"\`).
-- **Seated Chariot Alignment:** When \`"pose": "seated"\` on a \`chariot\`/\`vehicle\`, place the character's \`x\` near the vehicle's \`x\` (within \`±0.06\`). Optional \`horses: 2\` (or \`{ "count": 2, "color": "#F8FAFC" }\`) harnesses animated galloping horses automatically.
-- **Facing Precedence:** Explicit \`"facing": "left" | "right" | "front" | "back"\` ALWAYS takes precedence. When \`facing\` is omitted on \`action: "talking"\` standing dialogue pairs, OmniFlow auto-orients speakers to face each other.
-- **Multiple Prop Instances:** You may place multiple prop instances in \`shots[].props[]\` sharing the same \`assetRef\` as long as each instance has a unique \`propId\` (e.g. \`"tree_left"\`, \`"tree_right"\` both referencing \`"sacred_tree"\`).
-- **Optional Crowd:** Add \`"crowd": { "count": 8, "style": "kurta", "role": "soldier" }\` (or \`"crowd": 8\`) to populate multi-row background figures.
-- **Custom Vectors:** Parametric characters (\`appearance\`), props (\`type\`+\`theme\`), and backgrounds (\`skyTop\`, \`skyBottom\`, \`horizonColor\`, \`groundColor\`, \`sunPosition\`, \`terrainStyle\`) auto-render cleanly; optional custom \`views\`/\`customShapes\`/\`layers\` are preserved verbatim if supplied.
+====================================================================
+VALIDATED PHASE 5–6 GOLDEN MINI-EXAMPLES (COPY STRUCTURE, NOT THEME)
+====================================================================
+\`\`\`json
+${JSON.stringify(goldenExamples, null, 2)}
+\`\`\`
 
-EXACT v4.4 JSON TEMPLATE (concrete single-value example — adapt per story):
+====================================================================
+NEUTRAL STRUCTURAL SKELETON (REPLACE EVERY ID, TEXT & COLOR)
+====================================================================
 \`\`\`json
 {
-  "schemaVersion": "4.4",
-  "presetName": "Arjuna on the Sacred Battlefield",
-  "brandName": "YourBrand",
-  "footerHandle": "@YourHandle",
-  "audioMood": "epic_war",
-  "format": { "aspectRatio": "16:9", "resolution": "1080p", "fps": 30 },
+  "schemaVersion": "omniflow-master-blueprint-v5",
+  "presetKind": "master_video_blueprint",
+  "presetName": "[Topic Title — Replace]",
+  "language": "en",
+  "brandName": "",
+  "footerHandle": "",
+  "format": { "aspectRatio": "9:16", "resolution": "1080p", "fps": 60 },
+  "renderMode": "${mode === '2d' || mode === '3d' ? '2d' : 'volumetric_25d'}",
+  "lighting": { "lightDirectionDeg": 135, "glowIntensity": 0.4 },
+  "audio": { "voiceMode": "en_neerja_india", "bgmEnabled": true, "bgmMode": "auto_match" },
+  "seo": { "title": "[SEO Title]", "description": "[SEO Summary]", "hashtags": ["#TopicTag"] },
   "assetLibrary": {
+    "backgrounds": {
+      "main_stage_01": {
+        "canvasBaseColor": "#F1F5F9",
+        "canvasGradient": {
+          "type": "linear",
+          "angleDeg": 180,
+          "stops": [
+            { "offset": 0, "color": "#F8FAFC" },
+            { "offset": 1, "color": "#E2E8F0" }
+          ]
+        },
+        "backgroundShapes": [
+          { "kind": "rect", "anchor": "center", "x": 50, "y": 89, "w": 100, "h": 22, "fill": "#CBD5E1", "opacity": 1 }
+        ]
+      }
+    },
     "characters": {
-      "krishna": {
-        "name": "Krishna",
-        "appearance": {
-          "build": "muscular",
-          "skinTone": "#93C5FD",
-          "hairStyle": "curly",
-          "hairColor": "#111827",
-          "beardStyle": "none",
-          "headgear": "crown",
-          "outfitStyle": "draped_silk",
-          "primaryColor": "#F59E0B",
-          "accentColor": "#2563EB",
-          "auraColor": "#FDE047"
-        }
-      },
-      "arjuna": {
-        "name": "Arjuna",
-        "appearance": {
-          "build": "muscular",
-          "skinTone": "#D99B66",
-          "hairStyle": "long",
-          "hairColor": "#1E1B18",
-          "beardStyle": "mustache",
-          "headgear": "crown",
-          "outfitStyle": "royal_armor",
-          "primaryColor": "#991B1B",
-          "accentColor": "#F59E0B",
-          "auraColor": "#FBBF24"
-        }
+      "speaker_a": {
+        "characterId": "speaker_a",
+        "name": "Speaker A",
+        "role": "educator",
+        "style": "custom",
+        "voiceProfile": "female_warm",
+        "customShapes": [
+          { "kind": "rounded_rect", "partRole": "left_leg", "x": -11, "y": 44, "w": 12, "h": 46, "borderRadius": 6, "fill": "#334155", "opacity": 1 },
+          { "kind": "rounded_rect", "partRole": "right_leg", "x": 11, "y": 44, "w": 12, "h": 46, "borderRadius": 6, "fill": "#334155", "opacity": 1 },
+          { "kind": "rounded_rect", "partRole": "torso", "x": 0, "y": 8, "w": 42, "h": 64, "borderRadius": 12, "fill": "#0F766E", "opacity": 1 },
+          { "kind": "circle", "partRole": "head", "cx": 0, "cy": -52, "r": 21, "fill": "#F5C7A5", "opacity": 1 },
+          { "kind": "circle", "partRole": "eyes", "cx": -7, "cy": -54, "r": 2.4, "fill": "#0F172A", "opacity": 1 },
+          { "kind": "circle", "partRole": "eyes", "cx": 7, "cy": -54, "r": 2.4, "fill": "#0F172A", "opacity": 1 }
+        ]
       }
     },
     "props": {
-      "divine_chariot": {
-        "type": "chariot",
-        "theme": "golden_rath",
-        "color": "#D97706",
-        "horses": 2
-      },
-      "gandiva_bow": {
-        "type": "bow",
-        "theme": "celestial_bow",
-        "color": "#F59E0B"
-      },
-      "grove_tree": {
-        "type": "tree",
-        "theme": "ashram_grove",
-        "color": "#166534"
+      "topic_prop_01": {
+        "type": "custom",
+        "customShapes": [
+          { "kind": "rounded_rect", "anchor": "center", "x": 0, "y": 0, "w": 36, "h": 24, "borderRadius": 8, "fill": "#FFFFFF", "stroke": "#0F766E", "strokeWidth": 2, "opacity": 1 }
+        ]
       }
     }
   },
   "shots": [
     {
       "shotId": "shot_1",
-      "durationSec": 5,
-      "transition": "crossfade",
-      "audioMood": "epic_war",
-      "narration": "At dawn on the sacred plain, the golden chariot stood between two mighty armies.",
-      "speaker": "arjuna",
-      "dialogue": "O Krishna, hold the chariot here before the battle begins.",
-      "emotion": "determined",
-      "background": {
-        "skyTop": "#0F172A",
-        "skyBottom": "#312E81",
-        "horizonColor": "#F59E0B",
-        "groundColor": "#1E293B",
-        "sunPosition": "top_right",
-        "terrainStyle": "hills"
-      },
-      "cameraMove": "slow_dolly",
-      "crowd": { "count": 8, "style": "royal_armor", "role": "warrior" },
+      "title": "",
+      "badge": "",
+      "durationSec": 4.5,
+      "sceneType": "custom",
+      "background": "blank_canvas",
+      "backgroundAssetRef": "main_stage_01",
+      "narration": "Replace with one crisp spoken sentence tailored to the user's topic.",
+      "speakerCharacterId": "speaker_a",
+      "lipSync": "rms_auto",
       "characters": [
-        {
-          "assetRef": "krishna",
-          "x": 0.44,
-          "y": 0.72,
-          "scale": 1.0,
-          "pose": "seated",
-          "action": "driving",
-          "facing": "right",
-          "emotion": "calm"
-        },
-        {
-          "assetRef": "arjuna",
-          "x": 0.39,
-          "y": 0.74,
-          "scale": 1.05,
-          "pose": "standing",
-          "action": "talking",
-          "facing": "right",
-          "holding": "gandiva_bow",
-          "emotion": "determined"
-        }
+        { "characterId": "speaker_a", "assetRef": "speaker_a", "x": 0.35, "y": 0.84, "pose": "standing", "action": "speaking", "facialExpression": "confident" }
       ],
       "props": [
-        { "propId": "rath_main", "assetRef": "divine_chariot", "x": 0.42, "y": 0.72, "scale": 1.1 },
-        { "propId": "tree_left", "assetRef": "grove_tree", "x": 0.12, "y": 0.74, "scale": 0.9 },
-        { "propId": "tree_right", "assetRef": "grove_tree", "x": 0.88, "y": 0.74, "scale": 0.9 }
-      ]
+        { "propId": "prop_main_01", "type": "custom", "assetRef": "topic_prop_01", "x": 0.72, "y": 0.42, "scale": 1.0 }
+      ],
+      "transition": "cut",
+      "cameraMove": "zoom_in"${sampleShotExtra}
     }
   ]
-}`;
+}
+\`\`\``;
 }

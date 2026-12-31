@@ -30,18 +30,31 @@ import {
   type JsonSourceMap,
 } from './addons/webgl3d/jsonSourceMap';
 import {
+  createEmptyWebgl3dHealthStats,
   validateWebgl3dShotConfig,
+  type Webgl3dHealthStats,
   type Webgl3dValidationDiagnostic,
 } from './addons/webgl3d/webgl3dValidator';
+import {
+  OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT,
+  resolveRelativeTimeline,
+} from './addons/relativeTimingAndTriggers';
+import { isStrictHex6 } from './addons/webgl3d/overrideResolver';
 import type { BlueprintAssetLibrary } from './mp4DirectorService';
 import {
   applyDirectorEmotionToCharacter,
+  getAiBuilderEngineModeSelector,
+  getAiBuilderGoldenExamples,
   hasExplicitCustomBackgroundVectors,
   mapDirectorAudioMood,
   mapDirectorTransition,
   repairAndParseBlueprintJson,
   synthesizeParametricBackground,
+  type AiBuilderEngineModeSelector,
+  type AiBuilderPromptMode,
 } from './parametricSynthesisEngine';
+
+export type { AiBuilderEngineModeSelector, AiBuilderPromptMode };
 
 export const BLUEPRINT_CONTRACT_BOUNDS = {
   zeroPresetCustomFirst: STUDIO_REMIX_SAFE_DEFAULTS.zeroPresetCustomFirst,
@@ -386,6 +399,8 @@ export interface AiBuilderContractSpec {
     particleEmitters: string;
     waterlineGrounding: string;
   };
+  engineModeSelector?: AiBuilderEngineModeSelector;
+  goldenExamples?: Record<string, Record<string, unknown>>;
   optionalAddons?: Record<string, unknown>;
   minimalExample: Record<string, unknown>;
 }
@@ -404,7 +419,7 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       '1. ZERO 8-DIGIT HEX COLORS: Always use 6-digit hex (#RRGGBB) plus a separate numeric "opacity" (0..1). Never emit #RRGGBBAA.',
       '2. ZERO UNDEFINED assetRef POINTERS: Every assetRef / backgroundAssetRef / #/assetLibrary/media/<id> MUST exist inside root assetLibrary.{backgrounds,characters,props,media}.',
       '3. ZERO NEGATIVE Y IN backgroundShapes: Keep all y, cy, y1, y2, and polygon/path points strictly >= 0 inside backgroundShapes[] (no off-canvas negative-Y rays).',
-      '4. SAFE ZONES (y: 15..76): Keep all titles, badges, callouts, and non-ground props within y: 15..76 (and x: 15..85) so they never overlap top headers or bottom captions.',
+      '4. SAFE ZONES (x: 0.15..0.85, y: 0.18..0.76): Keep all titles, badges, callouts, and non-ground props within x: 0.15..0.85 (15..85%) and y: 0.18..0.76 (18..76%) so they never overlap top headers or bottom captions.',
       '5. ALWAYS INCLUDE TOP-LEVEL narration ALONGSIDE dialogueTurns[]: Every shot MUST carry clean spoken top-level "narration" even when dialogueTurns[] is present.',
       '6. DEFINE ONCE & REUSE VIA assetRef: Define reusable characters, props, and backgrounds ONCE inside root assetLibrary and keep per-shot entries minimal using assetRef.',
       '7. SINGLE-HIERARCHY LIMBS ONLY: Use EITHER parent roles (left_arm/right_arm/left_leg/right_leg) OR granular sub-roles (upper_arm/forearm/hand & thigh/shin/foot) per character — never mix overlapping limb sets.',
@@ -420,7 +435,7 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       'SINGLE-HIERARCHY LIMBS, MULTI-VIEW TURNS & HIGH-SHAPE RIGS: Support up to 24 chars/shot (10-24 crowds auto-space across 0.06..0.94), 64 props/shot, 1200 shapes/entity, 600 bgShapes/shot, 96 clipChildren@depth4, 256 polygon pts, 16000-char path.d. Use a clean single-hierarchy limb rig per character (EITHER parent left_arm/right_arm/left_leg/right_leg OR granular upper_arm/forearm/hand & thigh/shin/foot sub-roles — never duplicate overlapping limb sets). Use turnYaw (-180..360) + views:{front,side,back} for turns and back-views.',
       'GROUNDING, SEATED RIDERS, 3/4 FACING & FACE Z: Ground chars/props lock to footY via lockFeetToGround:true (floating:true|action:"flying" airborne). Keep left_leg x/cx negative and right_leg x/cx positive. Seated/driving riders (pose:"seated"|action:"driving") and meditating chars (pose:"meditating") should use clean left_leg/right_leg (or granular *_thigh/*_shin/*_foot) partRoles so knee-bend & lotus-tuck rigging activate automatically; seated riders preserve elevated y (0.45..0.88), NEVER include hardcoded ground shadows inside their customShapes, lock seat travel cleanly to moving vehicles/chariots without locking limb/pose/partKeyframes animation, and anchor name pills above head (headTopY-12px). 3/4 facing ("left"|"right") keeps both eyes, mouth & hair visible unless pose:"side_profile" is set. Draw head before blush/decor, eyes/mouth last.',
       'AUDIO, BRAND & VOICE LOCK: Always include top-level narration on every shot even when using dialogueTurns[] (clean spoken text, no JSON keys, ~2.4-2.8 wps). Always update audio.voiceMode to match language (en->en_neerja_india, mr->mr_marathi, gu->gu_gujarati, bn->bn_bengali, hi->hi_*). Rely on speakerCharacterId / dialogueTurns[].speakerCharacterId + canonical voiceProfile (male_deep|male_youth|male_elder|female_warm|female_bright|child_voice) in assetLibrary.characters instead of duplicating top-level shot.speaker or per-turn voiceProfile (legacy shot.speaker and aliases like female_soft->female_warm are auto-normalized). Set explicit brandName and footerHandle (or "" to hide them cleanly).',
-      'PARTICLES, CLEAN BEAT TITLES & SAFE ZONES: Author particleEmitters x,y,width,height in 0..1 viewport fractions with layer:"behind_characters"|"foreground". Keep title:"" and badge:"" empty on clean visual/story/narration beats unless a script-derived headline is needed — NEVER emit generic filler labels. Keep all backgroundShapes y and polygon points >= 0 (no negative-Y off-canvas rays), non-ground props at y<=0.76 (above bottom captions), arrange >2 badges in a spacious 2x2 grid (not a cramped 4-badge row), and keep custom pill+text pairs clear of top headers (bubbles y>=headerBottom+14px), bottom captions (y<=78), and active subjects.',
+      'PARTICLES, CLEAN BEAT TITLES & SAFE ZONES: Author particleEmitters x,y,width,height in 0..1 viewport fractions with layer:"behind_characters"|"foreground". Keep title:"" and badge:"" empty on clean visual/story/narration beats unless a script-derived headline is needed — NEVER emit generic filler labels. Keep all backgroundShapes y and polygon points >= 0 (no negative-Y off-canvas rays), keep safe zones x: 0.15..0.85 / y: 0.18..0.76 (non-ground props at y<=0.76), arrange >2 badges in a spacious 2x2 grid (not a cramped 4-badge row), and keep custom pill+text pairs clear of top headers (bubbles y>=headerBottom+14px), bottom captions (y<=76), and active subjects.',
       'EDIT PRESERVATION: Preserve shots[], x, y, scale, customShapes, partRole & durationSec on edits.',
       'NO 8-DIGIT HEX COLORS: Never use 8-digit hex strings like #00000030 or #E5737355. Always use 6-digit hex (#FFFFFF, #F59E0B) plus a separate numeric "opacity" key.',
       'ACCURACY & ANTI-TEMPLATE ORIGINALITY: Every visual, symbol, colour, and fact must logically match the script (verify facts or mark unverified; never present beliefs as guaranteed claims). Rotate narrative arc, hook style, visual mood, and colour palette every video so two videos never feel like copies of the same template.',
@@ -430,13 +445,13 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
       'WINDOW & FOREGROUND Z-ORDER: Setting y/lockFeetToGround:false/floating:true only stops ground snapping; to place a character behind a wall/window frame, set character.zIndex (e.g. 5) lower than the wall/frame zIndex (e.g. 15) and mark the wall/frame with layer:"mid" or fillRule:"evenodd" (outer wall + inner window cutout path).',
     ],
     workflow: {
-      turn1: 'Before outputting JSON, return a short Step 1 plan: Fact & Logic Check, Idea Score (out of 10), Template-Risk Check, 3 Hooks (question / scene / myth-bust), 3 Thumbnail Concepts (Layout A/B/C/D), Shot Table (Time | Narration | Visual | Camera | SFX | Retention Hook), and Limitations. Wait for user "OK".',
-      turn2: 'After user "OK", return ONE complete, valid downloadable omniflow-master-blueprint-v5 JSON (no placeholders, no truncation, zero broken $refs, 100% custom blank_canvas scenes, reusable assetLibrary.characters via assetRef) plus a short Audit (syntax, no 8-digit hex, SFX, duration, narration match, text-vs-hero clearance, anti-template variety) and SEO title/description/hashtags.',
+      turn1: 'Before outputting JSON, return a short Step 1 plan: Dynamic Visual Brief (fresh #RRGGBB palette + numeric opacity derived from the script, lighting direction, mood, camera pacing — overridden only if user locks a Saved Style), Engine-Mode Choice (2d|25d|3d|hybrid), Fact & Logic Check, Idea Score (out of 10), Template-Risk Check, 3 Hooks (question / scene / myth-bust), 3 Thumbnail Concepts (Layout A/B/C/D), Shot Table (Time | Narration | Visual | Camera | SFX | Retention Hook), and Limitations. Wait for user "OK".',
+      turn2: 'After user "OK", return ONE complete, valid downloadable omniflow-master-blueprint-v5 JSON (no placeholders, no truncation, zero broken $refs, 100% custom blank_canvas scenes, reusable assetLibrary.characters via assetRef) plus a short Audit (syntax, no 8-digit hex, explicit numeric overrides, SFX, duration, narration match, text-vs-hero clearance, anti-template variety) and SEO title/description/hashtags.',
     },
     coords: {
       backgroundShapes: '0..100% canvas (keep all polygon/path points & y strictly >= 0 — no negative-Y off-canvas rays); rect/rounded_rect/text/badge use center-origin (anchor:"center"); parallaxSpeed 0.0 sky->1.2 fg; use layer:"mid" or fillRule:"evenodd" with zIndex > char.zIndex to interleave foreground walls/windows over characters.',
       entityCustomShapes: 'Torso-relative character-local units around (0,0) (NEVER per-joint (0,0)! head negative Y, torso ~0, legs positive Y, left_* negative X, right_* positive X; 0..100 auto-normalized); pivotX/Y, partRole (including 16-joint limb sub-roles), motion.',
-      stagePosition: 'Numeric 0..1 viewport (safeX 0.12..0.88, crowd 10-24 0.06..0.94, footY 0.78..0.88, seated rider y 0.45..0.88, skyY 0.20..0.40) OR named position ("left"|"center"|"right"|"top_left"|"top_right"|"bottom_left"|"bottom_right").',
+      stagePosition: 'Numeric 0..1 viewport (safeX 0.15..0.85, safeY 0.18..0.76, crowd 10-24 0.06..0.94, footY 0.78..0.88, seated rider y 0.45..0.88, skyY 0.20..0.40) OR named position ("left"|"center"|"right"|"top_left"|"top_right"|"bottom_left"|"bottom_right").',
     },
     shapes: {
       rect: '{kind:"rect",x,y,w,h,anchor?:"center"|"top_left",rx?,borderRadius?,fill,stroke?,strokeWidth?|lineWidth?,opacity?,surfaceDeform?} (default center x,y; always pass explicit anchor:"center" or "top_left")',
@@ -674,7 +689,7 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
     extremeFeatures: {
       dialogueTurns: '[{speakerCharacterId|speakerId,text,voiceProfile?,voicePitch?,voiceRate?,emotion?,pauseAfterSec?}] (auto-focuses active speaker up to 1.12x; inherits voiceProfile from assetLibrary.characters—only set voiceProfile on a turn to override voice; omit redundant top-level shot.speaker)',
       cameraKeyframes: '[{t:0..1,x:0..100,y:0..100,zoom,pitchDeg?,rollDeg?,rotationDeg?,orbitDeg?,fromOrbitDeg?,toOrbitDeg?,targetX?,targetY?,tiltDeg?,easing?}]',
-      cameraAndLightingFx: 'shot.camera|shot.cameraAngle (eye_level|top_bird_eye|high_angle|low_angle_hero|dutch_tilt|orbit360), shot.pitchDeg (-45..60), shot.rollDeg (-25..25), shot.orbitDeg|fromOrbitDeg|toOrbitDeg (-360..360), targetX (50), targetY (65), shot.tiltDeg (-30..30), shot.depthOfField, shot.motionBlur, shot.lightDirectionDeg (0..360), renderMode ("2d" default | "volumetric_25d" procedural 3D-look shading, rim light & extrusion)',
+      cameraAndLightingFx: 'shot.camera|shot.cameraAngle (eye_level|top_bird_eye|high_angle|low_angle_hero|dutch_tilt|orbit360), shot.pitchDeg (-45..60), shot.rollDeg (-18..18; cameraRig clamps -18..18, 3D cameraPreset clamps -45..45), shot.orbitDeg|fromOrbitDeg|toOrbitDeg (-360..360), targetX (50), targetY (65), shot.tiltDeg (-30..30), shot.depthOfField, shot.motionBlur, shot.lightDirectionDeg (0..360), renderMode ("2d" default | "volumetric_25d" procedural 3D-look shading, rim light & extrusion). Precedence: cameraKeyframes[] overrides cameraMove / cameraAngle when present.',
       socketAttachment: 'prop.attachTo:{characterId,socket,offsetX?,offsetY?,rotateWithLimb?}',
       propTrajectory: 'prop.trajectory:{type:"arc"|"linear"|"homing",startT,endT,toX,toY,arcHeight?,spinDegPerSec?}',
       multiViewAndRigging: 'char/prop views:{front:[],side:[],back:[]}, turnDeg|turnYaw (-180..360), turnPitch (-45..45), ikTargets:{leftHand?,rightHand?,leftFoot?,rightFoot?}, lockFeetToGround:true, partKeyframes:[{t,partRole,rotationDeg?,x?,y?,scale?}] (supports granular 16-joint partRoles)',
@@ -760,9 +775,45 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
         defaultsAndHybrid: 'Zero-default awareness: omitting lights injects 3 neutral studio lights — pass explicit lights: [] for dark/emissive-only scenes; omitting backgroundColor defaults to "#0B1120" (set backgroundColor or transparent: true); enable hdriSky when using metallic or transmissive crystal materials so IBL reflections appear; for 2D characters over 3D backdrops, pair top-level characters[] (lipSync: "rms_auto", facialExpression, autoBlink) with engineLayer: "webgl_3d" (rim light auto-tints from lights[0].color); NEVER copy sample character names, hex palettes, or prompt motifs.',
         transforms: 'position, rotationDeg, pivotOffset, spinDegPerSec accept [x,y,z] (length >= 3) or {x?,y?,z?} ONLY (default [0,0,0], unclamped; scalar or length < 3 silently reverts to default). scale accepts number (clamped 0.001..100) | [x,y,z] | {x?,y?,z?} (clamped -100..100 per axis; |v| <= 1e-4 including 0 reverts to fallback 1). camera.position (default [0,2.4,7.5]) and camera.target (default [0,0.4,0]) follow the same [x,y,z]|{x?,y?,z?} rule.',
         colorRule: 'Strict 6-digit "#RRGGBB" required for lights, volumetricFog, hdriSky, and planarReflection colors; #RGB, #RRGGBBAA, rgb(...), and named colors silently revert to field fallbacks.',
-        mobileNote: 'Lazy-loaded dual-canvas WebGL background (runtime resolutionScale clamped 0.4..0.75 on 1080p); max 64 meshes, 6 lights, 24 materials, 24 outlines, 8 canvasMaps (512px), 24 spring nodes, 8 cloth shaders, 2 water shaders, 256px procedural textures; zero bundle impact on 2D blueprints.',
+        assetLibraryModels3d: 'Optional root assetLibrary.models3d?: Record<string, { materials?: [], meshes: [], defaultAction?: string, actions?: Record<string, { keyframes?, proceduralMotion?, spinDegPerSec? }> }>. Instantiate in webgl3d.meshes[] via { assetRef: "modelId", id?, position?, rotationDeg?, scale?, parentId?, action?, materialOverrides? }. Expands into transform group + namespaced child meshes/materials and enforces global 64-mesh / 24-outline / 8-canvasMap / 24-material caps.',
+        moodPresets: 'Optional webgl3d.mood?: "studio"|"golden_hour"|"cyberpunk_neon"|"sunset"|"moonlit"|"overcast"|"noir"|"emerald_forest" — 1-click cinematic defaults for sky, RoomEnvironment IBL, fog, godRays, contactShadow, and lights. Explicitly authored fields (incl. false or lights: []) ALWAYS override the mood preset.',
+        cameraPresetRig: 'Optional webgl3d.cameraPreset?: presetId | { preset?: "hero_low"|"hero_front"|"close_up"|"portrait"|"orbit_slow"|"orbit_360"|"dolly_in"|"dolly_out"|"dutch_tilt"|"crane_up"|"over_shoulder"|"establishing_wide", targetMeshId?, targetOffset?: [x,y,z], distance?, elevationDeg?, azimuthDeg?, fov?, orbitSpeedDeg?, rollDeg?, dollyRatio? } (also camera.preset & camera.targetMeshId). Tracks animated mesh world position deterministically.',
+        environmentIbl: 'Optional webgl3d.environment (or ibl): boolean | "room" | "sky" | { enabled?, preset?: "room"|"sky", intensity?: 0..2.0, blur?: 0..0.1 } — procedural RoomEnvironment PMREM reflections for metallic/crystal PBR with zero external HDR files.',
+        contactShadow: 'Optional webgl3d.contactShadow?: boolean | { enabled?, x?, y?, z?, radius?: 0.2..20, scaleX?, scaleZ?, opacity?: 0..0.95, color?: "#RRGGBB", softness?: 0.1..1, followMeshId? } — fast single-quad radial grounding shadow (zero extra shadow-map pass).',
+        godRays: 'Optional webgl3d.godRays?: boolean | { enabled?, count?: 1..6, color?: "#RRGGBB", opacity?: 0.02..0.55, width?, length?, angleDeg?, spread?, position?: [x,y,z], driftSpeed?: 0..2 } — lightweight additive sunbeam planes (max 6 beams/shot).',
+        lightPulse: 'Optional lights[].pulse?: boolean | { enabled?, mode?: "pulse"|"flicker"|"breathe"|"siren", speedHz?: 0.05..8, amp?: 0..1, phase?, colorA?: "#RRGGBB", colorB?: "#RRGGBB", minIntensity? } plus optional point/spot distance (0..200) & decay (0..4).',
+        emissiveRim: 'Optional materials[].emissiveRim / meshes[].emissiveRim?: boolean | { enabled?, color?: "#RRGGBB", intensity?: 0..3, power?: 0.5..8 } — single-pass Fresnel silhouette rim highlight (max 16/shot).',
+        qualityLod: 'Optional webgl3d.quality?: "draft" | "balanced" | "master" — auto-LOD & performance scaler. draft caps resolutionScale at 0.45, halves geometry segments, disables shadows/bloom pass/transmission/planar reflection; balanced caps at 0.65 with 512px shadows; master allows 0.75 with 1024px shadows. Omitted keeps legacy defaults untouched.',
+        selectiveBloom: 'Optional webgl3d.bloom?: boolean | { enabled?, strength?: 0..2.5, radius?: 0..1.5, threshold?: 0..1.5, color?: "#RRGGBB", opacity?: 0.05..0.95, scale?: 1.1..4.5, forceFallback?: boolean } (plus per-material/per-mesh bloom). Uses 0.5x res EffectComposer + UnrealBloomPass on opaque GPU scenes and auto-falls back to additive radial Sprite halos (max 12) on draft, software GL, or transparent hybrid sandwich shots.',
+        cameraShake: 'Optional webgl3d.cameraShake or camera.shake?: boolean | presetId | { enabled?, preset?: "handheld"|"impact"|"rumble"|"earthquake"|"pulse", ampPos?: 0..1.5, ampRotDeg?: 0..12, freq?: 0.2..24, damping?: 0..8, startSec?, durationSec?, seed? } — seek-deterministic damped 3D camera shake applied to both default and cameraPreset rigs.',
+        hybridSandwich: 'Optional webgl3d.layerOrder?: "default" | "2d_sky_3d_mid_2d_front" + depthMode?: "default" | "locked_front" — renders 2D sky/background FIRST, transparent 3D mid-layer SECOND, and 2D characters/props/captions strictly in front THIRD.',
+        particles3d: 'Optional webgl3d.particles (or particles3d)?: presetId | { preset?: "sparks"|"dust"|"embers"|"magic", count?: 8..160, origin?, spread?, color?: "#RRGGBB", secondaryColor?: "#RRGGBB", opacity?: 0.05..1, size?, speed?, gravity?, turbulence?, lifeSec?, seed?, followMeshId? } | [] — single-draw-call seek-deterministic THREE.Points (max 4 systems/shot, auto-scaled by quality LOD).',
+        trailRibbon: 'Optional meshes[].trail?: boolean | { enabled?, color?: "#RRGGBB", opacity?: 0.05..0.95, width?: 0.02..2, segments?: 4..24, lengthSec?: 0.08..2, taper?: boolean, axis?: "x"|"y"|"z" } — seek-deterministic single-draw-call tapered motion ribbon (max 4/shot).',
+        footLock: 'Optional meshes[].footLock?: boolean | { enabled?, groundY?: number, soleOffset?: number, mode?: "clamp"|"pin", lockThreshold?: 0.01..2, pelvisFollow?: boolean, ankleLevel?: boolean } — deterministic floor clamping / IK grounding.',
+        expressionTrack: 'Optional webgl3d.expressionTrack or meshes[].expressionTrack (+ meshes[].expressionRole)?: { defaultExpression?, strength?: 0..2, targets?: { eyeLeft?, eyeRight?, eyebrowLeft?, eyebrowRight?, mouth?, head?, blush? }, keys: [{ t: 0..1, expression?: "neutral"|"happy"|"sad"|"angry"|"surprised"|"blink"|"focus"|"smirk"|"worried", weight?: 0..1, blendFrac?: 0.01..0.5, channels?: Record<string, { scaleX?, scaleY?, scaleZ?, posX?, posY?, rotXDeg?, rotYDeg?, rotZDeg?, emissiveIntensity?, opacity? }> }] } — smooth crossfaded 3D facial expression blending.',
+        mobileNote: 'Lazy-loaded dual-canvas WebGL background (runtime resolutionScale clamped 0.4..0.75 on 1080p); max 64 meshes, 6 lights, 24 materials, 24 outlines, 8 canvasMaps (512px), 16 emissiveRims, 6 godRays, 12 bloom glow sprites, 4 particle systems (160 pts each), 4 trail ribbons, 24 spring nodes, 8 cloth shaders, 2 water shaders, 256px procedural textures; zero bundle impact on 2D blueprints.',
+        explicitOverridesRule: 'All named presets (mood, cameraPreset, quality, particles.preset, cameraShake.preset, expressionTrack) act ONLY as optional defaults. Explicit finite numbers (incl. 0), explicit false, lights: [], and partial objects ALWAYS override matching preset fields while keeping omitted sibling preset defaults (strict 6-digit "#RRGGBB" + separate numeric opacity 0..1). quality also accepts { mode?, resolutionScaleCap?: 0.4..0.75, segmentFactor?: 0.25..1, shadowMapSize?: 0|256|512|1024, allowShadows?, allowSelectiveBloomPostPass?, allowTransmission?, allowPlanarReflection? }; cameraPreset also accepts craneLiftY?: -20..20.',
+        lathePlus: 'Optional on geometry:"lathe": smooth?: boolean (Catmull-Rom resample, <=32 pts), weldNormals?: boolean (seamless 360-deg seam normals). Existing points[] behavior untouched when omitted.',
+        extrudePath2d: 'Optional on geometry:"extrude": path2d?: string (SVG subset M/L/Q/C/Z + relative m/l/q/c, <=64 pts), holes?: Array<string | [[x,y]]> (max 4 cutouts, curveSegments <=12). Existing outline/outlinePoints behavior untouched when omitted.',
+        canvasMapRelief: 'Optional on canvasMap: maps?: { bump?: boolean | { scale?: 0..0.15, invert?: boolean }, roughness?: boolean | { range?: [0,1], invert?: boolean } }, bumpLayers?: [], roughnessLayers?: [] (offscreen once at build, <=512px / 256px on draft; zero extra canvases when omitted).',
+        instancedMesh: 'Optional on webgl3d.meshes[]: instances?: [{ p: [x,y,z], r?: [x,y,z], s?: number|[x,y,z], color?: "#RRGGBB" }] OR { count: 1..128, area: [w,h,d], seed?, minScale?, maxScale?, alignY? } (max 8 instanced meshes/shot; counts as 1 mesh slot; cap 64 on draft; pre-baked matrices once at build; skips inverted-hull outlines by default).',
+        staticMerge: 'Optional on webgl3d.meshes[]: mergeGroup?: string — merges up to 16 static sibling meshes sharing materialId (no parentId, instances, keyframes, proceduralMotion, springFollow, audioReactive, blink, gazeTarget, clothWave, waterShader, footLock, trail, expressionTrack, spinDegPerSec) via BufferGeometryUtils.mergeGeometries into 1 draw call.',
+        canvasAtlas2x2: 'Optional on canvasMap: atlasId?: string, atlasSlot?: 0|1|2|3 — packs up to 4x256px procedural decals into one 512x512 CanvasTexture with automatic (0.5,0.5) UV transform, counting as 1 of 8 canvasMaps.',
+        tubeVariableRadius: 'Optional on geometry:"tube": radiusStart?: 0.005..5, radiusEnd?: 0.005..5, radiusProfile?: number[] | [{ u: 0..1, r: 0.005..5 }] (max 16 stops; overrides linear radiusTaper when present; path <=32 pts, tubularSegments <=24, radialSegments <=8).',
+        clipPlane: 'Optional on webgl3d or meshes[]: clipPlane / clipPlanes?: { enabled?: boolean, normal: [x,y,z], constant: -50..50, doubleSide?: boolean, helper?: { visible?: boolean, color?: "#RRGGBB", opacity?: 0..1, size?: 0.5..30 }, keyframes?: [{ t: 0..1, constant?: number, normal?: [x,y,z] }] } (max 2/scene, 4/shot; renderer.localClippingEnabled stays false when omitted). Use clipExempt?: true on meshes that ignore global clipping.',
+        lazyDispose: 'Optional on webgl3d: lazyDispose?: boolean | { keepAhead?: 0|1, releaseOn2d?: boolean, gcAfterExport?: boolean } — disposes completed GPU scenes + renderLists between shots and guarantees WebGLRenderer teardown after export for 50–165 shot mobile safety.',
+      },
+      relativeTiming: {
+        status: 'active',
+        schema: 'Optional on shots[] / cues[]: start?: string | number, end?: string | number. Anchor syntax: "after:<id>" | "after:<id> + <sec>s" | "after:<id> - <sec>s" | "with:<id>" | "end:<id>". Missing refs, invalid syntax, or cycles safely fall back to sequential timing with non-blocking warnings.',
+      },
+      wordTriggers: {
+        status: 'active',
+        schema: 'Existing string atWord?: string remains 100% unchanged (2D opacity reveal). Optional structured atWord?: string | { turnId?: string, wordIndex?: number, matchText?: string, offsetSec?: number } (Hindi/Devanagari matras & Hinglish normalized). Optional shot.wordTriggers?: [{ id?, atWord, target: "character"|"camera"|"particles"|"sfx"|"mesh", targetId?, action: { expression?, gesture?, cameraPunch?: 0..0.4, particleBurst?: boolean, pulseScale?: 0.5..2, durationSec?: 0.1..2, opacity?: 0..1, color?: "#RRGGBB", sfx? } }] (max 16/shot). Works cleanly with socket attachTo props.',
       },
     },
+    engineModeSelector: getAiBuilderEngineModeSelector(),
+    goldenExamples: getAiBuilderGoldenExamples('full'),
     minimalExample: {
       shotId: 'shot_1',
       title: '',
@@ -774,22 +825,124 @@ export function createCompactAiBuilderContract(): AiBuilderContractSpec {
         type: 'linear',
         angleDeg: 180,
         stops: [
-          { offset: 0, color: '#0F172A' },
-          { offset: 0.55, color: '#1E293B' },
-          { offset: 1, color: '#334155' },
+          { offset: 0, color: '#F8FAFC' },
+          { offset: 0.55, color: '#E2E8F0' },
+          { offset: 1, color: '#CBD5E1' },
         ],
       },
       backgroundShapes: [
-        { kind: 'rect', anchor: 'center', x: 50, y: 89, w: 100, h: 22, fill: '#1E3A2F' },
-        { kind: 'badge', text: 'अध्याय 01', x: 50, y: 18, fill: '#F59E0B', textColor: '#0F172A', fontSize: 16 },
+        { kind: 'rect', anchor: 'center', x: 50, y: 89, w: 100, h: 22, fill: '#94A3B8', opacity: 1 },
+        { kind: 'badge', text: 'Section 01', x: 50, y: 18, fill: '#0F766E', textColor: '#FFFFFF', fontSize: 16, opacity: 1 },
       ],
-      speakerCharacterId: 'story_guide',
-      narration: 'एक नई कहानी यहीं से शुरू होती है।',
-      characters: [{ characterId: 'story_guide', assetRef: 'story_guide', x: 0.5, y: 0.84, pose: 'standing', expression: 'calm', facialExpression: 'confident', action: 'speaking' }],
-      props: [{ type: 'custom', assetRef: 'golden_compass_orb', x: 0.8, y: 0.34, scale: 0.8 }],
-      particleEmitters: [{ id: 'ambient_sparks', x: 0.5, y: 0.3, width: 0.6, height: 0.2, shape: 'spark', count: 12, layer: 'behind_characters' }],
+      speakerCharacterId: 'speaker_a',
+      narration: 'Replace with a concise spoken line written freshly for your script.',
+      characters: [{ characterId: 'speaker_a', assetRef: 'speaker_a', x: 0.5, y: 0.84, pose: 'standing', expression: 'calm', facialExpression: 'confident', action: 'speaking' }],
+      props: [{ type: 'custom', assetRef: 'topic_prop_01', x: 0.8, y: 0.34, scale: 0.8 }],
+      particleEmitters: [{ id: 'ambient_dust', x: 0.5, y: 0.3, width: 0.6, height: 0.2, shape: 'circle', count: 10, color: '#64748B', opacity: 0.45, layer: 'behind_characters' }],
       transition: 'cut',
     },
+  };
+}
+
+/**
+ * Returns a lean mode-scoped `_aiBuilderContract` (`'full' | '2d' | '25d' | '3d' | 'hybrid'`)
+ * so external AIs receive only the rules & golden examples relevant to the selected engine mode.
+ * Every non-`'full'` mode is guaranteed strictly smaller in serialized JSON size than `'full'`.
+ */
+export function createScopedAiBuilderContract(
+  mode: AiBuilderPromptMode = 'full',
+): AiBuilderContractSpec {
+  const full = createCompactAiBuilderContract();
+  if (mode === 'full') return full;
+
+  const baseSelector = full.engineModeSelector;
+  const scopedSelector: AiBuilderEngineModeSelector | undefined = baseSelector
+    ? {
+        rule: baseSelector.rule,
+        defaultMode: mode === '2d' ? '2d' : '25d',
+        modes: { [mode]: baseSelector.modes[mode] } as AiBuilderEngineModeSelector['modes'],
+      }
+    : undefined;
+
+  const goldenExamples = getAiBuilderGoldenExamples(mode);
+
+  if (mode === '2d' || mode === '25d') {
+    const { webgl3d: _omit3d, ...non3dAddons } = (full.optionalAddons || {}) as Record<string, unknown>;
+    return {
+      ...full,
+      engineModeSelector: scopedSelector,
+      goldenExamples,
+      optionalAddons: non3dAddons,
+    };
+  }
+
+  // '3d' or 'hybrid': keep full 3D addon contract, trim 2D-only legacy widget enums & prose
+  const minimalExample =
+    mode === '3d'
+      ? {
+          shotId: 'shot_1',
+          durationSec: 4.5,
+          sceneType: 'custom',
+          background: 'blank_canvas',
+          engineLayer: 'webgl_3d',
+          addons: { webgl3d: true },
+          narration: 'Replace with a concise spoken line for this 3D shot.',
+          webgl3d: {
+            backgroundColor: '#F1F5F9',
+            lazyDispose: { enabled: true, keepAhead: 1, releaseOn2d: true, gcAfterExport: true },
+            camera: { fov: 42, position: [0, 2.2, 6.8], target: [0, 0.5, 0] },
+            meshes: [
+              { id: 'topic_prop_3d_01', geometry: 'box', size: [1, 1, 1], position: [0, 0.5, 0], material: { color: '#0F766E', roughness: 0.45, opacity: 1 } },
+            ],
+          },
+        }
+      : {
+          ...full.minimalExample,
+          renderMode: 'volumetric_25d',
+          engineLayer: 'webgl_3d',
+          addons: { webgl3d: true },
+          webgl3d: {
+            transparent: true,
+            layerOrder: '2d_sky_3d_mid_2d_front',
+            depthMode: 'locked_front',
+            lazyDispose: { enabled: true, keepAhead: 1, releaseOn2d: true, gcAfterExport: true },
+          },
+        };
+
+  return {
+    ...full,
+    engineModeSelector: scopedSelector,
+    goldenExamples,
+    shapes: {
+      rect: full.shapes.rect,
+      rounded_rect: full.shapes.rounded_rect,
+      circle: full.shapes.circle,
+      ellipse: full.shapes.ellipse,
+      ring: full.shapes.ring,
+      star: full.shapes.star,
+      polygon: full.shapes.polygon,
+      path: full.shapes.path,
+      arc: full.shapes.arc,
+      line: full.shapes.line,
+      text: full.shapes.text,
+      badge: full.shapes.badge,
+      image: full.shapes.image,
+      connector: full.shapes.connector,
+      group: full.shapes.group,
+      fillGradient: full.shapes.fillGradient,
+      compositing: full.shapes.compositing,
+      partRoles: mode === '3d' ? [] : full.shapes.partRoles,
+      surfaceDeform: mode === '3d' ? [] : full.shapes.surfaceDeform,
+    },
+    minimalExample,
+    optionalAddons:
+      mode === '3d'
+        ? {
+            webgl3d: (full.optionalAddons as Record<string, unknown> | undefined)?.webgl3d,
+            relativeTiming: (full.optionalAddons as Record<string, unknown> | undefined)?.relativeTiming,
+            wordTriggers: (full.optionalAddons as Record<string, unknown> | undefined)?.wordTriggers,
+          }
+        : full.optionalAddons,
   };
 }
 
@@ -1523,7 +1676,7 @@ export function normalizeBlueprint<T = unknown>(
     return map;
   };
   const libTarget: Record<string, unknown> | null =
-    rawLibObj || (rawAssetsObj && (rawAssetsObj.characters || rawAssetsObj.props || rawAssetsObj.backgrounds || rawAssetsObj.media || rawAssetsObj.fonts))
+    rawLibObj || (rawAssetsObj && (rawAssetsObj.characters || rawAssetsObj.props || rawAssetsObj.backgrounds || rawAssetsObj.media || rawAssetsObj.fonts || rawAssetsObj.models3d))
       ? {
           ...(rawAssetsObj && !Array.isArray(rawAssetsObj.characters) ? rawAssetsObj : {}),
           ...(rawLibObj || {}),
@@ -1541,6 +1694,9 @@ export function normalizeBlueprint<T = unknown>(
             : {}),
           ...(rawLibObj?.fonts ?? rawAssetsObj?.fonts
             ? { fonts: rawLibObj?.fonts ?? rawAssetsObj?.fonts }
+            : {}),
+          ...(rawLibObj?.models3d ?? rawAssetsObj?.models3d
+            ? { models3d: rawLibObj?.models3d ?? rawAssetsObj?.models3d }
             : {}),
         }
       : null;
@@ -1766,6 +1922,7 @@ export interface BlueprintValidationReport {
   warnings: BlueprintDiagnosticItem[];
   autoFixes: BlueprintDiagnosticItem[];
   stats: BlueprintValidationStats;
+  webgl3dStats?: Webgl3dHealthStats;
   staleTemplateMismatch?: StaleTemplateMismatchInfo;
   preflight?: BlueprintPreflightReport;
   qualityScore?: number;
@@ -1907,14 +2064,17 @@ function preflightCheckAtWordKeyframeClash(
   path: string,
   pushFinding: (f: BlueprintPreflightFinding) => void,
 ): void {
-  const hasAtWord = typeof el.atWord === 'string' && el.atWord.trim().length > 0;
+  const hasStrAtWord = typeof el.atWord === 'string' && el.atWord.trim().length > 0;
+  const hasObjAtWord =
+    Boolean(el.atWord) && typeof el.atWord === 'object' && !Array.isArray(el.atWord);
   const hasKeyframes = Array.isArray(el.keyframes) && el.keyframes.length > 0;
-  if (hasAtWord && hasKeyframes) {
+  if ((hasStrAtWord || hasObjAtWord) && hasKeyframes) {
+    const label = hasStrAtWord ? `"${String(el.atWord).trim()}"` : '{structured}';
     pushFinding({
       severity: 'warning',
       code: 'ATWORD_KEYFRAMES_CLASH',
       path,
-      message: `Element combines atWord ("${String(el.atWord).trim()}") with keyframes[]. Both control opacity/timing and may conflict.`,
+      message: `Element combines atWord (${label}) with keyframes[]. Both control opacity/timing and may conflict.`,
     });
   }
 }
@@ -2216,11 +2376,87 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
 
   // Inspect shots[]
   const shots = Array.isArray(root.shots) ? root.shots : [];
+  const hasAnyRelativeTiming = shots.some(
+    (s) =>
+      s &&
+      typeof s === 'object' &&
+      !Array.isArray(s) &&
+      ((s as Record<string, unknown>).start !== undefined ||
+        (s as Record<string, unknown>).end !== undefined),
+  );
+  if (hasAnyRelativeTiming) {
+    const timingRes = resolveRelativeTimeline(
+      shots.map((s, idx) => {
+        const sr = asRecord(s);
+        return {
+          id:
+            typeof sr.shotId === 'string' && sr.shotId.trim()
+              ? sr.shotId.trim()
+              : typeof sr.id === 'string' && sr.id.trim()
+                ? sr.id.trim()
+                : `shot_${idx + 1}`,
+          durationSec:
+            typeof sr.durationSec === 'number' && Number.isFinite(sr.durationSec)
+              ? sr.durationSec
+              : undefined,
+          start: sr.start as string | number | undefined,
+          end: sr.end as string | number | undefined,
+        };
+      }),
+    );
+    for (const w of timingRes.warnings) {
+      pushFinding({
+        severity: 'warning',
+        code:
+          w.reason === 'cycle'
+            ? 'RELATIVE_TIMING_CYCLE'
+            : w.reason === 'missing_ref'
+              ? 'RELATIVE_TIMING_MISSING_REF'
+              : 'RELATIVE_TIMING_INVALID',
+        path: `$.shots[${w.index}].${w.field}`,
+        message: w.message,
+      });
+    }
+  }
   for (let sIdx = 0; sIdx < shots.length; sIdx++) {
     const rawShot = shots[sIdx];
     if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) continue;
     const shot = rawShot as Record<string, unknown>;
     const sPath = `$.shots[${sIdx}]`;
+
+    if (Array.isArray(shot.wordTriggers)) {
+      if (shot.wordTriggers.length > OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT) {
+        pushFinding({
+          severity: 'warning',
+          code: 'WORD_TRIGGERS_CAP',
+          path: `${sPath}.wordTriggers`,
+          message: `Shot has ${shot.wordTriggers.length} wordTriggers (max ${OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT}/shot); extra triggers will be ignored.`,
+        });
+      }
+      for (let tIdx = 0; tIdx < Math.min(shot.wordTriggers.length, OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT); tIdx++) {
+        const wt = asRecord(shot.wordTriggers[tIdx]);
+        const wtAction = asRecord(wt.action);
+        if (wtAction.color !== undefined && !isStrictHex6(wtAction.color)) {
+          pushFinding({
+            severity: 'warning',
+            code: 'WORD_TRIGGER_INVALID_HEX',
+            path: `${sPath}.wordTriggers[${tIdx}].action.color`,
+            message: `wordTriggers color "${String(wtAction.color)}" must be strict 6-digit "#RRGGBB".`,
+          });
+        }
+        if (
+          typeof wtAction.opacity === 'number' &&
+          (wtAction.opacity < 0 || wtAction.opacity > 1 || !Number.isFinite(wtAction.opacity))
+        ) {
+          pushFinding({
+            severity: 'warning',
+            code: 'WORD_TRIGGER_OPACITY_RANGE',
+            path: `${sPath}.wordTriggers[${tIdx}].action.opacity`,
+            message: `wordTriggers opacity (${wtAction.opacity}) should be within 0..1.`,
+          });
+        }
+      }
+    }
 
     if (shot.renderMode === 'volumetric_25d') {
       hasVolumetric25d = true;
@@ -2350,7 +2586,11 @@ export function runBlueprintImportPreflight(rawInput: string | object): Blueprin
     if (rawWebgl3d !== undefined) {
       const cfgField = shot.webgl3d !== undefined ? 'webgl3d' : 'scene3d';
       const wDiags: Webgl3dValidationDiagnostic[] = [];
-      validateWebgl3dShotConfig(rawWebgl3d, `${sPath}.${cfgField}`, wDiags);
+      const models3dMap =
+        assetLib.models3d && typeof assetLib.models3d === 'object' && !Array.isArray(assetLib.models3d)
+          ? (assetLib.models3d as Record<string, unknown>)
+          : undefined;
+      validateWebgl3dShotConfig(rawWebgl3d, `${sPath}.${cfgField}`, wDiags, { models3dMap });
       for (const d of wDiags) {
         pushFinding({
           severity: d.severity,
@@ -2515,6 +2755,7 @@ const KNOWN_SHOT_KEYS = new Set([
   'cardStyle', 'accentColor', 'fontFamily', 'fontWeight', 'typography',
   'blueprint', 'customAnim', 'cast', 'useAiImage', 'visual', 'audio', 'notes',
   'directorSpec', 'imagePrompt', 'authoredDurationLocked', 'engineLayer', 'webgl3d', 'scene3d',
+  'start', 'end', 'wordTriggers',
 ]);
 
 const KNOWN_SHAPE_KEYS = new Set([
@@ -3417,6 +3658,7 @@ export function validateAndAutoFixBlueprint(
     inlineMediaBytes: 0,
     estimatedJsonKB: 0,
   };
+  const webgl3dStats = createEmptyWebgl3dHealthStats();
 
   let root: Record<string, unknown> | null = null;
   let preflight: BlueprintPreflightReport | undefined;
@@ -5230,12 +5472,29 @@ export function validateAndAutoFixBlueprint(
         });
       }
 
+      if (Array.isArray(shot.wordTriggers) && shot.wordTriggers.length > 0) {
+        webgl3dStats.wordTriggerCount =
+          (webgl3dStats.wordTriggerCount ?? 0) +
+          Math.min(shot.wordTriggers.length, OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT);
+      }
+
       // Strict additive webgl3d / scene3d structural validator
       const rawWebgl3d = bpContainer.webgl3d !== undefined ? bpContainer.webgl3d : bpContainer.scene3d;
       if (rawWebgl3d !== undefined) {
         const cfgField = bpContainer.webgl3d !== undefined ? 'webgl3d' : 'scene3d';
+        const rootLib =
+          root.assetLibrary && typeof root.assetLibrary === 'object' && !Array.isArray(root.assetLibrary)
+            ? (root.assetLibrary as Record<string, unknown>)
+            : null;
+        const models3dMap =
+          rootLib?.models3d && typeof rootLib.models3d === 'object' && !Array.isArray(rootLib.models3d)
+            ? (rootLib.models3d as Record<string, unknown>)
+            : undefined;
         const wDiags: Webgl3dValidationDiagnostic[] = [];
-        validateWebgl3dShotConfig(rawWebgl3d, `${shotPath}.${cfgField}`, wDiags);
+        validateWebgl3dShotConfig(rawWebgl3d, `${shotPath}.${cfgField}`, wDiags, {
+          models3dMap,
+          statsAcc: webgl3dStats,
+        });
         for (const d of wDiags) {
           if (d.severity === 'error') errors.push(d);
           else warnings.push(d);
@@ -6161,6 +6420,7 @@ export function validateAndAutoFixBlueprint(
     warnings,
     autoFixes: compactedAutoFixes,
     stats,
+    ...(webgl3dStats.webgl3dShotCount > 0 ? { webgl3dStats } : {}),
     ...(staleTemplateMismatch ? { staleTemplateMismatch } : {}),
     ...(preflight ? { preflight, qualityScore: preflight.qualityScore } : {}),
     fixedObject: root,

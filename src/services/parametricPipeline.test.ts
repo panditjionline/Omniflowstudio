@@ -463,12 +463,18 @@ test('Schema Alias Normalization & Physics Guardrails handle Auto-Seat Alignment
   assert.equal(explicitFacingShot.characters![1].facing, 'front');
 });
 
-test('buildUniversalAiDirectorPrompt documents lightweight v4.4 schema traits cleanly', () => {
-  const prompt = buildUniversalAiDirectorPrompt();
-  assert.ok(prompt.includes('v4.4'));
-  assert.ok(prompt.includes('appearance'));
-  assert.ok(prompt.includes('skyTop'));
-  assert.ok(prompt.includes('terrainStyle'));
-  assert.ok(prompt.includes('chariot'));
-  assert.ok(prompt.includes('cameraMove'));
+test('buildUniversalAiDirectorPrompt supports scoped modes and documents omniflow-master-blueprint-v5 traits cleanly', () => {
+  const fullPrompt = buildUniversalAiDirectorPrompt('full');
+  assert.ok(fullPrompt.includes('omniflow-master-blueprint-v5'));
+  assert.ok(fullPrompt.includes('Dynamic Visual Brief'));
+  assert.ok(fullPrompt.includes('cameraMove'));
+  assert.ok(fullPrompt.includes('volumetric_25d'));
+  assert.ok(fullPrompt.includes('2d_sky_3d_mid_2d_front'));
+  assert.ok(fullPrompt.includes('main_stage_01'));
+  assert.ok(fullPrompt.includes('speaker_a'));
+  assert.ok(fullPrompt.includes('topic_prop_01'));
+  for (const mode of ['2d', '25d', '3d', 'hybrid'] as const) {
+    const scoped = buildUniversalAiDirectorPrompt(mode);
+    assert.ok(scoped.length < fullPrompt.length, `Scoped prompt (${mode}) must be smaller than full`);
+  }
 });

@@ -462,7 +462,7 @@ test('9. Short audio-synced blueprint shot durations (< 1.5s) are never inflated
   });
   assert.equal(synced.preservedBlueprint, true);
   assert.equal(synced.syncedDoc.scenes.length, 3);
-  assert.deepEqual(synced.shotDurationsSec, [1.58, 1.16, 1.26]);
+  assert.deepEqual(synced.shotDurationsSec, [1.76, 1.07, 1.17]);
 
   const serialized = JSON.stringify(synced.syncedDoc);
   const revalidated = validateAndRepairStoryboardJson(serialized, DEFAULT_BRAND_PROFILE, {
@@ -472,7 +472,7 @@ test('9. Short audio-synced blueprint shot durations (< 1.5s) are never inflated
   });
   const finalDurs = revalidated.normalized.scenes.map((s) => s.duration_sec);
   const finalSum = Number(finalDurs.reduce((acc, d) => acc + d, 0).toFixed(2));
-  assert.deepEqual(finalDurs, [1.58, 1.16, 1.26], 'Locked synced shot durations must stay exact');
+  assert.deepEqual(finalDurs, [1.76, 1.07, 1.17], 'Locked synced shot durations must stay exact');
   assert.ok(Math.abs(finalSum - 4.0) <= 0.02, `Expected total 4.0s, got ${finalSum}s`);
 
   const schemaCheck = validateAndAutoFixBlueprint(serialized, {

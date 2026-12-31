@@ -1,6 +1,7 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -11,10 +12,17 @@ import {
   Sparkles,
   Users,
   Wand2,
+  X,
   Zap,
 } from 'lucide-react';
 import type { BlueprintValidationReport } from '../../services/blueprintSchemaValidator';
 import type { RenderAspectRatio } from '../../services/mp4DirectorService';
+import {
+  clearWebgl3dRuntimeErrors,
+  getWebgl3dRuntimeErrors,
+  subscribeWebgl3dRuntimeErrors,
+  type Webgl3dRuntimeErrorEntry,
+} from '../../services/addons/webgl3d/webgl3dRuntimeDiagnostics';
 
 export interface BlueprintJsonHealthSummaryProps {
   schemaReport: BlueprintValidationReport;
@@ -52,8 +60,21 @@ export function BlueprintJsonHealthSummary({
   actionSlot,
 }: BlueprintJsonHealthSummaryProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [runtime3dErrors, setRuntime3dErrors] = useState<ReadonlyArray<Webgl3dRuntimeErrorEntry>>(
+    () => getWebgl3dRuntimeErrors(),
+  );
 
-  const hasErrors = !jsonOk || schemaReport.errors.length > 0;
+  useEffect(() => {
+    setRuntime3dErrors(getWebgl3dRuntimeErrors());
+    return subscribeWebgl3dRuntimeErrors(() => {
+      setRuntime3dErrors(getWebgl3dRuntimeErrors());
+    });
+  }, []);
+
+  const webgl3dStats = schemaReport.webgl3dStats;
+  const has3dBadge = Boolean(webgl3dStats && webgl3dStats.webgl3dShotCount > 0);
+  const hasRuntime3dErrors = runtime3dErrors.length > 0;
+  const hasErrors = !jsonOk || schemaReport.errors.length > 0 || hasRuntime3dErrors;
   const totalAutoFixCount = schemaReport.autoFixes.length + extraRepairCount;
   const nonStaleWarnings = schemaReport.warnings.filter(
     (w) => w.code !== 'STALE_TEMPLATE_PRESET_MISMATCH',
@@ -253,6 +274,176 @@ export function BlueprintJsonHealthSummary({
         <p className="mt-2 rounded-lg border border-rose-500/35 bg-rose-950/50 px-2.5 py-1.5 font-mono text-[10.5px] text-rose-200">
           {syntaxError}
         </p>
+      )}
+
+      {/* Opt-In Live WebGL3D Pre-Render Health Badge */}
+      {has3dBadge && webgl3dStats && (
+        <div
+          data-testid="webgl3d-health-badge"
+          className={`mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10.5px] ${
+            webgl3dStats.hasCapOverflow || hasRuntime3dErrors
+              ? 'border-rose-400/45 bg-rose-500/12 text-rose-100'
+              : webgl3dStats.maxMeshes >= 56 ||
+                  webgl3dStats.maxOutlines >= 20 ||
+                  webgl3dStats.maxCanvasMaps >= 7
+                ? 'border-amber-400/40 bg-amber-500/10 text-amber-100'
+                : 'border-cyan-400/35 bg-cyan-500/10 text-cyan-100'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1 font-semibold text-white">
+            <Box className="h-3 w-3 text-cyan-300" />
+            <span>3D ({webgl3dStats.webgl3dShotCount} shot{webgl3dStats.webgl3dShotCount > 1 ? 's' : ''})</span>
+          </span>
+          {(
+            [
+              ['Meshes', webgl3dStats.maxMeshes, webgl3dStats.meshCap],
+              ['Outlines', webgl3dStats.maxOutlines, webgl3dStats.outlineCap],
+              ['CanvasMap', webgl3dStats.maxCanvasMaps, webgl3dStats.canvasMapCap],
+              ['Lights', webgl3dStats.maxLights, webgl3dStats.lightCap],
+              ['Water', webgl3dStats.maxWaterShaders, webgl3dStats.waterShaderCap],
+              ['Cloth', webgl3dStats.maxClothShaders, webgl3dStats.clothShaderCap],
+            ] as const
+          ).map(([label, val, cap]) => {
+            const over = val > cap;
+            const near = !over && val >= Math.ceil(cap * 0.85);
+            return (
+              <span
+                key={label}
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  over
+                    ? 'bg-rose-500/25 text-rose-100'
+                    : near
+                      ? 'bg-amber-500/25 text-amber-100'
+                      : 'bg-black/30 text-zinc-200'
+                }`}
+              >
+                {label} {val}/{cap}
+              </span>
+            );
+          })}
+          {(webgl3dStats.maxGodRays ?? 0) > 0 && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                (webgl3dStats.maxGodRays ?? 0) > (webgl3dStats.godRayCap ?? 6)
+                  ? 'bg-rose-500/25 text-rose-100'
+                  : 'bg-black/30 text-amber-200'
+              }`}
+            >
+              Rays {webgl3dStats.maxGodRays}/{webgl3dStats.godRayCap ?? 6}
+            </span>
+          )}
+          {(webgl3dStats.maxEmissiveRims ?? 0) > 0 && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                (webgl3dStats.maxEmissiveRims ?? 0) > (webgl3dStats.emissiveRimCap ?? 16)
+                  ? 'bg-rose-500/25 text-rose-100'
+                  : 'bg-black/30 text-cyan-200'
+              }`}
+            >
+              Rim {webgl3dStats.maxEmissiveRims}/{webgl3dStats.emissiveRimCap ?? 16}
+            </span>
+          )}
+          {webgl3dStats.activeMood && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+              mood: {webgl3dStats.activeMood}
+            </span>
+          )}
+          {webgl3dStats.qualityMode && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200">
+              LOD: {webgl3dStats.qualityMode}
+            </span>
+          )}
+          {webgl3dStats.bloomEnabled && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+              Bloom
+            </span>
+          )}
+          {webgl3dStats.layerOrder === '2d_sky_3d_mid_2d_front' && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
+              2D+3D
+            </span>
+          )}
+          {(webgl3dStats.particleSystemCount ?? 0) > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 tabular-nums">
+              Pts {webgl3dStats.particleSystemCount}/4
+            </span>
+          )}
+          {(webgl3dStats.trailRibbonCount ?? 0) > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 tabular-nums">
+              Trail {webgl3dStats.trailRibbonCount}/4
+            </span>
+          )}
+          {webgl3dStats.hasFootLock && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200">
+              FootLock
+            </span>
+          )}
+          {webgl3dStats.hasExpressionTrack && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-fuchsia-200">
+              Expr
+            </span>
+          )}
+          {(webgl3dStats.instancedMeshCount ?? 0) > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 tabular-nums">
+              Inst {webgl3dStats.instancedMeshCount}/8
+            </span>
+          )}
+          {(webgl3dStats.mergedGroupCount ?? 0) > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200 tabular-nums">
+              Merged {webgl3dStats.mergedGroupCount}
+            </span>
+          )}
+          {(webgl3dStats.atlasCount ?? 0) > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200 tabular-nums">
+              Atlas {webgl3dStats.atlasCount}
+            </span>
+          )}
+          {(webgl3dStats.wordTriggerCount ?? 0) > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-violet-200 tabular-nums">
+              Triggers {webgl3dStats.wordTriggerCount}
+            </span>
+          )}
+          {webgl3dStats.assetRefCount > 0 && (
+            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 tabular-nums">
+              assetRef {webgl3dStats.assetRefCount}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Live WebGL3D Runtime Error Isolation Banner */}
+      {hasRuntime3dErrors && (
+        <div
+          data-testid="webgl3d-runtime-error-banner"
+          className="mt-2 rounded-lg border border-rose-500/45 bg-rose-950/55 px-2.5 py-2 text-[10.5px] text-rose-100"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-rose-200">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>
+                WebGL3D Isolated Error{runtime3dErrors.length > 1 ? `s (${runtime3dErrors.length})` : ''}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => clearWebgl3dRuntimeErrors()}
+              className="inline-flex items-center gap-0.5 rounded border border-rose-400/40 bg-rose-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-100 hover:bg-rose-500/35"
+              title="Clear runtime WebGL3D errors"
+            >
+              <X className="h-2.5 w-2.5" />
+              <span>Clear</span>
+            </button>
+          </div>
+          <ul className="mt-1 space-y-0.5 font-mono text-[10px] text-rose-100/90">
+            {runtime3dErrors.slice(-4).map((err) => (
+              <li key={err.id} className="truncate">
+                • [{err.scope}
+                {err.shotId ? ` · ${err.shotId}` : ''}
+                {err.itemId ? ` #${err.itemId}` : ''}] {err.message}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {/* One-Click Fix Banner: Stale Template / BGM Mismatch */}

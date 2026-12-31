@@ -8218,7 +8218,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
   const sampleEmblemSvg =
     'data:image/svg+xml;utf8,' +
     encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#0F172A" stroke="#F59E0B" stroke-width="4"/><polygon points="32,12 38,26 52,26 41,35 45,50 32,41 19,50 23,35 12,26 26,26" fill="#FDE68A"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#F8FAFC" stroke="#0F766E" stroke-width="4"/><polygon points="32,14 48,32 32,50 16,32" fill="#0F766E"/></svg>',
     );
 
   return {
@@ -8231,7 +8231,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     brandName: 'YourBrand',
     footerHandle: '@YourHandle',
     description:
-      'Zero-preset Sample Master Blueprint JSON (omniflow-ai-contract-v5.1) showing 100% custom blank_canvas scenes, universal keyframes[], kind:"group" nested containers, drawStartT/drawEndT + arrowHead trim paths, motion.useGlobalTime:true, lipSync:"rms_auto", atWord reveals, animated clipMask, reusable assetLibrary definitions (backgrounds/characters/props/media/fonts), minimal assetRef shot cast, offline inline media, dialogueTurns, transitions, SFX, ambientEffect, and 0..1 particleEmitters. Replace all sample text, narration, brandName, footerHandle, palette, and SEO fields with your actual topic.',
+      'Zero-preset neutral structural Sample Master Blueprint JSON (omniflow-ai-contract-v5.1) showing 100% custom blank_canvas scenes, universal keyframes[], kind:"group" nested containers, drawStartT/drawEndT + arrowHead trim paths, motion.useGlobalTime:true, lipSync:"rms_auto", atWord reveals, animated clipMask, reusable assetLibrary definitions ([stage_id] -> main_stage_01, speaker_a, speaker_b, topic_prop_01, topic_prop_02), minimal assetRef shot cast, offline inline media, dialogueTurns, transitions, SFX, ambientEffect, and 0..1 particleEmitters. Treat this strictly as structure only — replace all text, narration, IDs, brandName, footerHandle, palette, and SEO fields freshly from your script.',
     exportedAt: new Date().toISOString(),
     rich2dSceneEngineEnabled: true,
     visualPreset: 'storytelling',
@@ -8241,13 +8241,13 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
       fps: 60,
     },
     lighting: {
-      volumetricLayers: 4,
-      glowIntensity: 0.88,
+      volumetricLayers: 3,
+      glowIntensity: 0.42,
     },
     captionStyle: {
       pillStyle: 'glass_cinema',
       fontWeight: 'bold',
-      highlightAccent: '#F59E0B',
+      highlightAccent: '#0F766E',
     },
     animation: {
       defaultLayout: 'auto',
@@ -8264,17 +8264,17 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
       masteringCurve: 'transparent_broadcast_14lufs',
     },
     style: {
-      id: 'bespoke_midnight_aurora',
-      name: 'Midnight Aurora Custom 2D',
+      id: 'neutral_editorial_stage',
+      name: 'Neutral Structural Stage (Replace Palette)',
       cardThemeStyle: 'cinema_story',
-      primaryBg: '#0F172A',
-      secondaryBg: '#1E293B',
-      accentGlow: '#F59E0B',
-      metallicAccent: '#FDE68A',
+      primaryBg: '#F1F5F9',
+      secondaryBg: '#E2E8F0',
+      accentGlow: '#0F766E',
+      metallicAccent: '#0284C7',
       atmosphere: 'volumetric_rays',
       cameraMotion: 'slow_dolly',
       artDirectionNote:
-        '100% custom blank_canvas gradient worlds with custom backgroundShapes, custom vector props, custom text/badge callouts, and reusable assetLibrary characters, media, and fonts — edit or swap aspectRatio (9:16|16:9|1:1|4:5) freely.',
+        'Neutral daylight-editorial structure only. Replace background ID (main_stage_01), character IDs (speaker_a/speaker_b), prop IDs (topic_prop_01/topic_prop_02), and every #RRGGBB hex color freshly from your script unless a Saved Style is locked.',
       lockStyle: false,
     },
     seo: {
@@ -8286,42 +8286,42 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     },
     assetLibrary: {
       backgrounds: {
-        aurora_story_stage: {
-          canvasBaseColor: '#0F172A',
+        main_stage_01: {
+          canvasBaseColor: '#F1F5F9',
           canvasGradient: {
             type: 'linear',
             angleDeg: 180,
             stops: [
-              { offset: 0, color: '#0B1120' },
-              { offset: 0.55, color: '#1E293B' },
-              { offset: 1, color: '#172554' },
+              { offset: 0, color: '#F8FAFC' },
+              { offset: 0.55, color: '#E2E8F0' },
+              { offset: 1, color: '#CBD5E1' },
             ],
           },
           backgroundShapes: [
-            { kind: 'circle', cx: 50, cy: 32, r: 26, fill: '#F59E0B', opacity: 0.14, motion: { type: 'pulse', speed: 0.8, amp: 0.08 } },
-            { kind: 'ring', cx: 50, cy: 32, r: 20, stroke: '#FDE68A', strokeWidth: 2, opacity: 0.34, motion: { type: 'rotate', speed: 0.12, useGlobalTime: true } },
-            { kind: 'path', x: 50, y: 78, d: 'M -52 0 Q 0 -14 52 0 L 52 24 L -52 24 Z', fill: '#0B1324', opacity: 0.9 },
-            { kind: 'star', cx: 18, cy: 22, r: 3, fill: '#FEF08A', opacity: 0.72, motion: { type: 'flicker', speed: 2.0 } },
-            { kind: 'star', cx: 82, cy: 24, r: 3.2, fill: '#FDE68A', opacity: 0.76, motion: { type: 'flicker', speed: 1.7 } },
+            { kind: 'circle', cx: 50, cy: 32, r: 26, fill: '#0284C7', opacity: 0.08, motion: { type: 'pulse', speed: 0.8, amp: 0.08 } },
+            { kind: 'ring', cx: 50, cy: 32, r: 20, stroke: '#0F766E', strokeWidth: 2, opacity: 0.22, motion: { type: 'rotate', speed: 0.12, useGlobalTime: true } },
+            { kind: 'path', x: 50, y: 78, d: 'M -52 0 Q 0 -14 52 0 L 52 24 L -52 24 Z', fill: '#94A3B8', opacity: 0.45 },
+            { kind: 'star', cx: 18, cy: 22, r: 2.6, fill: '#0F766E', opacity: 0.25, motion: { type: 'flicker', speed: 2.0 } },
+            { kind: 'star', cx: 82, cy: 24, r: 2.8, fill: '#0284C7', opacity: 0.25, motion: { type: 'flicker', speed: 1.7 } },
           ],
         },
       },
       characters: {
-        story_guide: {
-          characterId: 'story_guide',
-          name: 'Aarav',
+        speaker_a: {
+          characterId: 'speaker_a',
+          name: 'Speaker A',
           role: 'educator',
           style: 'custom',
           skinTone: '#F5C7A5',
           voiceProfile: 'male_deep',
           customShapes: [
-            { kind: 'rounded_rect', partRole: 'left_leg', x: -12, y: 44, w: 13, h: 48, borderRadius: 6, fill: '#1E293B', stroke: '#0F172A', strokeWidth: 1.6 },
-            { kind: 'rounded_rect', partRole: 'right_leg', x: 12, y: 44, w: 13, h: 48, borderRadius: 6, fill: '#1E293B', stroke: '#0F172A', strokeWidth: 1.6 },
-            { kind: 'rounded_rect', partRole: 'left_arm', x: -29, y: 6, w: 12, h: 40, borderRadius: 6, fill: '#F5C7A5', stroke: '#0F172A', strokeWidth: 1.5 },
-            { kind: 'rounded_rect', partRole: 'right_arm', x: 29, y: 6, w: 12, h: 40, borderRadius: 6, fill: '#F5C7A5', stroke: '#0F172A', strokeWidth: 1.5 },
-            { kind: 'rounded_rect', partRole: 'torso', x: 0, y: 8, w: 44, h: 66, borderRadius: 14, fill: '#0EA5E9', stroke: '#0F172A', strokeWidth: 1.8 },
-            { kind: 'star', partRole: 'decor', cx: 0, cy: 2, r: 8, fill: '#FEF08A', motion: { type: 'pulse', speed: 1.4, amp: 0.1 } },
-            { kind: 'rounded_rect', partRole: 'neck', x: 0, y: -32, w: 13, h: 14, borderRadius: 5, fill: '#F5C7A5', stroke: '#0F172A', strokeWidth: 1.4 },
+            { kind: 'rounded_rect', partRole: 'left_leg', x: -12, y: 44, w: 13, h: 48, borderRadius: 6, fill: '#334155', stroke: '#1E293B', strokeWidth: 1.6 },
+            { kind: 'rounded_rect', partRole: 'right_leg', x: 12, y: 44, w: 13, h: 48, borderRadius: 6, fill: '#334155', stroke: '#1E293B', strokeWidth: 1.6 },
+            { kind: 'rounded_rect', partRole: 'left_arm', x: -29, y: 6, w: 12, h: 40, borderRadius: 6, fill: '#F5C7A5', stroke: '#1E293B', strokeWidth: 1.5 },
+            { kind: 'rounded_rect', partRole: 'right_arm', x: 29, y: 6, w: 12, h: 40, borderRadius: 6, fill: '#F5C7A5', stroke: '#1E293B', strokeWidth: 1.5 },
+            { kind: 'rounded_rect', partRole: 'torso', x: 0, y: 8, w: 44, h: 66, borderRadius: 14, fill: '#0F766E', stroke: '#1E293B', strokeWidth: 1.8 },
+            { kind: 'star', partRole: 'decor', cx: 0, cy: 2, r: 7, fill: '#FFFFFF', opacity: 0.9, motion: { type: 'pulse', speed: 1.4, amp: 0.1 } },
+            { kind: 'rounded_rect', partRole: 'neck', x: 0, y: -32, w: 13, h: 14, borderRadius: 5, fill: '#F5C7A5', stroke: '#1E293B', strokeWidth: 1.4 },
             {
               kind: 'circle',
               partRole: 'head',
@@ -8337,18 +8337,18 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
                   { offset: 1, color: '#D49A74' },
                 ],
               },
-              stroke: '#0F172A',
+              stroke: '#1E293B',
               strokeWidth: 1.8,
             },
-            { kind: 'arc', partRole: 'hair', cx: 0, cy: -58, r: 22, startDeg: 195, endDeg: 345, fill: '#1E293B', stroke: '#0F172A', strokeWidth: 1.4 },
-            { kind: 'circle', partRole: 'eyes', cx: -7, cy: -56, r: 2.6, fill: '#0F172A' },
-            { kind: 'circle', partRole: 'eyes', cx: 7, cy: -56, r: 2.6, fill: '#0F172A' },
+            { kind: 'arc', partRole: 'hair', cx: 0, cy: -58, r: 22, startDeg: 195, endDeg: 345, fill: '#334155', stroke: '#1E293B', strokeWidth: 1.4 },
+            { kind: 'circle', partRole: 'eyes', cx: -7, cy: -56, r: 2.6, fill: '#1E293B' },
+            { kind: 'circle', partRole: 'eyes', cx: 7, cy: -56, r: 2.6, fill: '#1E293B' },
             { kind: 'arc', partRole: 'mouth', cx: 0, cy: -47, r: 6, startDeg: 20, endDeg: 160, stroke: '#7C2D12', strokeWidth: 2 },
           ],
         },
-        mentor_neha: {
-          characterId: 'mentor_neha',
-          name: 'Neha',
+        speaker_b: {
+          characterId: 'speaker_b',
+          name: 'Speaker B',
           role: 'educator',
           style: 'custom',
           skinTone: '#F5C7A5',
@@ -8356,16 +8356,16 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           appearance: {
             gender: 'female',
             hairStyle: 'ponytail',
-            topColor: '#38BDF8',
+            topColor: '#0284C7',
           },
           customShapes: [
-            { kind: 'rounded_rect', partRole: 'left_leg', x: -11, y: 45, w: 12, h: 46, borderRadius: 6, fill: '#1E293B', stroke: '#0F172A', strokeWidth: 1.5 },
-            { kind: 'rounded_rect', partRole: 'right_leg', x: 11, y: 45, w: 12, h: 46, borderRadius: 6, fill: '#1E293B', stroke: '#0F172A', strokeWidth: 1.5 },
-            { kind: 'rounded_rect', partRole: 'left_arm', x: -26, y: 6, w: 11, h: 38, borderRadius: 5, fill: '#F5C7A5', stroke: '#0F172A', strokeWidth: 1.4 },
-            { kind: 'rounded_rect', partRole: 'right_arm', x: 26, y: 6, w: 11, h: 38, borderRadius: 5, fill: '#F5C7A5', stroke: '#0F172A', strokeWidth: 1.4 },
-            { kind: 'rounded_rect', partRole: 'torso', x: 0, y: 8, w: 40, h: 64, borderRadius: 14, fill: '#38BDF8', stroke: '#0F172A', strokeWidth: 1.7 },
-            { kind: 'rounded_rect', partRole: 'neck', x: 0, y: -31, w: 11, h: 13, borderRadius: 5, fill: '#F5C7A5', stroke: '#0F172A', strokeWidth: 1.3 },
-            { kind: 'ellipse', partRole: 'hair', zIndex: -1, cx: 18, cy: -48, w: 16, h: 30, fill: '#1E1B4B', stroke: '#0F172A', strokeWidth: 1.4 },
+            { kind: 'rounded_rect', partRole: 'left_leg', x: -11, y: 45, w: 12, h: 46, borderRadius: 6, fill: '#475569', stroke: '#1E293B', strokeWidth: 1.5 },
+            { kind: 'rounded_rect', partRole: 'right_leg', x: 11, y: 45, w: 12, h: 46, borderRadius: 6, fill: '#475569', stroke: '#1E293B', strokeWidth: 1.5 },
+            { kind: 'rounded_rect', partRole: 'left_arm', x: -26, y: 6, w: 11, h: 38, borderRadius: 5, fill: '#F5C7A5', stroke: '#1E293B', strokeWidth: 1.4 },
+            { kind: 'rounded_rect', partRole: 'right_arm', x: 26, y: 6, w: 11, h: 38, borderRadius: 5, fill: '#F5C7A5', stroke: '#1E293B', strokeWidth: 1.4 },
+            { kind: 'rounded_rect', partRole: 'torso', x: 0, y: 8, w: 40, h: 64, borderRadius: 14, fill: '#0284C7', stroke: '#1E293B', strokeWidth: 1.7 },
+            { kind: 'rounded_rect', partRole: 'neck', x: 0, y: -31, w: 11, h: 13, borderRadius: 5, fill: '#F5C7A5', stroke: '#1E293B', strokeWidth: 1.3 },
+            { kind: 'ellipse', partRole: 'hair', zIndex: -1, cx: 18, cy: -48, w: 16, h: 30, fill: '#334155', stroke: '#1E293B', strokeWidth: 1.4 },
             {
               kind: 'circle',
               partRole: 'head',
@@ -8381,31 +8381,31 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
                   { offset: 1, color: '#D49A74' },
                 ],
               },
-              stroke: '#0F172A',
+              stroke: '#1E293B',
               strokeWidth: 1.7,
             },
-            { kind: 'arc', partRole: 'hair', cx: 0, cy: -56, r: 21, startDeg: 185, endDeg: 355, fill: '#1E1B4B', stroke: '#0F172A', strokeWidth: 1.4 },
-            { kind: 'circle', partRole: 'eyes', cx: -7, cy: -55, r: 2.5, fill: '#0F172A' },
-            { kind: 'circle', partRole: 'eyes', cx: 7, cy: -55, r: 2.5, fill: '#0F172A' },
+            { kind: 'arc', partRole: 'hair', cx: 0, cy: -56, r: 21, startDeg: 185, endDeg: 355, fill: '#334155', stroke: '#1E293B', strokeWidth: 1.4 },
+            { kind: 'circle', partRole: 'eyes', cx: -7, cy: -55, r: 2.5, fill: '#1E293B' },
+            { kind: 'circle', partRole: 'eyes', cx: 7, cy: -55, r: 2.5, fill: '#1E293B' },
             { kind: 'arc', partRole: 'mouth', cx: 0, cy: -46, r: 5.5, startDeg: 18, endDeg: 162, stroke: '#9A3412', strokeWidth: 1.9 },
           ],
         },
       },
       props: {
-        golden_compass_orb: {
+        topic_prop_01: {
           type: 'custom',
           customShapes: [
-            { kind: 'circle', cx: 0, cy: 0, r: 30, fill: '#F59E0B', opacity: 0.24, motion: { type: 'pulse', speed: 1.4, amp: 0.1 } },
-            { kind: 'ring', cx: 0, cy: 0, r: 22, stroke: '#FDE68A', strokeWidth: 2.5 },
-            { kind: 'rounded_rect', x: 0, y: 0, w: 18, h: 18, borderRadius: 5, fill: '#0F172A', stroke: '#F59E0B', strokeWidth: 1.6 },
-            { kind: 'star', cx: 0, cy: 0, r: 10, fill: '#FFFFFF', motion: { type: 'rotate', speed: 0.45 } },
+            { kind: 'circle', cx: 0, cy: 0, r: 30, fill: '#0F766E', opacity: 0.14, motion: { type: 'pulse', speed: 1.4, amp: 0.1 } },
+            { kind: 'ring', cx: 0, cy: 0, r: 22, stroke: '#0F766E', strokeWidth: 2.5 },
+            { kind: 'rounded_rect', x: 0, y: 0, w: 18, h: 18, borderRadius: 5, fill: '#FFFFFF', stroke: '#0284C7', strokeWidth: 1.6 },
+            { kind: 'star', cx: 0, cy: 0, r: 10, fill: '#0F766E', motion: { type: 'rotate', speed: 0.45 } },
           ],
         },
-        focus_beacon_prism: {
+        topic_prop_02: {
           type: 'custom',
           customShapes: [
-            { kind: 'circle', cx: 0, cy: 0, r: 28, fill: '#10B981', opacity: 0.22, motion: { type: 'pulse', speed: 1.2, amp: 0.1 } },
-            { kind: 'polygon', points: [[0, -24], [20, 0], [0, 24], [-20, 0]], fill: '#34D399', stroke: '#ECFDF5', strokeWidth: 2 },
+            { kind: 'circle', cx: 0, cy: 0, r: 28, fill: '#0284C7', opacity: 0.14, motion: { type: 'pulse', speed: 1.2, amp: 0.1 } },
+            { kind: 'polygon', points: [[0, -24], [20, 0], [0, 24], [-20, 0]], fill: '#0284C7', stroke: '#FFFFFF', strokeWidth: 2 },
             { kind: 'circle', cx: 0, cy: 0, r: 7, fill: '#FFFFFF', opacity: 0.9 },
           ],
         },
@@ -8422,14 +8422,15 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     },
     shots: [
       {
+        shotId: 'shot_1',
         title: '',
         badge: '',
         narration: 'क्या सिर्फ मेहनत काफी है, या सही दिशा असली फर्क बनाती है? जब लक्ष्य स्पष्ट हो, तो हर छोटा कदम बड़ा परिणाम देता है।',
         captionText: 'सिर्फ मेहनत नहीं — सही दिशा और एकाग्रता असली फर्क बनाती है।',
-        durationSec: 7.5,
+        durationSec: 9.0,
         sceneType: 'custom',
         background: 'blank_canvas',
-        backgroundAssetRef: 'aurora_story_stage',
+        backgroundAssetRef: 'main_stage_01',
         backgroundShapes: [
           {
             kind: 'image',
@@ -8451,9 +8452,9 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
             text: 'सही दिशा',
             x: 50,
             y: 18,
-            fill: '#1E293B',
-            stroke: '#F59E0B',
-            textColor: '#FEF08A',
+            fill: '#FFFFFF',
+            stroke: '#0F766E',
+            textColor: '#1E293B',
             fontSize: 14,
             atWord: 'दिशा',
             keyframes: [
@@ -8462,24 +8463,24 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
             ],
           },
         ],
-        speakerCharacterId: 'story_guide',
+        speakerCharacterId: 'speaker_a',
         lipSync: 'rms_auto',
         dialogueTurns: [
           {
-            speakerCharacterId: 'story_guide',
+            speakerCharacterId: 'speaker_a',
             emotion: 'confident',
             text: 'क्या सिर्फ मेहनत काफी है, या सही दिशा असली फर्क बनाती है?',
           },
           {
-            speakerCharacterId: 'mentor_neha',
+            speakerCharacterId: 'speaker_b',
             emotion: 'focused',
             text: 'जब लक्ष्य स्पष्ट हो, तो हर छोटा कदम बड़ा परिणाम देता है।',
           },
         ],
         characters: [
           {
-            characterId: 'story_guide',
-            assetRef: 'story_guide',
+            characterId: 'speaker_a',
+            assetRef: 'speaker_a',
             position: 'left',
             x: 0.28,
             y: 0.84,
@@ -8489,8 +8490,8 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
             action: 'speaking',
           },
           {
-            characterId: 'mentor_neha',
-            assetRef: 'mentor_neha',
+            characterId: 'speaker_b',
+            assetRef: 'speaker_b',
             position: 'right',
             x: 0.74,
             y: 0.84,
@@ -8504,7 +8505,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         props: [
           {
             type: 'custom',
-            assetRef: 'golden_compass_orb',
+            assetRef: 'topic_prop_01',
             x: 0.5,
             y: 0.3,
             scale: 0.9,
@@ -8522,6 +8523,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         cameraMove: 'zoom_in',
       },
       {
+        shotId: 'shot_2',
         title: '',
         badge: '',
         narration: 'बिना लक्ष्य के भागदौड़ थकाती है, जबकि स्पष्ट योजना हर दिन को सार्थक बनाती है।',
@@ -8533,8 +8535,8 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           type: 'linear',
           angleDeg: 180,
           stops: [
-            { offset: 0, color: '#0F172A' },
-            { offset: 1, color: '#1E293B' },
+            { offset: 0, color: '#F8FAFC' },
+            { offset: 1, color: '#E2E8F0' },
           ],
         },
         backgroundShapes: [
@@ -8548,9 +8550,9 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
               { t: 0.22, y: 23, scale: 1.0, opacity: 1, easing: 'ease_out_back' },
             ],
             children: [
-              { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 40, h: 16, borderRadius: 10, fill: '#1E293B', stroke: '#F87171', strokeWidth: 2, opacity: 0.92 },
-              { kind: 'badge', text: 'बिना दिशा', x: 0, y: -5.5, fill: '#7F1D1D', textColor: '#FECACA', fontSize: 15 },
-              { kind: 'text', text: 'बिखरा हुआ ध्यान', x: 0, y: 2.5, fontSize: 15, fill: '#F8FAFC', align: 'center' },
+              { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 40, h: 16, borderRadius: 10, fill: '#FFFFFF', stroke: '#DC2626', strokeWidth: 2, opacity: 0.95 },
+              { kind: 'badge', text: 'बिना दिशा', x: 0, y: -5.5, fill: '#FEE2E2', textColor: '#991B1B', fontSize: 15 },
+              { kind: 'text', text: 'बिखरा हुआ ध्यान', x: 0, y: 2.5, fontSize: 15, fill: '#1E293B', align: 'center' },
             ],
           },
           {
@@ -8564,9 +8566,9 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
               { t: 0.6, y: 23, scale: 1.0, easing: 'ease_out_back' },
             ],
             children: [
-              { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 40, h: 16, borderRadius: 10, fill: '#064E3B', stroke: '#34D399', strokeWidth: 2, opacity: 0.92 },
-              { kind: 'badge', text: 'स्पष्ट योजना', x: 0, y: -5.5, fill: '#065F46', textColor: '#A7F3D0', fontSize: 15 },
-              { kind: 'text', text: 'नियमित अभ्यास', x: 0, y: 2.5, fontSize: 15, fill: '#ECFDF5', align: 'center' },
+              { kind: 'rounded_rect', anchor: 'center', x: 0, y: 0, w: 40, h: 16, borderRadius: 10, fill: '#FFFFFF', stroke: '#0F766E', strokeWidth: 2, opacity: 0.95 },
+              { kind: 'badge', text: 'स्पष्ट योजना', x: 0, y: -5.5, fill: '#CCFBF1', textColor: '#115E59', fontSize: 15 },
+              { kind: 'text', text: 'नियमित अभ्यास', x: 0, y: 2.5, fontSize: 15, fill: '#1E293B', align: 'center' },
             ],
           },
           {
@@ -8577,7 +8579,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
             w: 64,
             h: 2.6,
             borderRadius: 4,
-            fill: '#1E293B',
+            fill: '#CBD5E1',
             opacity: 0.9,
           },
           {
@@ -8587,24 +8589,24 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
             y: 35,
             w: 64,
             h: 2.6,
-            fill: '#1E293B',
+            fill: '#CBD5E1',
             clipMask: true,
             keyframes: [
               { t: 0, scale: 0.08, easing: 'ease_out' },
               { t: 0.78, scale: 1.0, easing: 'ease_in_out' },
             ],
             clipChildren: [
-              { kind: 'rounded_rect', anchor: 'top_left', x: 18, y: 35, w: 64, h: 2.6, borderRadius: 4, fill: '#34D399' },
+              { kind: 'rounded_rect', anchor: 'top_left', x: 18, y: 35, w: 64, h: 2.6, borderRadius: 4, fill: '#0F766E' },
             ],
           },
-          { kind: 'rounded_rect', anchor: 'center', x: 50, y: 74, w: 92, h: 20, borderRadius: 12, fill: '#0B1324', opacity: 0.74 },
+          { kind: 'rounded_rect', anchor: 'center', x: 50, y: 74, w: 92, h: 20, borderRadius: 12, fill: '#CBD5E1', opacity: 0.55 },
         ],
-        speakerCharacterId: 'mentor_neha',
+        speakerCharacterId: 'speaker_b',
         lipSync: 'rms_auto',
         characters: [
           {
-            characterId: 'mentor_neha',
-            assetRef: 'mentor_neha',
+            characterId: 'speaker_b',
+            assetRef: 'speaker_b',
             position: 'left',
             x: 0.3,
             y: 0.86,
@@ -8616,7 +8618,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
           },
         ],
         props: [
-          { type: 'custom', assetRef: 'focus_beacon_prism', x: 0.74, y: 0.58, scale: 1.45 },
+          { type: 'custom', assetRef: 'topic_prop_02', x: 0.74, y: 0.58, scale: 1.45 },
         ],
         sfx: 'whoosh',
         sfxVolume: 0.25,
@@ -8624,6 +8626,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         cameraMove: 'pan_right',
       },
       {
+        shotId: 'shot_3',
         title: '',
         badge: '',
         narration: 'पहला शांत चिंतन, दूसरा स्पष्ट लक्ष्य, तीसरा अनुशासित कर्म, और चौथा निश्चित परिणाम।',
@@ -8631,23 +8634,23 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         durationSec: 6.0,
         sceneType: 'custom',
         background: 'blank_canvas',
-        backgroundAssetRef: 'aurora_story_stage',
+        backgroundAssetRef: 'main_stage_01',
         backgroundShapes: [
-          { kind: 'ring', cx: 50, cy: 60, r: 22, stroke: '#38BDF8', strokeWidth: 2, opacity: 0.26, motion: { type: 'rotate', speed: 0.16, useGlobalTime: true } },
-          { kind: 'line', x1: 30, y1: 21, x2: 70, y2: 21, stroke: '#F59E0B', strokeWidth: 2.5, opacity: 0.82, drawStartT: 0.12, drawEndT: 0.34, arrowHead: true },
-          { kind: 'line', x1: 70, y1: 21, x2: 30, y2: 31, stroke: '#38BDF8', strokeWidth: 2.2, opacity: 0.75, drawStartT: 0.36, drawEndT: 0.58, arrowHead: true },
-          { kind: 'line', x1: 30, y1: 31, x2: 70, y2: 31, stroke: '#34D399', strokeWidth: 2.5, opacity: 0.85, drawStartT: 0.6, drawEndT: 0.82, arrowHead: true },
-          { kind: 'badge', text: '1. चिंतन', x: 30, y: 21, fill: '#1E293B', stroke: '#38BDF8', textColor: '#F8FAFC', fontSize: 13, atWord: 'चिंतन' },
-          { kind: 'badge', text: '2. लक्ष्य', x: 70, y: 21, fill: '#1E293B', stroke: '#F59E0B', textColor: '#FEF08A', fontSize: 13, atWord: 'लक्ष्य' },
-          { kind: 'badge', text: '3. कर्म', x: 30, y: 31, fill: '#1E293B', stroke: '#34D399', textColor: '#D1FAE5', fontSize: 13, atWord: 'कर्म' },
-          { kind: 'badge', text: '4. परिणाम', x: 70, y: 31, fill: '#065F46', stroke: '#A7F3D0', textColor: '#ECFDF5', fontSize: 13, atWord: 'परिणाम' },
+          { kind: 'ring', cx: 50, cy: 60, r: 22, stroke: '#0284C7', strokeWidth: 2, opacity: 0.22, motion: { type: 'rotate', speed: 0.16, useGlobalTime: true } },
+          { kind: 'line', x1: 30, y1: 21, x2: 70, y2: 21, stroke: '#0F766E', strokeWidth: 2.5, opacity: 0.82, drawStartT: 0.12, drawEndT: 0.34, arrowHead: true },
+          { kind: 'line', x1: 70, y1: 21, x2: 30, y2: 31, stroke: '#0284C7', strokeWidth: 2.2, opacity: 0.75, drawStartT: 0.36, drawEndT: 0.58, arrowHead: true },
+          { kind: 'line', x1: 30, y1: 31, x2: 70, y2: 31, stroke: '#334155', strokeWidth: 2.5, opacity: 0.85, drawStartT: 0.6, drawEndT: 0.82, arrowHead: true },
+          { kind: 'badge', text: '1. चिंतन', x: 30, y: 21, fill: '#FFFFFF', stroke: '#0284C7', textColor: '#1E293B', fontSize: 13, atWord: 'चिंतन' },
+          { kind: 'badge', text: '2. लक्ष्य', x: 70, y: 21, fill: '#FFFFFF', stroke: '#0F766E', textColor: '#1E293B', fontSize: 13, atWord: 'लक्ष्य' },
+          { kind: 'badge', text: '3. कर्म', x: 30, y: 31, fill: '#FFFFFF', stroke: '#475569', textColor: '#1E293B', fontSize: 13, atWord: 'कर्म' },
+          { kind: 'badge', text: '4. परिणाम', x: 70, y: 31, fill: '#0F766E', stroke: '#0F766E', textColor: '#FFFFFF', fontSize: 13, atWord: 'परिणाम' },
         ],
-        speakerCharacterId: 'story_guide',
+        speakerCharacterId: 'speaker_a',
         lipSync: 'rms_auto',
         characters: [
           {
-            characterId: 'story_guide',
-            assetRef: 'story_guide',
+            characterId: 'speaker_a',
+            assetRef: 'speaker_a',
             position: 'center',
             fromX: 0.42,
             toX: 0.56,
@@ -8662,7 +8665,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
         props: [
           {
             type: 'custom',
-            assetRef: 'golden_compass_orb',
+            assetRef: 'topic_prop_01',
             x: 0.18,
             y: 0.48,
             scale: 0.88,
@@ -8686,9 +8689,9 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
             vy: -0.18,
             gravity: -0.05,
             size: 4,
-            color: '#FDE68A',
-            secondaryColor: '#38BDF8',
-            opacity: 0.72,
+            color: '#0F766E',
+            secondaryColor: '#0284C7',
+            opacity: 0.65,
             lifeSec: 2.6,
             layer: 'behind_characters',
           },

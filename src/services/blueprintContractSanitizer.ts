@@ -25,6 +25,7 @@ import {
   type StoryboardSceneItem,
 } from './mp4DirectorService';
 import { stripJsonAndSchemaArtifacts } from './ttsService';
+import { expandWebgl3dAssetRefs } from './addons/webgl3d/model3dAssetExpander';
 import {
   BLUEPRINT_CONTRACT_BOUNDS,
   clampUnifiedCharScale,
@@ -525,6 +526,18 @@ export function resolveBlueprintAssetLibraryShots(
     }
     nextShot = wireDirectorHoldingPropOnShot(nextShot, assetLibrary);
     nextShot = expandDirectorHorsesAndCrowdOnShot(nextShot);
+
+    // 6. Opt-in WebGL3D reusable model expansion (`assetLibrary.models3d` -> `meshes[].assetRef`)
+    if (assetLibrary.models3d && typeof assetLibrary.models3d === 'object' && !Array.isArray(assetLibrary.models3d)) {
+      const sRec = nextShot as unknown as Record<string, unknown>;
+      const wKey = sRec.webgl3d !== undefined ? 'webgl3d' : sRec.scene3d !== undefined ? 'scene3d' : '';
+      if (wKey && sRec[wKey] && typeof sRec[wKey] === 'object') {
+        const exp = expandWebgl3dAssetRefs(sRec[wKey], assetLibrary.models3d as Record<string, unknown>, `$.shots.${wKey}`);
+        if (exp.didExpand) {
+          nextShot = { ...nextShot, [wKey]: exp.config } as BlueprintShotSpec;
+        }
+      }
+    }
 
     return nextShot;
   });

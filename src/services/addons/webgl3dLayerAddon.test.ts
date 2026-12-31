@@ -3,6 +3,56 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { attachFogClampingToMaterial, buildToonMaterial } from './webgl3d/toonMaterialHelper';
 import {
+  WEBGL3D_MAX_EXTRUDE_HOLES,
+  WEBGL3D_MAX_EXTRUDE_PATH2D_POINTS,
+  buildExtrudeGeometry,
+  buildTubeGeometry,
+  parseSvgPath2dCommands,
+  resampleLathePointsCatmullRom,
+  weldLatheSeamNormals,
+} from './webgl3d/curvedGeometryBuilder';
+import {
+  WEBGL3D_MAX_CLIP_CONSTANT,
+  WEBGL3D_MAX_SCENE_CLIP_PLANES,
+  WEBGL3D_MAX_TUBE_RADIUS_PROFILE,
+  evaluateWebgl3dClipPlaneInto,
+  normalizeUnitNormal,
+  normalizeWebgl3dClipPlanes,
+  normalizeWebgl3dLazyDispose,
+  normalizeWebgl3dTubeRadiusSpec,
+  sampleTubeRadiusAtU,
+  shouldReleaseWebgl3dOnShotTransition,
+} from './webgl3d/phase6CutawayAndTube';
+import {
+  WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE,
+  deriveGrayscaleReliefBuffer,
+} from './webgl3d/proceduralCanvasTexture';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  WEBGL3D_ATLAS_TILE_SIZE,
+  WEBGL3D_DRAFT_MAX_INSTANCES_PER_MESH,
+  WEBGL3D_MAX_INSTANCED_MESHES,
+  WEBGL3D_MAX_INSTANCES_PER_MESH,
+  WEBGL3D_MAX_MERGE_GROUP_SIZE,
+  getAtlasSlotTransform,
+  isMeshEligibleForStaticMerge,
+  normalizeGeometryAttributesForMerge,
+  normalizeWebgl3dInstances,
+} from './webgl3d/phase5CapEfficiency';
+import {
+  OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT,
+  evaluateWordTriggersInto,
+  normalizeWordTriggers,
+  parseRelativeAnchorExpression,
+  resolveRelativeTimeline,
+  resolveStructuredAtWordNormalizedT,
+} from './relativeTimingAndTriggers';
+import {
+  mergeNumericOverrides,
+  pickNumericOverride,
+  resolveWithOverrides,
+} from './webgl3d/overrideResolver';
+import {
   WEBGL3D_MAX_AUDIO_REACTIVE_TRACKS,
   WEBGL3D_MAX_CLOTH_SEGMENTS,
   WEBGL3D_MAX_CLOTH_SHADERS,
@@ -23,6 +73,8 @@ import {
   computeWebgl3dBackingSize,
   disposeWebgl3dAddon,
   drawWebgl3dLayerIfReady,
+  getWebgl3dGpuWindowStats,
+  syncWebgl3dShotWindow,
   evaluateDampedNoise1D,
   evaluateGazeRotationOffset,
   evaluateSpringFollowResponse,
@@ -58,8 +110,55 @@ import {
   WEBGL3D_MAX_TUBE_POINTS,
   WEBGL3D_MIN_CANVAS_TEX_SIZE,
 } from './webgl3dLayerAddon';
+import {
+  clearWebgl3dRuntimeErrors,
+  evaluateWebgl3dCameraPresetPose,
+  evaluateWebgl3dLightPulseColorHex,
+  evaluateWebgl3dLightPulseIntensity,
+  expandWebgl3dAssetRefs,
+  getWebgl3dRuntimeErrors,
+  normalizeWebgl3dCameraPreset,
+  normalizeWebgl3dContactShadow,
+  normalizeWebgl3dEmissiveRim,
+  normalizeWebgl3dEnvironment,
+  normalizeWebgl3dGodRays,
+  normalizeWebgl3dLightPulse,
+  recordWebgl3dRuntimeError,
+  resolveWebgl3dMoodPreset,
+  subscribeWebgl3dRuntimeErrors,
+  WEBGL3D_MAX_EMISSIVE_RIMS,
+  WEBGL3D_MAX_GOD_RAYS,
+  WEBGL3D_MAX_BLOOM_GLOW_SPRITES,
+  applyWebgl3dLodSegmentScale,
+  evaluateWebgl3dCameraShake,
+  normalizeWebgl3dBloom,
+  normalizeWebgl3dCameraShake,
+  normalizeWebgl3dQuality,
+  resolveWebgl3dHybridSandwich,
+  buildDeterministicParticleSeeds,
+  evaluateParticlePositionsInPlace,
+  evaluateWebgl3dExpressionDelta,
+  evaluateWebgl3dFootLock,
+  normalizeWebgl3dExpressionTrack,
+  normalizeWebgl3dFootLock,
+  normalizeWebgl3dParticleSystems,
+  normalizeWebgl3dTrailRibbon,
+  WEBGL3D_MAX_PARTICLES_PER_SYSTEM,
+  WEBGL3D_MAX_PARTICLE_SYSTEMS,
+  WEBGL3D_MAX_TRAIL_RIBBONS,
+} from './webgl3dLayerAddon';
+import { attachEmissiveRimToMaterial } from './webgl3d/cinematicLightingHelper';
+import { buildSelectiveBloomComposer } from './webgl3d/selectiveBloomHelper';
+import {
+  buildParticleSystemHandle,
+  buildTrailRibbonHandle,
+} from './webgl3d/particleTrailHelper';
 import { buildJsonSourceMap, lookupJsonSourceLocation } from './webgl3d/jsonSourceMap';
-import { validateWebgl3dShotConfig, type Webgl3dValidationDiagnostic } from './webgl3d/webgl3dValidator';
+import {
+  createEmptyWebgl3dHealthStats,
+  validateWebgl3dShotConfig,
+  type Webgl3dValidationDiagnostic,
+} from './webgl3d/webgl3dValidator';
 import {
   createCompactAiBuilderContract,
   runBlueprintImportPreflight,
@@ -865,4 +964,1379 @@ test('attachFogClampingToMaterial preserves Material.prototype.customProgramCach
   assert.equal(mockShader.uniforms.uExtra?.value, 1);
   assert.ok(mockShader.fragmentShader.includes('uFogMaxFactor'));
 });
+
+test('Phase 1 expandWebgl3dAssetRefs expands models3d safely, enforces 64-mesh cap, and leaves legacy shots untouched', () => {
+  const plainShot = { meshes: [{ id: 'cube', geometry: 'box' }] };
+  const noop = expandWebgl3dAssetRefs(plainShot, undefined);
+  assert.equal(noop.didExpand, false);
+  assert.equal(noop.config, plainShot);
+
+  const models3d = {
+    mini_bot: {
+      materials: [{ id: 'shell', color: '#38BDF8', shaderMode: 'toon' }],
+      defaultAction: 'idle',
+      actions: {
+        wave: { proceduralMotion: { wave: 'sin', property: 'rotationDeg', axis: 'y', amp: 12, freq: 1 } },
+      },
+      meshes: [
+        { id: 'torso', geometry: 'capsule', materialId: 'shell', outline: { enabled: true, color: '#111827' } },
+        { id: 'head', geometry: 'sphere', parentId: 'torso', materialId: 'shell', gazeTarget: 'torso' },
+      ],
+    },
+  };
+
+  const rawCfg = {
+    lights: [{ type: 'directional', color: '#FFFFFF', intensity: 1.5 }],
+    meshes: [
+      { assetRef: 'mini_bot', id: 'botA', position: [-1, 0, 0], action: 'wave' },
+      { assetRef: 'mini_bot', id: 'botB', position: [1, 0, 0], materialOverrides: { shell: { color: '#F59E0B' } } },
+      { assetRef: 'missing_model', id: 'ghost' },
+    ],
+  };
+
+  const res = expandWebgl3dAssetRefs(rawCfg, models3d, '$.shots[0].webgl3d');
+  assert.equal(res.didExpand, true);
+  assert.equal(res.expandedRefCount, 2);
+  const outMeshes = res.config.meshes as Array<Record<string, unknown>>;
+  const outMats = res.config.materials as Array<Record<string, unknown>>;
+  // 2 instances * (1 root group + 2 children) = 6 meshes; ghost skipped with error
+  assert.equal(outMeshes.length, 6);
+  // Shared namespaced material + 1 per-instance override = 2 materials (no duplicate!)
+  assert.equal(outMats.length, 2);
+  const botAHead = outMeshes.find((m) => m.id === 'botA__head');
+  assert.equal(botAHead?.parentId, 'botA__torso');
+  assert.equal(botAHead?.gazeTarget, 'botA__torso');
+  assert.equal(botAHead?.materialId, 'mini_bot__shell');
+  const botBHead = outMeshes.find((m) => m.id === 'botB__head');
+  assert.equal(botBHead?.materialId, 'botB__shell');
+  const botARoot = outMeshes.find((m) => m.id === 'botA');
+  assert.ok(botARoot?.proceduralMotion);
+  assert.ok(res.diagnostics.some((d) => d.code === 'WEBGL3D_MISSING_MODEL_ASSET_REF'));
+
+  // Enforce global 64-mesh cap after expansion
+  const bigModels = {
+    many: {
+      meshes: Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, geometry: 'box' })),
+    },
+  };
+  const overflow = expandWebgl3dAssetRefs(
+    { meshes: [{ assetRef: 'many', id: 'a' }, { assetRef: 'many', id: 'b' }] },
+    bigModels,
+  );
+  assert.equal((overflow.config.meshes as unknown[]).length, 64);
+  assert.ok(overflow.diagnostics.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED'));
+});
+
+test('Phase 1 webgl3dStats reports expanded counts on 3D blueprints and stays omitted on legacy 2D blueprints', () => {
+  const legacy2d = validateAndAutoFixBlueprint({
+    schemaVersion: 'omniflow-master-blueprint-v5',
+    shots: [{ shotId: 's1', durationSec: 3, narration: 'Plain 2D shot' }],
+  });
+  assert.equal(legacy2d.webgl3dStats, undefined);
+
+  const report3d = validateAndAutoFixBlueprint({
+    schemaVersion: 'omniflow-master-blueprint-v5',
+    assetLibrary: {
+      models3d: {
+        prop_rig: {
+          materials: [
+            {
+              id: 'dec',
+              canvasMap: { size: 256, layers: [{ kind: 'circle', cx: 0.5, cy: 0.5, r: 0.2, fill: '#FFFFFF' }] },
+            },
+          ],
+          meshes: [
+            { id: 'body', geometry: 'box', materialId: 'dec', outline: { enabled: true } },
+            { id: 'wing', geometry: 'plane', parentId: 'body', clothWave: { amp: 0.1 } },
+          ],
+        },
+      },
+    },
+    shots: [
+      {
+        shotId: 's3d',
+        durationSec: 4,
+        engineLayer: 'webgl_3d',
+        narration: '3D scene test',
+        webgl3d: {
+          lights: [{ type: 'directional', color: '#FFFFFF', intensity: 1.5 }],
+          meshes: [
+            { assetRef: 'prop_rig', id: 'r1' },
+            { id: 'sea', geometry: 'plane', waterShader: { enabled: true } },
+          ],
+        },
+      },
+    ],
+  });
+  assert.ok(report3d.webgl3dStats);
+  assert.equal(report3d.webgl3dStats!.webgl3dShotCount, 1);
+  assert.equal(report3d.webgl3dStats!.assetRefCount, 1);
+  assert.equal(report3d.webgl3dStats!.maxMeshes, 4); // r1 group + body + wing + sea
+  assert.equal(report3d.webgl3dStats!.maxOutlines, 1);
+  assert.equal(report3d.webgl3dStats!.maxClothShaders, 1);
+  assert.equal(report3d.webgl3dStats!.maxWaterShaders, 1);
+  assert.equal(report3d.webgl3dStats!.maxLights, 1);
+  assert.equal(report3d.webgl3dStats!.hasCapOverflow, false);
+
+  const contractWebgl3d = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractWebgl3d.assetLibraryModels3d).includes('assetLibrary.models3d'));
+
+  // Direct validator call preserves statsAcc compatibility
+  const acc = createEmptyWebgl3dHealthStats();
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  validateWebgl3dShotConfig({ meshes: [{ id: 'x', geometry: 'box' }] }, '$.webgl3d', diags, { statsAcc: acc });
+  assert.equal(acc.maxMeshes, 1);
+});
+
+test('Phase 1 webgl3dRuntimeDiagnostics deduplicates errors, notifies listeners, and clears cleanly', () => {
+  clearWebgl3dRuntimeErrors();
+  let notifications = 0;
+  const unsub = subscribeWebgl3dRuntimeErrors(() => {
+    notifications += 1;
+  });
+
+  recordWebgl3dRuntimeError({ scope: 'mesh', shotId: 's1', itemId: 'hair', error: new Error('Boom') });
+  recordWebgl3dRuntimeError({ scope: 'mesh', shotId: 's1', itemId: 'hair', error: new Error('Boom') });
+  assert.equal(getWebgl3dRuntimeErrors().length, 1);
+  assert.equal(notifications, 1);
+
+  recordWebgl3dRuntimeError({ scope: 'outline', shotId: 's1', itemId: 'cape', error: 'Outline fail' });
+  assert.equal(getWebgl3dRuntimeErrors().length, 2);
+  assert.equal(notifications, 2);
+
+  clearWebgl3dRuntimeErrors();
+  assert.equal(getWebgl3dRuntimeErrors().length, 0);
+  assert.equal(notifications, 3);
+  unsub();
+});
+
+test('Phase 2 mood presets stay strictly opt-in and respect explicit user overrides (incl. false and lights: [])', () => {
+  // Legacy scene without mood keeps zero Phase 2 additions
+  const legacy = normalizeWebgl3dConfig({ meshes: [{ id: 'a', geometry: 'box' }] });
+  assert.equal(legacy.moodId, null);
+  assert.equal(legacy.environment.enabled, false);
+  assert.equal(legacy.contactShadow.enabled, false);
+  assert.equal(legacy.godRays.enabled, false);
+  assert.equal(legacy.cameraPreset.enabled, false);
+  assert.equal(legacy.hasExplicitLights, false);
+
+  // Mood fills defaults when omitted
+  const golden = normalizeWebgl3dConfig({ mood: 'golden_hour' });
+  assert.equal(golden.moodId, 'golden_hour');
+  assert.equal(golden.environment.enabled, true);
+  assert.equal(golden.environment.preset, 'room');
+  assert.equal(golden.contactShadow.enabled, true);
+  assert.equal(golden.godRays.enabled, true);
+  assert.equal(golden.fogEnabled, true);
+  assert.ok(golden.lights.length >= 2);
+  assert.ok(resolveWebgl3dMoodPreset('Cyberpunk Neon')?.id === 'cyberpunk_neon');
+
+  // Explicit overrides (including false & empty lights: []) always win over mood
+  const overridden = normalizeWebgl3dConfig({
+    mood: 'golden_hour',
+    backgroundColor: '#102030',
+    lights: [],
+    volumetricFog: false,
+    godRays: false,
+    contactShadow: false,
+    environment: false,
+  });
+  assert.equal(overridden.backgroundColor, '#102030');
+  assert.equal(overridden.lights.length, 0);
+  assert.equal(overridden.hasExplicitLights, true);
+  assert.equal(overridden.fogEnabled, false);
+  assert.equal(overridden.godRays.enabled, false);
+  assert.equal(overridden.contactShadow.enabled, false);
+  assert.equal(overridden.environment.enabled, false);
+});
+
+test('Phase 2 light pulse, contactShadow, godRays, environment, and emissiveRim enforce #RRGGBB hex and caps', () => {
+  const pulse = normalizeWebgl3dLightPulse({
+    mode: 'siren',
+    speedHz: 1,
+    amp: 0.4,
+    colorA: '#ff0044',
+    colorB: '#00ccff88', // invalid 8-digit hex -> rejected to null
+  });
+  assert.equal(pulse.enabled, true);
+  assert.equal(pulse.colorA, '#FF0044');
+  assert.equal(pulse.colorB, null);
+  const iPeak = evaluateWebgl3dLightPulseIntensity(pulse, 2.0, 0.25);
+  const iLow = evaluateWebgl3dLightPulseIntensity(pulse, 2.0, 0.75);
+  assert.ok(iPeak > iLow);
+  assert.equal(evaluateWebgl3dLightPulseColorHex(pulse, '#FFFFFF', 0.25), '#FF0044');
+  assert.equal(evaluateWebgl3dLightPulseColorHex(pulse, '#FFFFFF', 0.75), '#FFFFFF');
+
+  const cs = normalizeWebgl3dContactShadow({ color: '#11223344', opacity: 2.0, radius: 100 });
+  assert.equal(cs.color, '#020617');
+  assert.equal(cs.opacity, 0.95);
+  assert.equal(cs.radius, 20);
+
+  const gr = normalizeWebgl3dGodRays({ count: 99, color: '#ffe4b5', opacity: 1.5 });
+  assert.equal(gr.count, WEBGL3D_MAX_GOD_RAYS);
+  assert.equal(gr.color, '#FFE4B5');
+  assert.equal(gr.opacity, 0.55);
+
+  const env = normalizeWebgl3dEnvironment('room');
+  assert.equal(env.enabled, true);
+  assert.equal(env.preset, 'room');
+
+  const rim = normalizeWebgl3dEmissiveRim({ color: '#38bdf8', intensity: 1.4, power: 3.2 });
+  assert.equal(rim.enabled, true);
+  assert.equal(rim.color, '#38BDF8');
+
+  // Verify attachEmissiveRimToMaterial chains prevKey & prevCompile with `this` bound safely
+  const mat = buildToonMaterial(
+    THREE,
+    {
+      color: '#FFFFFF',
+      emissive: '#000000',
+      emissiveIntensity: 0,
+      fog: true,
+      transparent: false,
+      opacity: 1,
+      depthWrite: true,
+      side: THREE.FrontSide,
+      wireframe: false,
+    },
+    [],
+  );
+  let prevKeyThis: unknown = null;
+  let prevCompileThis: unknown = null;
+  mat.customProgramCacheKey = function () {
+    prevKeyThis = this;
+    return 'base_key';
+  };
+  mat.onBeforeCompile = function (shader) {
+    prevCompileThis = this;
+    shader.uniforms.uKeep = { value: 1 };
+  };
+  attachFogClampingToMaterial(mat, 5, 0.55);
+  attachEmissiveRimToMaterial(THREE, mat, rim);
+
+  assert.equal(mat.customProgramCacheKey(), 'base_key_fogclamp_v1_emissiverim_v1');
+  assert.equal(prevKeyThis, mat);
+
+  const shader = {
+    uniforms: {} as Record<string, { value: unknown }>,
+    fragmentShader: '#include <fog_fragment>\n#include <emissivemap_fragment>',
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  mat.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+  assert.equal(prevCompileThis, mat);
+  assert.equal(shader.uniforms.uKeep?.value, 1);
+  assert.equal(shader.uniforms.uFogMaxFactor?.value, 0.55);
+  assert.equal(shader.uniforms.uRimIntensity?.value, 1.4);
+  assert.ok(shader.fragmentShader.includes('totalEmissiveRadiance += uRimColor * _rimFactor;'));
+});
+
+test('Phase 2 smart cameraPreset rig evaluates deterministically and validator emits clean stats/warnings', () => {
+  const preset = normalizeWebgl3dCameraPreset({
+    preset: 'dolly_in',
+    targetMeshId: 'hero',
+    targetOffset: [0, 1.2, 0],
+  });
+  assert.equal(preset.enabled, true);
+  assert.equal(preset.targetMeshId, 'hero');
+  const out = { posX: 0, posY: 0, posZ: 0, targetX: 0, targetY: 0, targetZ: 0, rollDeg: 0 };
+  evaluateWebgl3dCameraPresetPose(preset, 0, 1, 0, 2, 0, 0, 0, out);
+  const startDist = Math.hypot(out.posX - out.targetX, out.posY - out.targetY, out.posZ - out.targetZ);
+  evaluateWebgl3dCameraPresetPose(preset, 1, 1, 0, 2, 0, 0, 0, out);
+  const endDist = Math.hypot(out.posX - out.targetX, out.posY - out.targetY, out.posZ - out.targetZ);
+  assert.ok(endDist < startDist, 'dolly_in should move closer to target');
+
+  // Validator checks missing camera target, invalid mood, godRays cap, emissiveRim cap, and contract docs
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  const acc = createEmptyWebgl3dHealthStats();
+  validateWebgl3dShotConfig(
+    {
+      mood: 'sunset',
+      cameraPreset: { preset: 'hero_low', targetMeshId: 'missing_hero' },
+      godRays: { count: 9, color: '#FFE4B5', opacity: 0.2 },
+      contactShadow: { color: '#000000', opacity: 0.4, followMeshId: 'missing_feet' },
+      materials: Array.from({ length: WEBGL3D_MAX_EMISSIVE_RIMS + 1 }, (_, i) => ({
+        id: `m${i}`,
+        emissiveRim: { color: '#7DD3FC', intensity: 0.8 },
+      })),
+      lights: [{ type: 'point', color: '#38BDF8', intensity: 2, pulse: { mode: 'pulse', colorA: '#FFF' } }],
+      meshes: [{ id: 'floor', geometry: 'plane' }],
+    },
+    '$.shots[0].webgl3d',
+    diags,
+    { statsAcc: acc },
+  );
+  assert.equal(acc.activeMood, 'sunset');
+  assert.equal(acc.maxGodRays, 9);
+  assert.equal(acc.maxEmissiveRims, WEBGL3D_MAX_EMISSIVE_RIMS + 1);
+  assert.equal(acc.hasCapOverflow, true);
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_MISSING_CAMERA_TARGET'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_MISSING_SHADOW_TARGET'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_INVALID_HEX6'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED'));
+
+  const contractWebgl3d = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractWebgl3d.moodPresets).includes('golden_hour'));
+  assert.ok(String(contractWebgl3d.cameraPresetRig).includes('targetMeshId'));
+  assert.ok(String(contractWebgl3d.environmentIbl).includes('RoomEnvironment'));
+});
+
+test('Phase 3 Auto-LOD quality scaler stays opt-in and enforces draft/balanced/master budgets', () => {
+  // Legacy scene without quality keeps enabled: false and unchanged caps
+  assert.equal(normalizeWebgl3dQuality(undefined).enabled, false);
+  const legacy = normalizeWebgl3dConfig({ resolutionScale: 0.75, meshes: [{ id: 'a', geometry: 'sphere' }] });
+  assert.equal(legacy.quality.enabled, false);
+  assert.equal(legacy.resolutionScale, 0.75);
+  assert.equal(applyWebgl3dLodSegmentScale(24, legacy.quality), 24);
+  assert.equal(legacy.bloom.enabled, false);
+  assert.equal(legacy.cameraShake.enabled, false);
+  assert.equal(legacy.hybridSandwich.enabled, false);
+  assert.equal(legacy.transparent, false);
+
+  // draft caps res at 0.45, halves segments, disables shadows/bloom pass/transmission/reflection
+  const draft = normalizeWebgl3dConfig({ quality: 'draft', resolutionScale: 0.75 });
+  assert.equal(draft.quality.enabled, true);
+  assert.equal(draft.quality.mode, 'draft');
+  assert.equal(draft.resolutionScale, 0.45);
+  assert.equal(draft.quality.allowShadows, false);
+  assert.equal(draft.quality.allowSelectiveBloomPostPass, false);
+  assert.equal(draft.quality.allowTransmission, false);
+  assert.equal(draft.quality.allowPlanarReflection, false);
+  assert.equal(applyWebgl3dLodSegmentScale(24, draft.quality), 12);
+
+  // balanced caps res at 0.65, 0.8x segments, 512px shadows
+  const balanced = normalizeWebgl3dConfig({ quality: 'balanced', resolutionScale: 0.75 });
+  assert.equal(balanced.resolutionScale, 0.65);
+  assert.equal(balanced.quality.shadowMapSize, 512);
+  assert.equal(balanced.quality.allowSelectiveBloomPostPass, true);
+  assert.equal(applyWebgl3dLodSegmentScale(20, balanced.quality), 16);
+
+  // master allows 0.75 res, 1.0x segments, 1024px shadows
+  const master = normalizeWebgl3dConfig({ quality: 'master', resolutionScale: 0.75 });
+  assert.equal(master.resolutionScale, 0.75);
+  assert.equal(master.quality.shadowMapSize, 1024);
+  assert.equal(applyWebgl3dLodSegmentScale(24, master.quality), 24);
+});
+
+test('Phase 3 selective bloom enforces #RRGGBB hex, clamps opacity, and configures 0.5x UnrealBloomPass', () => {
+  assert.equal(WEBGL3D_MAX_BLOOM_GLOW_SPRITES, 12);
+
+  const bloom = normalizeWebgl3dBloom({
+    strength: 99,
+    radius: -1,
+    threshold: 0.8,
+    color: '#38bdf899', // invalid 8-digit hex -> rejected to #7DD3FC
+    opacity: 2.0,
+    scale: 10,
+    forceFallback: true,
+  });
+  assert.equal(bloom.enabled, true);
+  assert.equal(bloom.strength, 2.5);
+  assert.equal(bloom.radius, 0);
+  assert.equal(bloom.threshold, 0.8);
+  assert.equal(bloom.color, '#7DD3FC');
+  assert.equal(bloom.opacity, 0.95);
+  assert.equal(bloom.scale, 4.5);
+  assert.equal(bloom.forceFallback, true);
+
+  let capturedHalfW = 0;
+  let capturedHalfH = 0;
+  let disposedCount = 0;
+  const fakeAddons = {
+    EffectComposer: class {
+      renderTarget1 = { dispose: () => { disposedCount += 1; } };
+      renderTarget2 = { dispose: () => { disposedCount += 1; } };
+      addPass() {}
+      setSize() {}
+      render() {}
+      dispose() { disposedCount += 1; }
+    },
+    RenderPass: class {},
+    UnrealBloomPass: class {
+      resolution: THREE.Vector2;
+      strength: number;
+      radius: number;
+      threshold: number;
+      constructor(res: THREE.Vector2, s: number, r: number, t: number) {
+        this.resolution = res;
+        this.strength = s;
+        this.radius = r;
+        this.threshold = t;
+        capturedHalfW = res.x;
+        capturedHalfH = res.y;
+      }
+      dispose() { disposedCount += 1; }
+    },
+  };
+  const handle = buildSelectiveBloomComposer(
+    THREE,
+    {} as THREE.WebGLRenderer,
+    new THREE.Scene(),
+    new THREE.PerspectiveCamera(),
+    720,
+    1280,
+    normalizeWebgl3dBloom({ strength: 0.6, radius: 0.4, threshold: 0.75 }),
+    fakeAddons as never,
+  );
+  assert.ok(handle);
+  assert.equal(capturedHalfW, 360);
+  assert.equal(capturedHalfH, 640);
+  handle!.setSize(540, 960);
+  handle!.dispose();
+  assert.equal(disposedCount, 4);
+});
+
+test('Phase 3 cameraShake is seek-deterministic, exponentially damped, windowed, and zero-alloc', () => {
+  const spec = normalizeWebgl3dCameraShake({
+    preset: 'impact',
+    startSec: 1.0,
+    durationSec: 2.0,
+  });
+  assert.equal(spec.enabled, true);
+  assert.equal(spec.preset, 'impact');
+
+  const out = { posX: 0, posY: 0, posZ: 0, pitchDeg: 0, yawDeg: 0, rollDeg: 0 };
+
+  // Before window
+  evaluateWebgl3dCameraShake(spec, 0.5, out);
+  assert.equal(out.posX, 0);
+  assert.equal(out.rollDeg, 0);
+
+  // Seek determinism inside window
+  evaluateWebgl3dCameraShake(spec, 1.12, out);
+  const earlyMag = Math.hypot(out.posX, out.posY, out.posZ);
+  const snapX = out.posX;
+  const snapRoll = out.rollDeg;
+  evaluateWebgl3dCameraShake(spec, 2.4, out);
+  const lateMag = Math.hypot(out.posX, out.posY, out.posZ);
+  assert.ok(earlyMag > 0.01);
+  assert.ok(lateMag < earlyMag, 'damped impact shake must decay over time');
+
+  evaluateWebgl3dCameraShake(spec, 1.12, out);
+  assert.equal(out.posX, snapX);
+  assert.equal(out.rollDeg, snapRoll);
+
+  // After window
+  evaluateWebgl3dCameraShake(spec, 3.2, out);
+  assert.equal(out.posX, 0);
+  assert.equal(out.yawDeg, 0);
+});
+
+test('Phase 3 hybrid 2D+3D sandwich gate, validator diagnostics, health stats, and contract entries work cleanly', () => {
+  assert.equal(resolveWebgl3dHybridSandwich({ webgl3d: {} }).enabled, false);
+  const active = resolveWebgl3dHybridSandwich({
+    engineLayer: 'webgl_3d',
+    webgl3d: {
+      layerOrder: '2d_sky_3d_mid_2d_front',
+      depthMode: 'locked_front',
+    },
+  });
+  assert.equal(active.enabled, true);
+  assert.equal(active.layerOrder, '2d_sky_3d_mid_2d_front');
+  assert.equal(active.depthMode, 'locked_front');
+  assert.equal(active.forceTransparent3d, true);
+
+  const normalized = normalizeWebgl3dConfig({
+    layerOrder: '2d_sky_3d_mid_2d_front',
+    depthMode: 'locked_front',
+  });
+  assert.equal(normalized.transparent, true);
+  assert.equal(normalized.hybridSandwich.enabled, true);
+
+  // Validator flags invalid Phase 3 values and populates clean health stats
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  const acc = createEmptyWebgl3dHealthStats();
+  validateWebgl3dShotConfig(
+    {
+      quality: 'ultra_invalid',
+      bloom: { color: '#1234', opacity: 5 },
+      cameraShake: { preset: 'bad_shake' },
+      camera: { shake: 'worse_shake' },
+      layerOrder: 'wrong_order',
+      depthMode: 'wrong_depth',
+      meshes: [{ id: 'm1', geometry: 'box', bloom: { color: '#00FF0088', opacity: 0.01 } }],
+    },
+    '$.shots[0].webgl3d',
+    diags,
+    { statsAcc: acc },
+  );
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_QUALITY'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_SHAKE_PRESET'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_LAYER_ORDER'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_DEPTH_MODE'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_INVALID_HEX6'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_OPACITY_RANGE'));
+
+  const okAcc = createEmptyWebgl3dHealthStats();
+  const okDiags: Webgl3dValidationDiagnostic[] = [];
+  validateWebgl3dShotConfig(
+    {
+      quality: 'balanced',
+      bloom: { color: '#7DD3FC', opacity: 0.5 },
+      cameraShake: 'handheld',
+      layerOrder: '2d_sky_3d_mid_2d_front',
+      depthMode: 'locked_front',
+      meshes: [{ id: 'hero', geometry: 'box' }],
+    },
+    '$.shots[0].webgl3d',
+    okDiags,
+    { statsAcc: okAcc },
+  );
+  assert.equal(okAcc.qualityMode, 'balanced');
+  assert.equal(okAcc.bloomEnabled, true);
+  assert.equal(okAcc.layerOrder, '2d_sky_3d_mid_2d_front');
+  assert.equal(okAcc.depthMode, 'locked_front');
+  assert.equal(okDiags.length, 0);
+
+  const contractWebgl3d = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractWebgl3d.qualityLod).includes('balanced'));
+  assert.ok(String(contractWebgl3d.selectiveBloom).includes('UnrealBloomPass'));
+  assert.ok(String(contractWebgl3d.cameraShake).includes('handheld'));
+  assert.ok(String(contractWebgl3d.hybridSandwich).includes('2d_sky_3d_mid_2d_front'));
+});
+
+test('Phase 4 3D particles are opt-in, capped, #RRGGBB-safe, seek-deterministic, and single-draw-call THREE.Points', () => {
+  const legacy = normalizeWebgl3dConfig({ meshes: [{ id: 'a', geometry: 'box' }] });
+  assert.equal(legacy.particles.length, 0);
+  assert.equal(legacy.expressionTrack.enabled, false);
+
+  // Cap at 4 systems, 160 particles each, reject 8-digit hex
+  const systems = normalizeWebgl3dParticleSystems([
+    { preset: 'sparks', count: 500, color: '#fde04799', secondaryColor: '#fb923c', opacity: 2.0 },
+    'dust',
+    { preset: 'embers' },
+    { preset: 'magic' },
+    { preset: 'sparks' }, // dropped past cap 4
+  ]);
+  assert.equal(systems.length, WEBGL3D_MAX_PARTICLE_SYSTEMS);
+  assert.equal(systems[0].count, WEBGL3D_MAX_PARTICLES_PER_SYSTEM);
+  assert.equal(systems[0].color, '#FDE047'); // preset fallback on invalid hex8
+  assert.equal(systems[0].secondaryColor, '#FB923C');
+  assert.equal(systems[0].opacity, 1);
+
+  // Seek determinism on pre-allocated Float32Array
+  const seeds = buildDeterministicParticleSeeds(systems[0].count, systems[0].seed);
+  const posA = new Float32Array(systems[0].count * 3);
+  const posB = new Float32Array(systems[0].count * 3);
+  evaluateParticlePositionsInPlace(systems[0], seeds, 1.35, posA);
+  evaluateParticlePositionsInPlace(systems[0], seeds, 2.75, posB);
+  assert.notEqual(posA[1], posB[1]);
+  evaluateParticlePositionsInPlace(systems[0], seeds, 1.35, posB);
+  assert.equal(posA[0], posB[0]);
+  assert.equal(posA[1], posB[1]);
+  assert.equal(posA[2], posB[2]);
+
+  // Single-draw-call THREE.Points runtime handle
+  const disposables: Array<{ dispose: () => void }> = [];
+  const handle = buildParticleSystemHandle(THREE, systems[3], null, null, disposables);
+  assert.ok(handle.points instanceof THREE.Points);
+  handle.update(0.8);
+  assert.equal(disposables.length, 2); // geometry + material
+  for (const d of disposables) d.dispose();
+});
+
+test('Phase 4 trail ribbon, ground footLock, and modular expressionTrack blend deterministically', () => {
+  // Trail ribbon
+  const trailSpec = normalizeWebgl3dTrailRibbon({
+    color: '#38bdf8',
+    opacity: 0.7,
+    width: 0.25,
+    segments: 40, // clamped to 24
+    axis: 'y',
+  });
+  assert.equal(trailSpec.enabled, true);
+  assert.equal(trailSpec.color, '#38BDF8');
+  assert.equal(trailSpec.segments, 24);
+  const disposables: Array<{ dispose: () => void }> = [];
+  const ribbon = buildTrailRibbonHandle(THREE, trailSpec, disposables);
+  assert.ok(ribbon.mesh instanceof THREE.Mesh);
+  for (let i = 0; i <= trailSpec.segments; i++) {
+    ribbon.sampleBuffer[i * 3] = i * 0.1;
+    ribbon.sampleBuffer[i * 3 + 1] = Math.sin(i * 0.2);
+    ribbon.sampleBuffer[i * 3 + 2] = 0;
+  }
+  ribbon.updateFromBuffer(trailSpec.segments + 1);
+  const posAttr = ribbon.mesh.geometry.getAttribute('position');
+  assert.ok(Number.isFinite(posAttr.getX(0)));
+  for (const d of disposables) d.dispose();
+
+  // Ground footLock clamp & pin
+  const clampSpec = normalizeWebgl3dFootLock({ groundY: 0, soleOffset: 0.1, mode: 'clamp' });
+  const flOut = { deltaY: 0, locked: false, flattenTilt: false };
+  evaluateWebgl3dFootLock(clampSpec, -0.25, flOut);
+  assert.equal(flOut.locked, true);
+  assert.ok(Math.abs(flOut.deltaY - 0.35) < 1e-6);
+  assert.equal(flOut.flattenTilt, true);
+
+  evaluateWebgl3dFootLock(clampSpec, 0.5, flOut);
+  assert.equal(flOut.locked, false);
+  assert.equal(flOut.deltaY, 0);
+
+  const pinSpec = normalizeWebgl3dFootLock({ groundY: 0, soleOffset: 0, mode: 'pin', lockThreshold: 0.3 });
+  evaluateWebgl3dFootLock(pinSpec, 0.2, flOut);
+  assert.equal(flOut.locked, true);
+  assert.ok(Math.abs(flOut.deltaY - -0.2) < 1e-6);
+
+  // Modular expressionTrack blending
+  const exprTrack = normalizeWebgl3dExpressionTrack({
+    targets: { eyeLeft: 'eye_l', mouth: 'mouth_m', blush: 'blush_m' },
+    keys: [
+      { t: 0.0, expression: 'happy', weight: 1 },
+      { t: 0.5, expression: 'surprised', weight: 1, blendFrac: 0.2 },
+    ],
+  });
+  assert.equal(exprTrack.enabled, true);
+  const exOut = {
+    scaleXMul: 1,
+    scaleYMul: 1,
+    scaleZMul: 1,
+    posXAdd: 0,
+    posYAdd: 0,
+    rotXRadAdd: 0,
+    rotYRadAdd: 0,
+    rotZRadAdd: 0,
+    emissiveAdd: 0,
+    opacityOverride: null as number | null,
+  };
+  evaluateWebgl3dExpressionDelta(exprTrack, 'mouth', 0.0, exOut);
+  assert.ok(exOut.scaleXMul > 1.15); // happy wide smile
+  evaluateWebgl3dExpressionDelta(exprTrack, 'blush', 0.0, exOut);
+  assert.ok(exOut.opacityOverride !== null && exOut.opacityOverride > 0.4);
+  evaluateWebgl3dExpressionDelta(exprTrack, 'mouth', 0.5, exOut);
+  assert.ok(exOut.scaleYMul > 1.4); // surprised tall mouth
+});
+
+test('Phase 4 validator diagnostics, health stats, and _aiBuilderContract entries work cleanly', () => {
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  const acc = createEmptyWebgl3dHealthStats();
+  validateWebgl3dShotConfig(
+    {
+      particles: [
+        { preset: 'invalid_preset', color: '#FFF', opacity: 3, count: 999 },
+        'sparks',
+        'dust',
+        'embers',
+        'magic', // overflow past 4
+      ],
+      expressionTrack: {
+        defaultExpression: 'bad_mood',
+        keys: [{ t: 0.2, expression: 'worse_mood' }],
+      },
+      meshes: Array.from({ length: WEBGL3D_MAX_TRAIL_RIBBONS + 1 }, (_, i) => ({
+        id: `m${i}`,
+        geometry: 'box',
+        trail: { color: i === 0 ? '#12345678' : '#7DD3FC', opacity: i === 0 ? 5 : 0.6 },
+        ...(i === 0 ? { footLock: { mode: 'hover_invalid' }, expressionRole: 'nose_invalid' } : {}),
+      })),
+    },
+    '$.shots[0].webgl3d',
+    diags,
+    { statsAcc: acc },
+  );
+  assert.equal(acc.hasCapOverflow, true);
+  assert.equal(acc.particleSystemCount, 4);
+  assert.equal(acc.trailRibbonCount, WEBGL3D_MAX_TRAIL_RIBBONS + 1);
+  assert.equal(acc.hasFootLock, true);
+  assert.equal(acc.hasExpressionTrack, true);
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_PARTICLE_PRESET'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_FOOTLOCK_MODE'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_EXPRESSION'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_UNKNOWN_EXPRESSION_ROLE'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_INVALID_HEX6'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_OPACITY_RANGE'));
+
+  const contractWebgl3d = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractWebgl3d.particles3d).includes('THREE.Points'));
+  assert.ok(String(contractWebgl3d.trailRibbon).includes('lengthSec'));
+  assert.ok(String(contractWebgl3d.footLock).includes('groundY'));
+  assert.ok(String(contractWebgl3d.expressionTrack).includes('surprised'));
+});
+
+test('Phase 5A relativeTiming resolves after/with/end anchors with offsets and falls back safely on cycles/missing refs', () => {
+  assert.deepEqual(parseRelativeAnchorExpression('after:shot_1 + 0.2s'), {
+    op: 'after',
+    targetId: 'shot_1',
+    offsetSec: 0.2,
+  });
+  assert.deepEqual(parseRelativeAnchorExpression('after:shot_1 - 0.15s'), {
+    op: 'after',
+    targetId: 'shot_1',
+    offsetSec: -0.15,
+  });
+  assert.deepEqual(parseRelativeAnchorExpression('with:turn_2'), {
+    op: 'with',
+    targetId: 'turn_2',
+    offsetSec: 0,
+  });
+  assert.equal(parseRelativeAnchorExpression('bogus:ref'), null);
+
+  const ok = resolveRelativeTimeline([
+    { id: 'shot_1', durationSec: 3.0 },
+    { id: 'shot_2', durationSec: 2.0, start: 'after:shot_1 + 0.2s' },
+    { id: 'cue_1', durationSec: 1.0, start: 'with:shot_2' },
+    { id: 'cue_2', durationSec: 0.5, end: 'end:shot_2 - 0.1s' },
+  ]);
+  assert.equal(ok.warnings.length, 0);
+  assert.ok(Math.abs(ok.items[1].startSec - 3.2) < 1e-6);
+  assert.ok(Math.abs(ok.items[1].endSec - 5.2) < 1e-6);
+  assert.ok(Math.abs(ok.items[2].startSec - 3.2) < 1e-6);
+  assert.ok(Math.abs(ok.items[3].endSec - 5.1) < 1e-6);
+  assert.ok(Math.abs(ok.items[3].startSec - 4.6) < 1e-6);
+
+  // Cycle, self-ref, and missing ref must never throw and must emit warnings + sequential fallback
+  const bad = resolveRelativeTimeline([
+    { id: 'a', durationSec: 2.0, start: 'after:b' },
+    { id: 'b', durationSec: 2.0, start: 'after:a' },
+    { id: 'c', durationSec: 1.5, start: 'after:c' },
+    { id: 'd', durationSec: 1.0, start: 'after:missing_id' },
+  ]);
+  assert.equal(bad.items.length, 4);
+  assert.ok(bad.warnings.some((w) => w.reason === 'cycle'));
+  assert.ok(bad.warnings.some((w) => w.reason === 'missing_ref'));
+  assert.equal(bad.items[2].usedFallback, true);
+  assert.equal(bad.items[3].usedFallback, true);
+  assert.equal(bad.items[3].startSec, 5.5);
+});
+
+test('Phase 5A structured atWord and wordTriggers normalize Hindi/Hinglish, enforce 16-trigger cap, and preserve strict hex6/opacity', () => {
+  const ctx = {
+    narration: 'अब असली लक्ष्य सामने है, चलो जीतते हैं!',
+    durationSec: 4.0,
+    dialogueTurns: [
+      { id: 'turn_1', text: 'अब असली लक्ष्य सामने है,', startSec: 0, durationSec: 2.0 },
+      { id: 'turn_2', text: 'चलो जीतते हैं!', startSec: 2.0, durationSec: 2.0 },
+    ],
+  };
+
+  // Devanagari word match with punctuation stripped & turnId scoping
+  const tHindi = resolveStructuredAtWordNormalizedT({ turnId: 'turn_1', matchText: 'लक्ष्य' }, ctx);
+  assert.ok(tHindi > 0.15 && tHindi < 0.35, `Expected ~0.2, got ${tHindi}`);
+
+  // Word index + offsetSec clamping
+  const tTurn2 = resolveStructuredAtWordNormalizedT({ turnId: 'turn_2', wordIndex: 1, offsetSec: 0.2 }, ctx);
+  assert.ok(tTurn2 > 0.6 && tTurn2 < 0.8, `Expected ~0.72, got ${tTurn2}`);
+
+  // Word timestamps take priority over text estimation
+  const tExact = resolveStructuredAtWordNormalizedT(
+    { matchText: 'जीतते' },
+    {
+      ...ctx,
+      wordTimestamps: [{ word: 'जीतते!', startSec: 3.0 }],
+    },
+  );
+  assert.ok(Math.abs(tExact - 0.75) < 1e-6);
+
+  // Cap at 16, strict 6-digit hex, and opacity 0..1 clamping
+  const rawTriggers = Array.from({ length: OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT + 4 }, (_, i) => ({
+    id: `t${i}`,
+    atWord: i === 0 ? { turnId: 'turn_1', matchText: 'लक्ष्य' } : 'जीतते',
+    target: i === 0 ? 'character' : i === 1 ? 'camera' : 'particles',
+    targetId: i === 0 ? 'hero_1' : undefined,
+    action: {
+      expression: 'confident',
+      gesture: 'pointing',
+      cameraPunch: i === 1 ? 0.99 : 0.15, // clamped to 0.4
+      particleBurst: true,
+      color: i === 0 ? '#12345678' : '#7dd3fc', // malformed 8-digit hex falls back to #FFFFFF
+      opacity: i === 0 ? 1.8 : 0.6, // clamped to 1
+      durationSec: 0.8,
+    },
+  }));
+  const triggers = normalizeWordTriggers(rawTriggers, ctx);
+  assert.equal(triggers.length, OMNIFLOW_MAX_WORD_TRIGGERS_PER_SHOT);
+  assert.equal(triggers[0].color, '#FFFFFF');
+  assert.equal(triggers[0].opacity, 1);
+  assert.equal(triggers[1].color, '#7DD3FC');
+  assert.equal(triggers[1].cameraPunch, 0.4);
+
+  const evalOut = {
+    cameraPunchAdd: 0,
+    particleBurstActive: false,
+    meshPulseScale: 1,
+    activeExpression: null as string | null,
+    activeGesture: null as string | null,
+    activeSfx: null as string | null,
+  };
+  evaluateWordTriggersInto(triggers, tHindi + 0.05, 4.0, evalOut, {
+    target: 'character',
+    targetId: 'hero_1',
+  });
+  assert.equal(evalOut.activeExpression, 'confident');
+  assert.equal(evalOut.activeGesture, 'pointing');
+});
+
+test('Explicit Numeric Override Rule ensures presets act only as defaults and partial overrides keep sibling preset values', () => {
+  // Helper unit checks
+  assert.equal(pickNumericOverride(0, 5, 10), 0);
+  assert.equal(pickNumericOverride(NaN, 5, 10), 5);
+  assert.equal(resolveWithOverrides({ enabled: true, color: '#AABBCC', opacity: 0.4 }, false), false);
+  assert.deepEqual(mergeNumericOverrides({ scaleX: 1.24, scaleY: 1.15 }, { scaleX: 1.5 }), {
+    scaleX: 1.5,
+    scaleY: 1.15,
+  });
+
+  // 1. mood partial volumetricFog override preserves mood color/near/maxFog!
+  const cfg = normalizeWebgl3dConfig({
+    mood: 'golden_hour',
+    volumetricFog: { density: 0.08 },
+    godRays: { opacity: 0.25 },
+    contactShadow: false,
+    lights: [],
+  });
+  assert.equal(cfg.fogEnabled, true);
+  assert.equal(cfg.fogDensity, 0.08);
+  assert.equal(cfg.fogColor, '#E7A27A'); // preserved from golden_hour mood
+  assert.equal(cfg.fogNear, 14); // preserved from golden_hour mood
+  assert.equal(cfg.fogMax, 0.42); // preserved from golden_hour mood
+  assert.equal(cfg.godRays.opacity, 0.25); // overridden
+  assert.equal(cfg.godRays.count, 3); // preserved from golden_hour mood
+  assert.equal(cfg.contactShadow.enabled, false); // explicit false wins
+  assert.equal(cfg.lights.length, 0); // explicit empty array wins
+
+  // 2. cameraPreset explicit craneLiftY & distance override
+  const cam = normalizeWebgl3dCameraPreset({ preset: 'crane_up', craneLiftY: 7.5, distance: 9 });
+  assert.equal(cam.craneLiftY, 7.5);
+  assert.equal(cam.distance, 9);
+  assert.equal(cam.elevationDeg, 8); // preserved from crane_up
+
+  // 3. quality object explicit numeric overrides with mobile safe clamps
+  const q = normalizeWebgl3dQuality({
+    mode: 'balanced',
+    resolutionScaleCap: 0.99, // clamped to 0.75
+    shadowMapSize: 1024,
+    segmentFactor: 0.65,
+  });
+  assert.equal(q.enabled, true);
+  assert.equal(q.resolutionScaleCap, 0.75);
+  assert.equal(q.shadowMapSize, 1024);
+  assert.equal(q.segmentFactor, 0.65);
+  assert.equal(q.allowShadows, true); // preserved from balanced
+
+  // 4. particles.preset & cameraShake.preset explicit numeric overrides (including 0)
+  const pts = normalizeWebgl3dParticleSystems({ preset: 'embers', gravity: 0, turbulence: 0.2 });
+  assert.equal(pts[0].gravity, 0);
+  assert.equal(pts[0].turbulence, 0.2);
+  assert.equal(pts[0].color, '#F97316'); // preserved from embers
+  const shake = normalizeWebgl3dCameraShake({ preset: 'impact', damping: 0, ampPos: 0.5 });
+  assert.equal(shake.damping, 0);
+  assert.equal(shake.ampPos, 0.5);
+  assert.equal(shake.freq, 14.0); // preserved from impact
+
+  // 5. expressionTrack partial channel merge keeps unmentioned preset keys
+  const expr = normalizeWebgl3dExpressionTrack({
+    keys: [{ t: 0, expression: 'happy', channels: { mouth: { scaleX: 1.5 } } }],
+  });
+  const exOut = {
+    scaleXMul: 1,
+    scaleYMul: 1,
+    scaleZMul: 1,
+    posXAdd: 0,
+    posYAdd: 0,
+    rotXRadAdd: 0,
+    rotYRadAdd: 0,
+    rotZRadAdd: 0,
+    emissiveAdd: 0,
+    opacityOverride: null as number | null,
+  };
+  evaluateWebgl3dExpressionDelta(expr, 'mouth', 0, exOut);
+  assert.ok(Math.abs(exOut.scaleXMul - 1.5) < 1e-5); // explicit override
+  assert.ok(Math.abs(exOut.scaleYMul - 1.15) < 1e-5); // preserved from happy preset!
+});
+
+test('Phase 5A preflight checks stay non-blocking and validate attachTo + wordTriggers + relativeTiming parity', () => {
+  const report = runBlueprintImportPreflight({
+    schemaVersion: 5,
+    shots: [
+      {
+        shotId: 's1',
+        durationSec: 4,
+        start: 'after:s2',
+        narration: 'अब असली लक्ष्य सामने है',
+        characters: [{ characterId: 'hero', x: 0.5, y: 0.8 }],
+        props: [
+          {
+            type: 'sword',
+            attachTo: { characterId: 'hero', socket: 'rightHandSocket', rotateWithLimb: true },
+          },
+        ],
+        wordTriggers: [
+          {
+            atWord: { matchText: 'लक्ष्य' },
+            target: 'character',
+            targetId: 'hero',
+            action: { gesture: 'pointing', color: '#12345678', opacity: 1.5 },
+          },
+        ],
+      },
+      {
+        shotId: 's2',
+        durationSec: 3,
+        start: 'after:s1',
+      },
+    ],
+  });
+  assert.equal(report.blocking, false);
+  assert.ok(report.findings.some((f) => f.code === 'RELATIVE_TIMING_CYCLE'));
+  assert.ok(report.findings.some((f) => f.code === 'WORD_TRIGGER_INVALID_HEX'));
+  assert.ok(report.findings.some((f) => f.code === 'WORD_TRIGGER_OPACITY_RANGE'));
+  const contract = createCompactAiBuilderContract().optionalAddons! as Record<string, Record<string, unknown>>;
+  assert.equal(contract.relativeTiming?.status, 'active');
+  assert.equal(contract.wordTriggers?.status, 'active');
+  assert.ok(String(contract.webgl3d.explicitOverridesRule).includes('resolveWithOverrides') === false);
+  assert.ok(String(contract.webgl3d.explicitOverridesRule).includes('optional defaults'));
+});
+
+test('Phase 5B lathe Catmull-Rom smoothing (<=32 pts) and seam normal welding work deterministically', () => {
+  const coarse: Array<[number, number]> = [
+    [0.1, -0.5],
+    [0.5, 0],
+    [0.2, 0.5],
+    [0.35, 0.8],
+  ];
+  const smoothed = resampleLathePointsCatmullRom(coarse, 999, 32);
+  assert.equal(smoothed.length, 32);
+  assert.ok(Math.abs(smoothed[0][0] - coarse[0][0]) < 1e-6);
+  assert.ok(Math.abs(smoothed[smoothed.length - 1][1] - coarse[coarse.length - 1][1]) < 1e-6);
+  assert.ok(smoothed.every(([r]) => r >= 0 && r <= 20));
+
+  const lathePts = smoothed.map(([r, y]) => new THREE.Vector2(r, y));
+  const segs = 12;
+  const geom = new THREE.LatheGeometry(lathePts, segs, 0, Math.PI * 2);
+  weldLatheSeamNormals(geom, lathePts.length, segs);
+  const nAttr = geom.getAttribute('normal');
+  const rows = lathePts.length;
+  for (let r = 0; r < rows; r++) {
+    const i0 = r;
+    const i1 = segs * rows + r;
+    assert.ok(Math.abs(nAttr.getX(i0) - nAttr.getX(i1)) < 1e-5);
+    assert.ok(Math.abs(nAttr.getY(i0) - nAttr.getY(i1)) < 1e-5);
+    assert.ok(Math.abs(nAttr.getZ(i0) - nAttr.getZ(i1)) < 1e-5);
+  }
+});
+
+test('Phase 5B extrude path2d (M/L/Q/C/Z <=64 pts) and holes[] (<=4 cutouts) build valid geometry', () => {
+  const cmds = parseSvgPath2dCommands('M -1 -1 L 1 -1 Q 1.2 0 1 1 C 0.4 1.3 -0.4 1.3 -1 1 Z');
+  assert.equal(cmds.length, 5);
+  assert.equal(cmds[0].type, 'M');
+  assert.equal(cmds[2].type, 'Q');
+  assert.equal(cmds[3].type, 'C');
+  assert.equal(cmds[4].type, 'Z');
+
+  // Relative lowercase commands & 64-point cap
+  const manyPts = 'M 0 0 ' + Array.from({ length: 100 }, (_, i) => `l 0.05 ${i % 2 === 0 ? 0.05 : -0.05}`).join(' ');
+  const capped = parseSvgPath2dCommands(manyPts);
+  assert.equal(capped.length, WEBGL3D_MAX_EXTRUDE_PATH2D_POINTS);
+
+  // Extrude with arch path2d + 5 holes (clamped to 4) + curveSegments clamped to 12
+  const geom = buildExtrudeGeometry(THREE, {
+    path2d: 'M -1 -1 L 1 -1 L 1 0.4 Q 0 1.4 -1 0.4 Z',
+    holes: Array.from({ length: WEBGL3D_MAX_EXTRUDE_HOLES + 1 }, (_, idx) => {
+      const cx = -0.6 + idx * 0.35;
+      return `M ${cx - 0.08} -0.5 L ${cx + 0.08} -0.5 L ${cx + 0.08} -0.2 L ${cx - 0.08} -0.2 Z`;
+    }),
+    depth: 0.25,
+    curveSegments: 99,
+  });
+  assert.ok(geom.getAttribute('position').count > 0);
+  geom.dispose();
+});
+
+test('Phase 5B canvasMap relief enforces draft 256px cap, bump/roughness overrides, grayscale mapping, and validator checks', () => {
+  // Draft caps 512px -> 256px; balanced/omitted keeps 512px
+  const draftSpec = normalizeWebgl3dCanvasMap(
+    {
+      size: 512,
+      layers: [{ kind: 'rect', w: 1, h: 1, fill: '#FFFFFF' }],
+      maps: {
+        bump: { scale: 0, invert: true }, // explicit 0 must win!
+        roughness: { range: [0.2, 0.8], invert: false },
+      },
+    },
+    { isDraft: true },
+  );
+  assert.equal(draftSpec.size, WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE);
+  assert.equal(draftSpec.bump.enabled, true);
+  assert.equal(draftSpec.bump.scale, 0);
+  assert.equal(draftSpec.bump.invert, true);
+  assert.equal(draftSpec.roughness.enabled, true);
+  assert.deepEqual(draftSpec.roughness.range, [0.2, 0.8]);
+
+  const masterSpec = normalizeWebgl3dCanvasMap({
+    size: 512,
+    layers: [{ kind: 'rect', w: 1, h: 1, fill: '#FFFFFF' }],
+  });
+  assert.equal(masterSpec.size, 512);
+  assert.equal(masterSpec.bump.enabled, false);
+  assert.equal(masterSpec.roughness.enabled, false);
+
+  // Pure grayscale luminance + roughness range + invert test
+  const rgba = new Uint8ClampedArray([
+    0, 0, 0, 255, // black -> minVal (or maxVal when inverted)
+    255, 255, 255, 255, // white -> maxVal (or minVal when inverted)
+  ]);
+  const mapped = deriveGrayscaleReliefBuffer(rgba, { minVal: 0.2, maxVal: 0.8, invert: false });
+  assert.equal(mapped[0], Math.round(0.2 * 255));
+  assert.equal(mapped[4], Math.round(0.8 * 255));
+  const inv = deriveGrayscaleReliefBuffer(rgba, { minVal: 0.2, maxVal: 0.8, invert: true });
+  assert.equal(inv[0], Math.round(0.8 * 255));
+  assert.equal(inv[4], Math.round(0.2 * 255));
+
+  // Validator accepts path2d without outline warning, flags >4 holes & out-of-range relief
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  validateWebgl3dShotConfig(
+    {
+      materials: [
+        {
+          id: 'stone',
+          canvasMap: {
+            size: 512,
+            layers: [{ kind: 'rect', w: 1, h: 1, fill: '#808080' }],
+            maps: { bump: { scale: 0.9 }, roughness: { range: [-0.2, 1.5] } },
+          },
+        },
+      ],
+      meshes: [
+        {
+          id: 'arch',
+          geometry: 'extrude',
+          path2d: 'M -1 0 L 1 0 L 1 1 L -1 1 Z',
+          holes: ['M 0 0 L 0.1 0 L 0.1 0.1 Z', 'M 0 0 L 0.1 0 L 0.1 0.1 Z', 'M 0 0 L 0.1 0 L 0.1 0.1 Z', 'M 0 0 L 0.1 0 L 0.1 0.1 Z', 'M 0 0 L 0.1 0 L 0.1 0.1 Z'],
+        },
+      ],
+    },
+    '$.shots[0].webgl3d',
+    diags,
+  );
+  assert.ok(!diags.some((d) => d.code === 'WEBGL3D_EXTRUDE_OUTLINE'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED' && d.path.endsWith('.holes')));
+  assert.ok(diags.filter((d) => d.code === 'WEBGL3D_RELIEF_RANGE').length === 2);
+
+  const contractW = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractW.lathePlus).includes('weldNormals'));
+  assert.ok(String(contractW.extrudePath2d).includes('path2d'));
+  assert.ok(String(contractW.canvasMapRelief).includes('256px'));
+});
+
+test('Phase 5C normalizeWebgl3dInstances supports explicit array, deterministic scatter, draft cap, and strict #RRGGBB', () => {
+  const explicit = normalizeWebgl3dInstances([
+    { p: [1, 2, 3], r: [0, 45, 0], s: 2, color: '#ffaa00' },
+    { p: [4, 5, 6], s: [1, 2, 3], color: '#FFAA0080' }, // 8-digit hex rejected
+    { p: [7, 8, 9], color: 'red' }, // named color rejected
+  ]);
+  assert.equal(explicit.length, 3);
+  assert.deepEqual(explicit[0].p, [1, 2, 3]);
+  assert.deepEqual(explicit[0].s, [2, 2, 2]);
+  assert.equal(explicit[0].color, '#FFAA00');
+  assert.equal(explicit[1].color, null);
+  assert.equal(explicit[2].color, null);
+
+  // Deterministic scatter with seed & alignY
+  const sA = normalizeWebgl3dInstances({ count: 200, area: [10, 4, 10], seed: 99, minScale: 0.5, maxScale: 1.5, alignY: 0.25 });
+  const sB = normalizeWebgl3dInstances({ count: 200, area: [10, 4, 10], seed: 99, minScale: 0.5, maxScale: 1.5, alignY: 0.25 });
+  assert.equal(sA.length, WEBGL3D_MAX_INSTANCES_PER_MESH);
+  assert.deepEqual(sA, sB);
+  assert.ok(sA.every((item) => item.p[1] === 0.25 && item.s[0] >= 0.5 && item.s[0] <= 1.5));
+
+  // Draft mode caps at 64 instances
+  const sDraft = normalizeWebgl3dInstances({ count: 120, area: [6, 2, 6], seed: 7 }, { isDraft: true });
+  assert.equal(sDraft.length, WEBGL3D_DRAFT_MAX_INSTANCES_PER_MESH);
+  const aDraft = normalizeWebgl3dInstances(
+    Array.from({ length: 100 }, (_, i) => ({ p: [i, 0, 0] as [number, number, number] })),
+    { isDraft: true },
+  );
+  assert.equal(aDraft.length, WEBGL3D_DRAFT_MAX_INSTANCES_PER_MESH);
+});
+
+test('Phase 5C static mergeGroup eligibility and mixed indexed/non-indexed mergeGeometries normalization', () => {
+  assert.equal(
+    isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 'stone', geometry: 'cylinder' }),
+    true,
+  );
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars' }), false); // missing materialId
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', parentId: 'root' }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', kind: 'group' }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', instances: [{ p: [0, 0, 0] }] }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', keyframes: [{ t: 0 }] }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', proceduralMotion: [{ kind: 'bob' }] }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', springFollow: true }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', audioReactive: true }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', clothWave: true }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', waterShader: true }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', footLock: true }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', trail: true }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', expressionTrack: { keys: [] } }), false);
+  assert.equal(isMeshEligibleForStaticMerge({ mergeGroup: 'pillars', materialId: 's', spinDegPerSec: [0, 30, 0] }), false);
+
+  // Merge indexed BoxGeometry + non-indexed PlaneGeometry missing UV/normal
+  const indexed = new THREE.BoxGeometry(1, 1, 1);
+  const nonIndexed = new THREE.PlaneGeometry(2, 2).toNonIndexed();
+  nonIndexed.deleteAttribute('uv');
+  nonIndexed.deleteAttribute('normal');
+  nonIndexed.setAttribute('extraAttr', new THREE.BufferAttribute(new Float32Array(nonIndexed.getAttribute('position').count), 1));
+
+  const gA = normalizeGeometryAttributesForMerge(THREE, indexed, true);
+  const gB = normalizeGeometryAttributesForMerge(THREE, nonIndexed, true);
+  assert.equal(gA.index, null);
+  assert.equal(gB.index, null);
+  assert.ok(gB.getAttribute('uv'));
+  assert.ok(gB.getAttribute('normal'));
+  assert.equal(gB.getAttribute('extraAttr'), undefined);
+
+  const merged = mergeGeometries([gA, gB], false);
+  assert.ok(merged);
+  assert.equal(
+    merged!.getAttribute('position').count,
+    gA.getAttribute('position').count + gB.getAttribute('position').count,
+  );
+  indexed.dispose();
+  nonIndexed.dispose();
+  gA.dispose();
+  gB.dispose();
+  merged!.dispose();
+});
+
+test('Phase 5C 2x2 atlas slot transforms, canvasMap normalization, validator stats, and _aiBuilderContract', () => {
+  const s0 = getAtlasSlotTransform(0);
+  const s1 = getAtlasSlotTransform(1);
+  const s2 = getAtlasSlotTransform(2);
+  const s3 = getAtlasSlotTransform(3);
+  assert.deepEqual(s0, { slot: 0, pxX: 0, pxY: 0, uvOffsetX: 0, uvOffsetY: 0.5, uvRepeatX: 0.5, uvRepeatY: 0.5 });
+  assert.deepEqual(s1, { slot: 1, pxX: WEBGL3D_ATLAS_TILE_SIZE, pxY: 0, uvOffsetX: 0.5, uvOffsetY: 0.5, uvRepeatX: 0.5, uvRepeatY: 0.5 });
+  assert.deepEqual(s2, { slot: 2, pxX: 0, pxY: WEBGL3D_ATLAS_TILE_SIZE, uvOffsetX: 0, uvOffsetY: 0, uvRepeatX: 0.5, uvRepeatY: 0.5 });
+  assert.deepEqual(s3, { slot: 3, pxX: WEBGL3D_ATLAS_TILE_SIZE, pxY: WEBGL3D_ATLAS_TILE_SIZE, uvOffsetX: 0.5, uvOffsetY: 0, uvRepeatX: 0.5, uvRepeatY: 0.5 });
+
+  const cmap = normalizeWebgl3dCanvasMap({
+    atlasId: ' decals ',
+    atlasSlot: 9,
+    layers: [{ kind: 'circle', cx: 0.5, cy: 0.5, r: 0.3, fill: '#FFFFFF' }],
+  });
+  assert.equal(cmap.atlasId, 'decals');
+  assert.equal(cmap.atlasSlot, 3);
+
+  // 4 materials sharing 1 atlasId must count as only 1 canvasMap
+  const stats = createEmptyWebgl3dHealthStats();
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  const atlasMats = [0, 1, 2, 3].map((slot) => ({
+    id: `m_atlas_${slot}`,
+    canvasMap: {
+      atlasId: 'shared_atlas',
+      atlasSlot: slot,
+      layers: [{ kind: 'rect', w: 1, h: 1, fill: '#FFFFFF' }],
+    },
+  }));
+  const tooManySiblings = Array.from({ length: WEBGL3D_MAX_MERGE_GROUP_SIZE + 1 }, (_, i) => ({
+    id: `col_${i}`,
+    geometry: 'cylinder',
+    materialId: 'm_atlas_0',
+    mergeGroup: 'colonnade',
+  }));
+  const instMeshes = Array.from({ length: WEBGL3D_MAX_INSTANCED_MESHES + 1 }, (_, i) => ({
+    id: `inst_${i}`,
+    geometry: 'box',
+    materialId: 'm_atlas_1',
+    instances: i === 0 ? [{ p: [0, 0, 0], color: '#12345678' }] : { count: 16, area: [4, 0, 4] },
+  }));
+  validateWebgl3dShotConfig(
+    {
+      materials: atlasMats,
+      meshes: [...tooManySiblings, ...instMeshes],
+    },
+    '$.shots[0].webgl3d',
+    diags,
+    { statsAcc: stats },
+  );
+  assert.equal(stats.maxCanvasMaps, 1);
+  assert.equal(stats.atlasCount, 1);
+  assert.equal(stats.mergedGroupCount, 1);
+  assert.equal(stats.instancedMeshCount, WEBGL3D_MAX_INSTANCED_MESHES + 1);
+  assert.equal(stats.hasCapOverflow, true);
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED' && d.message.includes('mergeGroup')));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED' && d.message.includes('instancedMesh')));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_INVALID_HEX6' && d.path.includes('instances[0].color')));
+
+  // End-to-end wordTriggerCount accumulation in validateAndAutoFixBlueprint
+  const bpReport = validateAndAutoFixBlueprint({
+    schemaVersion: 5,
+    title: 'Phase 5C Stats Test',
+    shots: [
+      {
+        shotId: 's1',
+        durationSec: 4,
+        engineLayer: 'webgl_3d',
+        wordTriggers: [
+          { atWord: 'boom', target: 'camera', action: { cameraPunch: 0.2 } },
+          { atWord: 'spark', target: 'particles', action: { particleBurst: true } },
+        ],
+        webgl3d: {
+          materials: [atlasMats[0], atlasMats[1]],
+          meshes: [
+            { id: 'a', geometry: 'box', materialId: 'm_atlas_0', mergeGroup: 'g1' },
+            { id: 'b', geometry: 'box', materialId: 'm_atlas_0', mergeGroup: 'g1' },
+            { id: 'c', geometry: 'sphere', materialId: 'm_atlas_1', instances: { count: 8, area: [4, 0, 4] } },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(bpReport.webgl3dStats?.atlasCount, 1);
+  assert.equal(bpReport.webgl3dStats?.maxCanvasMaps, 1);
+  assert.equal(bpReport.webgl3dStats?.mergedGroupCount, 1);
+  assert.equal(bpReport.webgl3dStats?.instancedMeshCount, 1);
+  assert.equal(bpReport.webgl3dStats?.wordTriggerCount, 2);
+
+  const contractW = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractW.instancedMesh).includes('64 on draft'));
+  assert.ok(String(contractW.staticMerge).includes('mergeGroup'));
+  assert.ok(String(contractW.canvasAtlas2x2).includes('atlasSlot'));
+});
+
+test('Phase 6 tubeVariableRadius supports radiusStart/radiusEnd, radiusProfile[], clamping, and exact radial geometry', () => {
+  const pairSpec = normalizeWebgl3dTubeRadiusSpec({ radius: 0.1, radiusStart: 0.4, radiusEnd: 0.05 });
+  assert.equal(pairSpec.hasExplicitProfile, true);
+  assert.equal(sampleTubeRadiusAtU(pairSpec.stops, 0), 0.4);
+  assert.equal(sampleTubeRadiusAtU(pairSpec.stops, 1), 0.05);
+  assert.ok(Math.abs(sampleTubeRadiusAtU(pairSpec.stops, 0.5) - 0.225) < 1e-6);
+
+  // Unsorted {u,r} stops + 16-stop cap
+  const profSpec = normalizeWebgl3dTubeRadiusSpec({
+    radiusProfile: Array.from({ length: 24 }, (_, i) => ({ u: 1 - i / 23, r: 0.02 + i * 0.01 })),
+  });
+  assert.equal(profSpec.stops.length, WEBGL3D_MAX_TUBE_RADIUS_PROFILE);
+  assert.ok(profSpec.stops[0].u <= profSpec.stops[profSpec.stops.length - 1].u);
+
+  // Real straight TubeGeometry along X with swollen midpoint [0.1, 0.5, 0.05]
+  const path: Array<[number, number, number]> = [[0, 0, 0], [1, 0, 0], [2, 0, 0]];
+  const geom = buildTubeGeometry(THREE, {
+    path,
+    tubularSegments: 8,
+    radialSegments: 6,
+    radius: 0.2,
+    radiusProfile: [0.1, 0.5, 0.05],
+  });
+  const pos = geom.getAttribute('position');
+  const ringStride = 7; // radialSegments + 1
+  const meanRingDist = (ti: number, cx: number) => {
+    let sum = 0;
+    for (let ri = 0; ri < 6; ri++) {
+      const idx = ti * ringStride + ri;
+      sum += Math.hypot(pos.getY(idx), pos.getZ(idx), pos.getX(idx) - cx);
+    }
+    return sum / 6;
+  };
+  assert.ok(Math.abs(meanRingDist(0, 0) - 0.1) < 0.02);
+  assert.ok(Math.abs(meanRingDist(4, 1) - 0.5) < 0.03);
+  assert.ok(Math.abs(meanRingDist(8, 2) - 0.05) < 0.02);
+  geom.dispose();
+});
+
+test('Phase 6 clipPlane normalizes vectors, clamps constants/opacity, evaluates keyframes, and honors strict #RRGGBB', () => {
+  const nFallback = normalizeUnitNormal([0, 0, 0], [0, -1, 0]);
+  assert.deepEqual(nFallback, [0, -1, 0]);
+  const nDiag = normalizeUnitNormal([3, 4, 0]);
+  assert.ok(Math.abs(nDiag[0] - 0.6) < 1e-6 && Math.abs(nDiag[1] - 0.8) < 1e-6);
+
+  const planes = normalizeWebgl3dClipPlanes(
+    {
+      normal: [0, 1, 0],
+      constant: 999,
+      helper: { visible: true, color: '#00ffaa80', opacity: 1.8, size: 12 },
+      keyframes: [
+        { t: 1, constant: 4, normal: [1, 0, 0] },
+        { t: 0, constant: -4, normal: [0, 1, 0] },
+      ],
+    },
+    [
+      { normal: [1, 0, 0], constant: 1 },
+      { normal: [0, 0, 1], constant: 2 },
+    ],
+    WEBGL3D_MAX_SCENE_CLIP_PLANES,
+  );
+  assert.equal(planes.length, WEBGL3D_MAX_SCENE_CLIP_PLANES);
+  const single = normalizeWebgl3dClipPlanes(
+    {
+      normal: [0, 1, 0],
+      constant: 999,
+      helper: { visible: true, color: '#00ffaa80', opacity: 1.8, size: 12 },
+      keyframes: [
+        { t: 1, constant: 4, normal: [1, 0, 0] },
+        { t: 0, constant: -4, normal: [0, 1, 0] },
+      ],
+    },
+    undefined,
+  )[0];
+  assert.equal(single.constant, WEBGL3D_MAX_CLIP_CONSTANT);
+  assert.equal(single.helper.color, '#38BDF8'); // 8-digit hex rejected
+  assert.equal(single.helper.opacity, 1);
+  const evalOut = { nx: 0, ny: 0, nz: 0, constant: 0 };
+  evaluateWebgl3dClipPlaneInto(single, 0.5, evalOut);
+  assert.ok(Math.abs(evalOut.constant) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(evalOut.nx, evalOut.ny, evalOut.nz) - 1) < 1e-6);
+});
+
+test('Phase 6 lazyDispose window policy, validator stats, and _aiBuilderContract entries work cleanly', () => {
+  const def = normalizeWebgl3dLazyDispose(undefined);
+  assert.equal(def.enabled, true);
+  assert.equal(def.keepAhead, 1);
+  assert.equal(def.releaseOn2d, true);
+
+  const custom = normalizeWebgl3dLazyDispose({ keepAhead: 99, releaseOn2d: false });
+  assert.equal(custom.keepAhead, 1);
+  assert.equal(custom.releaseOn2d, false);
+
+  // Simulate 100-shot sequence alternating 3D and 2D stretches
+  let releasedCount = 0;
+  let hasMounted = false;
+  for (let i = 0; i < 100; i++) {
+    const is3d = i % 10 < 2;
+    if (is3d) {
+      hasMounted = true;
+    } else if (shouldReleaseWebgl3dOnShotTransition({ hasMountedScene: hasMounted, activeShotIs3d: false, lazyDispose: def })) {
+      hasMounted = false;
+      releasedCount += 1;
+    }
+  }
+  assert.equal(releasedCount, 10);
+  assert.equal(syncWebgl3dShotWindow([], 0).released, false);
+  assert.equal(getWebgl3dGpuWindowStats().activeGpuSceneCount, 0);
+
+  // Validator diagnostics & health stats
+  const stats = createEmptyWebgl3dHealthStats();
+  const diags: Webgl3dValidationDiagnostic[] = [];
+  validateWebgl3dShotConfig(
+    {
+      clipPlanes: [
+        { normal: [0, 0, 0], constant: 120, helper: { color: '#FFFFFF88', opacity: 2 } },
+        { normal: [1, 0, 0], constant: 0 },
+        { normal: [0, 1, 0], constant: 0 },
+      ],
+      meshes: [
+        {
+          id: 'leg',
+          geometry: 'tube',
+          path: [[0, 0, 0], [0.5, 0.2, 0], [1, 0, 0]],
+          radiusStart: 9,
+          radiusProfile: Array.from({ length: 18 }, () => 0.1),
+        },
+      ],
+    },
+    '$.shots[0].webgl3d',
+    diags,
+    { statsAcc: stats },
+  );
+  assert.equal(stats.clipPlaneCount, 3);
+  assert.equal(stats.variableTubeCount, 1);
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_ZERO_CLIP_NORMAL'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CLIP_RANGE'));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_INVALID_HEX6' && d.path.includes('helper.color')));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_OPACITY_RANGE' && d.path.includes('helper.opacity')));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_TUBE_RADIUS_RANGE' && d.path.includes('radiusStart')));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED' && d.path.includes('radiusProfile')));
+  assert.ok(diags.some((d) => d.code === 'WEBGL3D_CAP_EXCEEDED' && d.path.includes('clipPlanes')));
+
+  const contractW = createCompactAiBuilderContract().optionalAddons!.webgl3d as Record<string, unknown>;
+  assert.ok(String(contractW.tubeVariableRadius).includes('radiusProfile'));
+  assert.ok(String(contractW.clipPlane).includes('localClippingEnabled'));
+  assert.ok(String(contractW.lazyDispose).includes('renderLists'));
+});
+
+
 

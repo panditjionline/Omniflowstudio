@@ -17,6 +17,11 @@ import {
   runAddonSafe,
 } from './addons/addonRegistry';
 import {
+  resolveStructuredAtWordNormalizedT,
+  type AtWordSpec,
+  type DialogueTurnTimingLike,
+} from './addons/relativeTimingAndTriggers';
+import {
   applyExtendedCanvasEffects,
   evaluateExtendedKeyframeProps,
   hasExtendedKeyframeProps,
@@ -31,6 +36,7 @@ import {
   ensureWebgl3dPreloadedForShots,
   getWebgl3dFallbackBackgroundHex,
   isWebgl3dShot,
+  resolveWebgl3dHybridSandwich,
 } from './addons/webgl3dLayerAddon';
 import {
   BlueprintDecodedImage,
@@ -16216,6 +16222,7 @@ export interface WordTriggerContext {
   narration?: string;
   durationSec?: number;
   wordTimestamps?: BlueprintWordTimingEntry[];
+  dialogueTurns?: readonly DialogueTurnTimingLike[];
 }
 
 function normalizeTriggerWordToken(raw: string): string {
@@ -16316,6 +16323,44 @@ export function evaluateAtWordOpacity(
 ): number {
   if (typeof atWord !== 'string' || !atWord.trim()) return 1;
   const wordT = resolveAtWordNormalizedT(atWord, ctx);
+  if (wordT <= 0) return 1;
+  const p = Number.isFinite(sceneProgress) ? sceneProgress : 0;
+  if (p < wordT) return 0;
+  const safeDur =
+    typeof ctx?.durationSec === 'number' && Number.isFinite(ctx.durationSec) && ctx.durationSec > 0
+      ? Math.max(0.25, ctx.durationSec)
+      : 4;
+  const fadeNorm = Math.min(1, Math.max(0.001, fadeDurationSec / safeDur));
+  const rawU = Math.max(0, Math.min(1, (p - wordT) / fadeNorm));
+  return 1 - (1 - rawU) * (1 - rawU);
+}
+
+/**
+ * Opt-in Phase 5A helper supporting both legacy string `atWord` and structured
+ * `{ turnId?, wordIndex?, matchText?, offsetSec? }` while preserving legacy string behavior 100%.
+ */
+export function resolveAnyAtWordNormalizedT(
+  atWord: AtWordSpec | undefined,
+  ctx?: WordTriggerContext,
+): number {
+  if (typeof atWord === 'string') {
+    return resolveAtWordNormalizedT(atWord, ctx);
+  }
+  if (!atWord || typeof atWord !== 'object' || Array.isArray(atWord)) return 0;
+  return resolveStructuredAtWordNormalizedT(atWord, ctx);
+}
+
+export function evaluateAnyAtWordOpacity(
+  atWord: AtWordSpec | undefined,
+  sceneProgress: number,
+  ctx?: WordTriggerContext,
+  fadeDurationSec = 0.25,
+): number {
+  if (typeof atWord === 'string') {
+    return evaluateAtWordOpacity(atWord, sceneProgress, ctx, fadeDurationSec);
+  }
+  if (!atWord || typeof atWord !== 'object' || Array.isArray(atWord)) return 1;
+  const wordT = resolveStructuredAtWordNormalizedT(atWord, ctx);
   if (wordT <= 0) return 1;
   const p = Number.isFinite(sceneProgress) ? sceneProgress : 0;
   if (p < wordT) return 0;
@@ -19845,7 +19890,7 @@ function drawClampedCustomShapes(
       Math.abs((s.h ?? 0) * scaleY) >= clipRect[3] * 0.88;
     const transitionShapeAlpha = isFullBleedBackdropRect ? 1 : fgFade;
     const atWordAlphaMul = s.atWord
-      ? evaluateAtWordOpacity(s.atWord, sceneProgress, wordTriggerCtx)
+      ? evaluateAnyAtWordOpacity(s.atWord as AtWordSpec, sceneProgress, wordTriggerCtx)
       : 1;
     const effectiveShapeAlpha = kfOpacity * mot.alphaMul * transitionShapeAlpha * atWordAlphaMul;
     if (effectiveShapeAlpha <= 0.01) {
@@ -43005,27 +43050,6 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       webgl3dAudioOpenness = Math.max(webgl3dAudioOpenness, driverState.energyPulse * 0.6);
     }
   }
-  const webgl3dActive =
-    isWebgl3dShot(shot) &&
-    runAddonSafe(
-      'webgl3dLayerAddon',
-      () =>
-        drawWebgl3dLayerIfReady(ctx, {
-          shot,
-          width,
-          height,
-          globalSec,
-          sceneProgress,
-          durationSec: shot.durationSec,
-          orbitDeg: camFrame.orbitDeg,
-          pitchDeg: camFrame.pitchDeg,
-          rollDeg: camFrame.rollDeg,
-          audioLevel: webgl3dAudioLevel,
-          audioOpenness: webgl3dAudioOpenness,
-          audioWidth: webgl3dAudioWidth,
-        }),
-      false,
-    ) === true;
   const resolveWebgl3dRimColor = (targetShot: BlueprintShotSpec): string => {
     const raw3d = targetShot as {
       webgl3d?: { lights?: Array<{ color?: unknown }> };
@@ -43039,32 +43063,105 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     }
     return '#E2E8F0';
   };
-  if (isWebgl3dShot(shot) && !webgl3dActive && bg === 'blank_canvas' && !shot.canvasBaseColor) {
-    ctx.save();
-    ctx.fillStyle = getWebgl3dFallbackBackgroundHex(shot);
-    ctx.fillRect(0, 0, width, height);
-    ctx.restore();
-    bgLighting = { rimColor: resolveWebgl3dRimColor(shot), isDaylight: false };
-  } else {
-    bgLighting = webgl3dActive
-      ? { rimColor: resolveWebgl3dRimColor(shot), isDaylight: false }
-      : renderCachedStaticBackgroundStage(ctx, {
-          key: staticBgBakeKey,
-          width,
-          height,
-          cam: {
-            stageScale: camFrame.stageScale,
-            bgScale: camFrame.bgScale,
-            offsetX: camFrame.offsetX,
-            offsetY: camFrame.offsetY,
+  const webgl3dSandwich = isWebgl3dShot(shot) ? resolveWebgl3dHybridSandwich(shot) : null;
+  if (webgl3dSandwich?.enabled) {
+    // Opt-in True Hybrid 2D+3D Layer Sandwich:
+    // 1) 2D sky/background stage FIRST
+    bgLighting = renderCachedStaticBackgroundStage(ctx, {
+      key: staticBgBakeKey,
+      width,
+      height,
+      cam: {
+        stageScale: camFrame.stageScale,
+        bgScale: camFrame.bgScale,
+        offsetX: camFrame.offsetX,
+        offsetY: camFrame.offsetY,
+        orbitDeg: camFrame.orbitDeg,
+        pitchDeg: camFrame.pitchDeg,
+        rotationRad: camFrame.rotationRad,
+        dofBlurPx: camFrame.dofBlurBgPx,
+      },
+      enabled: staticBgBakeEligible,
+      drawBg: renderBgStage,
+    });
+    // 2) Transparent 3D mid-layer SECOND over the 2D sky
+    const webgl3dSandwichActive =
+      runAddonSafe(
+        'webgl3dLayerAddon',
+        () =>
+          drawWebgl3dLayerIfReady(ctx, {
+            shot,
+            width,
+            height,
+            globalSec,
+            sceneProgress,
+            durationSec: shot.durationSec,
             orbitDeg: camFrame.orbitDeg,
             pitchDeg: camFrame.pitchDeg,
-            rotationRad: camFrame.rotationRad,
-            dofBlurPx: camFrame.dofBlurBgPx,
-          },
-          enabled: staticBgBakeEligible,
-          drawBg: renderBgStage,
-        });
+            rollDeg: camFrame.rollDeg,
+            audioLevel: webgl3dAudioLevel,
+            audioOpenness: webgl3dAudioOpenness,
+            audioWidth: webgl3dAudioWidth,
+            transparentOverride: true,
+          }),
+        false,
+      ) === true;
+    // 3) 2D characters, props, foreground shapes & captions draw THIRD strictly in front
+    if (webgl3dSandwichActive) {
+      bgLighting = {
+        rimColor: resolveWebgl3dRimColor(shot),
+        isDaylight: bgLighting.isDaylight,
+      };
+    }
+  } else {
+    const webgl3dActive =
+      isWebgl3dShot(shot) &&
+      runAddonSafe(
+        'webgl3dLayerAddon',
+        () =>
+          drawWebgl3dLayerIfReady(ctx, {
+            shot,
+            width,
+            height,
+            globalSec,
+            sceneProgress,
+            durationSec: shot.durationSec,
+            orbitDeg: camFrame.orbitDeg,
+            pitchDeg: camFrame.pitchDeg,
+            rollDeg: camFrame.rollDeg,
+            audioLevel: webgl3dAudioLevel,
+            audioOpenness: webgl3dAudioOpenness,
+            audioWidth: webgl3dAudioWidth,
+          }),
+        false,
+      ) === true;
+    if (isWebgl3dShot(shot) && !webgl3dActive && bg === 'blank_canvas' && !shot.canvasBaseColor) {
+      ctx.save();
+      ctx.fillStyle = getWebgl3dFallbackBackgroundHex(shot);
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+      bgLighting = { rimColor: resolveWebgl3dRimColor(shot), isDaylight: false };
+    } else {
+      bgLighting = webgl3dActive
+        ? { rimColor: resolveWebgl3dRimColor(shot), isDaylight: false }
+        : renderCachedStaticBackgroundStage(ctx, {
+            key: staticBgBakeKey,
+            width,
+            height,
+            cam: {
+              stageScale: camFrame.stageScale,
+              bgScale: camFrame.bgScale,
+              offsetX: camFrame.offsetX,
+              offsetY: camFrame.offsetY,
+              orbitDeg: camFrame.orbitDeg,
+              pitchDeg: camFrame.pitchDeg,
+              rotationRad: camFrame.rotationRad,
+              dofBlurPx: camFrame.dofBlurBgPx,
+            },
+            enabled: staticBgBakeEligible,
+            drawBg: renderBgStage,
+          });
+    }
   }
   bgVolumetricOpts.rimColor = bgLighting.rimColor;
   bgVolumetricOpts.isDaylight = bgLighting.isDaylight;
@@ -44296,14 +44393,18 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       if (pKfState.shadowBlur !== undefined) propRuntimeShadowBlur = pKfState.shadowBlur;
       if (pKfState.clipProgress !== undefined) propRuntimeClipProgress = pKfState.clipProgress;
     }
-    if (typeof prop.atWord === 'string' && prop.atWord.trim()) {
-      const propAtWordMul = evaluateAtWordOpacity(prop.atWord, sceneProgress, {
+    if (
+      (typeof prop.atWord === 'string' && prop.atWord.trim()) ||
+      (prop.atWord && typeof prop.atWord === 'object' && !Array.isArray(prop.atWord))
+    ) {
+      const propAtWordMul = evaluateAnyAtWordOpacity(prop.atWord as AtWordSpec, sceneProgress, {
         narration: shot.narration,
         durationSec:
           typeof shot.durationSec === 'number' && Number.isFinite(shot.durationSec) && shot.durationSec > 0
             ? shot.durationSec
             : 4.5,
         wordTimestamps: shot.wordTimestamps,
+        dialogueTurns: shot.dialogueTurns as readonly DialogueTurnTimingLike[] | undefined,
       });
       propRuntimeOpacity = (propRuntimeOpacity ?? 1) * propAtWordMul;
     }

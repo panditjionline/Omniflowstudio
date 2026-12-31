@@ -1,5 +1,9 @@
 import { ArrayBufferTarget, Muxer, StreamTarget } from 'mp4-muxer';
-import { ensureWebgl3dPreloadedForShots } from './addons/webgl3dLayerAddon';
+import {
+  disposeWebgl3dAddon,
+  ensureWebgl3dPreloadedForShots,
+  syncWebgl3dShotWindow,
+} from './addons/webgl3dLayerAddon';
 import { CreatorBrandProfile, VisualPresetId } from '../data/creatorPresets';
 import { ChunkedStreamMp4Buffer, computeExportSegments } from './segmentedMp4Concat';
 import {
@@ -4003,6 +4007,10 @@ export async function exportBrowserNativeMp4(
       // Ensure active shot is decoded and kick off background preload for next shot
       const activeLoad = loadSceneImageIfNeeded(activeShotIdx);
       const bpWindowLoad = preloadBlueprintShotWindow(storyboard, activeShotIdx, { awaitActive });
+      syncWebgl3dShotWindow(
+        storyboard.scenes?.map((sc) => sc?.customAnim?.blueprintShot),
+        activeShotIdx,
+      );
       if (activeShotIdx + 1 < rawScenes.length) {
         void loadSceneImageIfNeeded(activeShotIdx + 1);
       }
@@ -5162,6 +5170,7 @@ export async function exportBrowserNativeMp4(
   } finally {
     // Release any remaining decoded scene bitmaps, static background caches, video decoders, canvas backing store, and WebGL 3D resources
     disposeDigitalHuman3dRenderer();
+    disposeWebgl3dAddon();
     clearStaticBackgroundCache();
     for (const img of sceneImages.values()) {
       try {

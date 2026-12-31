@@ -1984,6 +1984,8 @@ export interface BlueprintAssetLibrary {
   media?: Record<string, string | { dataUri?: string; svg?: string; url?: string }>;
   /** Optional Google Font declarations loaded automatically on demand */
   fonts?: Record<string, string | { family: string; url?: string }>;
+  /** Optional reusable WebGL3D model/rig templates referenced by `webgl3d.meshes[].assetRef` */
+  models3d?: Record<string, { materials?: unknown[]; meshes?: unknown[]; defaultAction?: string; actions?: Record<string, unknown> }>;
 }
 
 export interface BlueprintShotCustomOverride {
@@ -2087,6 +2089,8 @@ export interface BlueprintShotLightSpec {
 }
 
 export interface BlueprintShotSpec {
+  /** Optional explicit shot identifier used for declarative `relativeTiming` anchors (e.g. `shot_1`, `shot_2`). */
+  shotId?: string;
   narration: string;
   /** Optional per-word audio timing entries used by `atWord` element triggers (falls back to word-index proportion) */
   wordTimestamps?: BlueprintWordTimingEntry[];

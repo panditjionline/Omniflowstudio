@@ -8,10 +8,18 @@
  */
 
 import type * as ThreeNS from 'three';
+import {
+  clampNumeric,
+  isFiniteNumber,
+  pickNumericOverride,
+  resolveWithOverrides,
+  sanitizeStrictHex6,
+} from './overrideResolver';
 
 export const WEBGL3D_MAX_CANVAS_MAPS = 8;
 export const WEBGL3D_MIN_CANVAS_TEX_SIZE = 128;
 export const WEBGL3D_MAX_CANVAS_TEX_SIZE = 512;
+export const WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE = 256;
 export const WEBGL3D_MAX_CANVAS_LAYERS = 48;
 
 export interface Webgl3dCanvasGradientStop {
@@ -66,6 +74,35 @@ export interface Webgl3dCanvasMapLayer {
   opacity?: number;
 }
 
+export interface Webgl3dCanvasBumpMapSpec {
+  enabled?: boolean;
+  scale?: number;
+  invert?: boolean;
+}
+
+export interface Webgl3dCanvasRoughnessMapSpec {
+  enabled?: boolean;
+  range?: [number, number];
+  invert?: boolean;
+}
+
+export interface Webgl3dCanvasMapReliefSpec {
+  bump?: boolean | Webgl3dCanvasBumpMapSpec;
+  roughness?: boolean | Webgl3dCanvasRoughnessMapSpec;
+}
+
+export interface NormalizedWebgl3dCanvasBumpMap {
+  enabled: boolean;
+  scale: number;
+  invert: boolean;
+}
+
+export interface NormalizedWebgl3dCanvasRoughnessMap {
+  enabled: boolean;
+  range: [number, number];
+  invert: boolean;
+}
+
 export interface Webgl3dCanvasMapSpec {
   enabled?: boolean;
   size?: number;
@@ -74,6 +111,11 @@ export interface Webgl3dCanvasMapSpec {
   transparent?: boolean;
   repeat?: number | [number, number];
   layers?: Webgl3dCanvasMapLayer[];
+  maps?: Webgl3dCanvasMapReliefSpec;
+  bumpLayers?: Webgl3dCanvasMapLayer[];
+  roughnessLayers?: Webgl3dCanvasMapLayer[];
+  atlasId?: string;
+  atlasSlot?: 0 | 1 | 2 | 3 | number;
 }
 
 export interface NormalizedWebgl3dCanvasMap {
@@ -84,6 +126,12 @@ export interface NormalizedWebgl3dCanvasMap {
   transparent: boolean;
   repeat: [number, number];
   layers: Webgl3dCanvasMapLayer[];
+  bump: NormalizedWebgl3dCanvasBumpMap;
+  roughness: NormalizedWebgl3dCanvasRoughnessMap;
+  bumpLayers: Webgl3dCanvasMapLayer[];
+  roughnessLayers: Webgl3dCanvasMapLayer[];
+  atlasId: string | null;
+  atlasSlot: 0 | 1 | 2 | 3;
 }
 
 const HEX_6_RE = /^#[0-9a-fA-F]{6}$/;
@@ -105,7 +153,14 @@ function sanitizeHex(raw: unknown, fallback: string): string {
 
 export function normalizeWebgl3dCanvasMap(
   raw: Webgl3dCanvasMapSpec | undefined,
+  opts?: { isDraft?: boolean },
 ): NormalizedWebgl3dCanvasMap {
+  const emptyBump: NormalizedWebgl3dCanvasBumpMap = { enabled: false, scale: 0.04, invert: false };
+  const emptyRough: NormalizedWebgl3dCanvasRoughnessMap = {
+    enabled: false,
+    range: [0.25, 0.9],
+    invert: false,
+  };
   if (!raw || typeof raw !== 'object') {
     return {
       enabled: false,
@@ -115,26 +170,84 @@ export function normalizeWebgl3dCanvasMap(
       transparent: false,
       repeat: [1, 1],
       layers: [],
+      bump: emptyBump,
+      roughness: emptyRough,
+      bumpLayers: [],
+      roughnessLayers: [],
+      atlasId: null,
+      atlasSlot: 0,
     };
   }
   const layers = Array.isArray(raw.layers) ? raw.layers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS) : [];
+  const bumpLayers = Array.isArray(raw.bumpLayers)
+    ? raw.bumpLayers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS)
+    : [];
+  const roughnessLayers = Array.isArray(raw.roughnessLayers)
+    ? raw.roughnessLayers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS)
+    : [];
+
   const enabled = raw.enabled !== false && layers.length > 0;
-  const rawSize = isFiniteNum(raw.size) ? raw.size : 256;
+  const maxTexSize = opts?.isDraft ? WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE : WEBGL3D_MAX_CANVAS_TEX_SIZE;
+  const rawSize = isFiniteNumber(raw.size) ? raw.size : 256;
   const pow2 = rawSize >= 384 ? 512 : rawSize >= 192 ? 256 : 128;
-  const size = clamp(pow2, WEBGL3D_MIN_CANVAS_TEX_SIZE, WEBGL3D_MAX_CANVAS_TEX_SIZE);
+  const size = clampNumeric(pow2, WEBGL3D_MIN_CANVAS_TEX_SIZE, maxTexSize);
   const coordSpace = raw.coordSpace === 'pixel' ? 'pixel' : 'normalized';
-  const bg = typeof raw.backgroundColor === 'string' && HEX_6_RE.test(raw.backgroundColor.trim())
-    ? raw.backgroundColor.trim().toUpperCase()
-    : null;
+  const bg =
+    typeof raw.backgroundColor === 'string' && HEX_6_RE.test(raw.backgroundColor.trim())
+      ? sanitizeStrictHex6(raw.backgroundColor, '#000000')
+      : null;
   const transparent = raw.transparent === true || bg === null;
   const repX = Array.isArray(raw.repeat)
-    ? clamp(isFiniteNum(raw.repeat[0]) ? raw.repeat[0] : 1, 0.25, 16)
-    : isFiniteNum(raw.repeat)
-      ? clamp(raw.repeat, 0.25, 16)
+    ? clampNumeric(isFiniteNumber(raw.repeat[0]) ? raw.repeat[0] : 1, 0.25, 16)
+    : isFiniteNumber(raw.repeat)
+      ? clampNumeric(raw.repeat, 0.25, 16)
       : 1;
   const repY = Array.isArray(raw.repeat)
-    ? clamp(isFiniteNum(raw.repeat[1]) ? raw.repeat[1] : repX, 0.25, 16)
+    ? clampNumeric(isFiniteNumber(raw.repeat[1]) ? raw.repeat[1] : repX, 0.25, 16)
     : repX;
+
+  const resolvedBump = resolveWithOverrides<Record<string, any>>(
+    { enabled: bumpLayers.length > 0 || (raw.maps?.bump !== undefined && raw.maps.bump !== false), scale: 0.04, invert: false },
+    raw.maps?.bump as boolean | Record<string, any> | undefined,
+    { numericKeys: ['scale'] },
+  );
+  const bumpObj = resolvedBump && typeof resolvedBump === 'object' ? resolvedBump : null;
+  const bump: NormalizedWebgl3dCanvasBumpMap = {
+    enabled:
+      resolvedBump === true ||
+      (Boolean(bumpObj) && bumpObj!.enabled !== false),
+    scale: clampNumeric(pickNumericOverride(bumpObj?.scale, 0.04, 0.04), 0, 0.15),
+    invert: bumpObj?.invert === true,
+  };
+
+  const resolvedRough = resolveWithOverrides<Record<string, any>>(
+    { enabled: roughnessLayers.length > 0 || (raw.maps?.roughness !== undefined && raw.maps.roughness !== false), range: [0.25, 0.9], invert: false },
+    raw.maps?.roughness as boolean | Record<string, any> | undefined,
+  );
+  const roughObj = resolvedRough && typeof resolvedRough === 'object' ? resolvedRough : null;
+  const rawRange = Array.isArray(roughObj?.range) ? roughObj!.range : null;
+  const rMin = clampNumeric(
+    pickNumericOverride(rawRange?.[0], 0.25, 0.25),
+    0,
+    1,
+  );
+  const rMax = clampNumeric(
+    pickNumericOverride(rawRange?.[1], 0.9, 0.9),
+    0,
+    1,
+  );
+  const roughness: NormalizedWebgl3dCanvasRoughnessMap = {
+    enabled:
+      resolvedRough === true ||
+      (Boolean(roughObj) && roughObj!.enabled !== false),
+    range: rMin <= rMax ? [rMin, rMax] : [rMax, rMin],
+    invert: roughObj?.invert === true,
+  };
+
+  const atlasId =
+    typeof raw.atlasId === 'string' && raw.atlasId.trim() ? raw.atlasId.trim() : null;
+  const rawAtlasSlot = isFiniteNumber(raw.atlasSlot) ? Math.round(raw.atlasSlot) : 0;
+  const atlasSlot = clampNumeric(rawAtlasSlot, 0, 3) as 0 | 1 | 2 | 3;
 
   return {
     enabled,
@@ -144,6 +257,12 @@ export function normalizeWebgl3dCanvasMap(
     transparent,
     repeat: [repX, repY],
     layers,
+    bump,
+    roughness,
+    bumpLayers,
+    roughnessLayers,
+    atlasId,
+    atlasSlot,
   };
 }
 
@@ -375,3 +494,198 @@ export function buildProceduralCanvasTexture(
   disposables.push(tex);
   return tex;
 }
+
+/**
+ * Pure TS luminance-to-grayscale relief converter (safe for Node unit testing).
+ * Converts RGBA pixels to opaque grayscale bytes mapped into `[minVal, maxVal]` with optional inversion.
+ */
+export function deriveGrayscaleReliefBuffer(
+  rgba: Uint8ClampedArray,
+  opts?: { minVal?: number; maxVal?: number; invert?: boolean },
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba.length);
+  const minV = clampNumeric(isFiniteNumber(opts?.minVal) ? opts!.minVal! : 0, 0, 1);
+  const maxV = clampNumeric(isFiniteNumber(opts?.maxVal) ? opts!.maxVal! : 1, 0, 1);
+  const span = maxV - minV;
+  const invert = opts?.invert === true;
+
+  for (let i = 0; i < rgba.length; i += 4) {
+    const alpha = rgba[i + 3] / 255;
+    let lum = (0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]) / 255;
+    lum *= alpha;
+    if (invert) lum = 1 - lum;
+    const mapped = Math.round((minV + lum * span) * 255);
+    out[i] = mapped;
+    out[i + 1] = mapped;
+    out[i + 2] = mapped;
+    out[i + 3] = 255;
+  }
+  return out;
+}
+
+export interface ProceduralCanvasTextureSet {
+  map: ThreeNS.CanvasTexture | null;
+  bumpMap?: ThreeNS.CanvasTexture;
+  roughnessMap?: ThreeNS.CanvasTexture;
+}
+
+function finalizeLinearCanvasTexture(
+  THREE: typeof ThreeNS,
+  canvas: HTMLCanvasElement,
+  repeat: [number, number],
+  maxAnisotropy: number,
+  disposables: Array<{ dispose: () => void }>,
+): ThreeNS.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  if (repeat[0] !== 1 || repeat[1] !== 1) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeat[0], repeat[1]);
+  }
+  tex.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
+  tex.needsUpdate = true;
+  disposables.push(tex);
+  return tex;
+}
+
+/**
+ * Builds albedo `CanvasTexture` plus opt-in offscreen `bumpMap` / `roughnessMap` ONCE at rebuildScene().
+ * When `maps` / `bumpLayers` / `roughnessLayers` are omitted, zero extra canvases are allocated.
+ */
+export function buildProceduralCanvasTextureSet(
+  THREE: typeof ThreeNS,
+  spec: NormalizedWebgl3dCanvasMap,
+  maxAnisotropy: number,
+  disposables: Array<{ dispose: () => void }>,
+): ProceduralCanvasTextureSet {
+  if (!spec.enabled || typeof document === 'undefined') {
+    return { map: null };
+  }
+
+  const cvs = document.createElement('canvas');
+  cvs.width = spec.size;
+  cvs.height = spec.size;
+  const cctx = cvs.getContext('2d');
+  if (!cctx) return { map: null };
+  renderCanvasMapToContext(cctx, spec);
+
+  const map = new THREE.CanvasTexture(cvs);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.ClampToEdgeWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  if (spec.repeat[0] !== 1 || spec.repeat[1] !== 1) {
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(spec.repeat[0], spec.repeat[1]);
+  }
+  map.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
+  map.needsUpdate = true;
+  disposables.push(map);
+
+  const result: ProceduralCanvasTextureSet = { map };
+  const needBump = spec.bump.enabled;
+  const needRough = spec.roughness.enabled;
+  if (!needBump && !needRough) return result;
+
+  let albedoPixels: Uint8ClampedArray | null = null;
+  const readAlbedoPixels = () => {
+    if (!albedoPixels) {
+      try {
+        albedoPixels = cctx.getImageData(0, 0, spec.size, spec.size).data;
+      } catch {
+        albedoPixels = null;
+      }
+    }
+    return albedoPixels;
+  };
+
+  if (needBump) {
+    const bCvs = document.createElement('canvas');
+    bCvs.width = spec.size;
+    bCvs.height = spec.size;
+    const bCtx = bCvs.getContext('2d');
+    if (bCtx) {
+      if (spec.bumpLayers.length > 0) {
+        renderCanvasMapToContext(bCtx, {
+          ...spec,
+          backgroundColor: '#808080',
+          transparent: false,
+          layers: spec.bumpLayers,
+        });
+        if (spec.bump.invert) {
+          try {
+            const img = bCtx.getImageData(0, 0, spec.size, spec.size);
+            const inv = deriveGrayscaleReliefBuffer(img.data, { minVal: 0, maxVal: 1, invert: true });
+            img.data.set(inv);
+            bCtx.putImageData(img, 0, 0);
+          } catch {
+            // keep rendered grayscale canvas if getImageData blocked
+          }
+        }
+        result.bumpMap = finalizeLinearCanvasTexture(THREE, bCvs, spec.repeat, maxAnisotropy, disposables);
+      } else {
+        const px = readAlbedoPixels();
+        if (px) {
+          const out = deriveGrayscaleReliefBuffer(px, {
+            minVal: 0,
+            maxVal: 1,
+            invert: spec.bump.invert,
+          });
+          const img = bCtx.createImageData(spec.size, spec.size);
+          img.data.set(out);
+          bCtx.putImageData(img, 0, 0);
+          result.bumpMap = finalizeLinearCanvasTexture(THREE, bCvs, spec.repeat, maxAnisotropy, disposables);
+        }
+      }
+    }
+  }
+
+  if (needRough) {
+    const rCvs = document.createElement('canvas');
+    rCvs.width = spec.size;
+    rCvs.height = spec.size;
+    const rCtx = rCvs.getContext('2d');
+    if (rCtx) {
+      if (spec.roughnessLayers.length > 0) {
+        renderCanvasMapToContext(rCtx, {
+          ...spec,
+          backgroundColor: '#808080',
+          transparent: false,
+          layers: spec.roughnessLayers,
+        });
+        try {
+          const img = rCtx.getImageData(0, 0, spec.size, spec.size);
+          const mapped = deriveGrayscaleReliefBuffer(img.data, {
+            minVal: spec.roughness.range[0],
+            maxVal: spec.roughness.range[1],
+            invert: spec.roughness.invert,
+          });
+          img.data.set(mapped);
+          rCtx.putImageData(img, 0, 0);
+        } catch {
+          // keep rendered grayscale canvas if getImageData blocked
+        }
+        result.roughnessMap = finalizeLinearCanvasTexture(THREE, rCvs, spec.repeat, maxAnisotropy, disposables);
+      } else {
+        const px = readAlbedoPixels();
+        if (px) {
+          const out = deriveGrayscaleReliefBuffer(px, {
+            minVal: spec.roughness.range[0],
+            maxVal: spec.roughness.range[1],
+            invert: spec.roughness.invert,
+          });
+          const img = rCtx.createImageData(spec.size, spec.size);
+          img.data.set(out);
+          rCtx.putImageData(img, 0, 0);
+          result.roughnessMap = finalizeLinearCanvasTexture(THREE, rCvs, spec.repeat, maxAnisotropy, disposables);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+

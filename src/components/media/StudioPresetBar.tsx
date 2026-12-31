@@ -20,7 +20,10 @@ import {
 } from '../../services/cinemaStyleStore';
 import type { ProBlueprintCompilerConfig } from '../../services/localScriptBlueprintCompiler';
 import type { RenderAspectRatio } from '../../services/mp4DirectorService';
-import { buildUniversalAiDirectorPrompt } from '../../services/parametricSynthesisEngine';
+import {
+  buildUniversalAiDirectorPrompt,
+  type AiBuilderPromptMode,
+} from '../../services/parametricSynthesisEngine';
 import { trackEvent } from '../../services/analytics';
 import {
   UniversalFileImporterBar,
@@ -61,6 +64,7 @@ export function StudioPresetBar({
 }: StudioPresetBarProps) {
   const fullFileInputRef = useRef<HTMLInputElement | null>(null);
   const styleOnlyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [promptMode, setPromptMode] = useState<AiBuilderPromptMode>('full');
   const [toast, setToast] = useState<{
     kind: 'success' | 'error';
     message: string;
@@ -181,7 +185,7 @@ export function StudioPresetBar({
   };
 
   const handleCopyAiDirectorPrompt = async () => {
-    const promptText = buildUniversalAiDirectorPrompt();
+    const promptText = buildUniversalAiDirectorPrompt(promptMode);
     let copied = false;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -209,10 +213,18 @@ export function StudioPresetBar({
       }
     }
 
+    const modeLabelMap: Record<AiBuilderPromptMode, string> = {
+      full: 'Full',
+      '2d': '2D',
+      '25d': '2.5D',
+      '3d': '3D',
+      hybrid: 'Hybrid',
+    };
+
     setToast({
       kind: copied ? 'success' : 'error',
       message: copied
-        ? 'Copied v5 AI Director Prompt to clipboard! Paste it into ChatGPT, Gemini, or Claude with your story idea to generate a ready-to-render custom JSON.'
+        ? `Copied v5 AI Director Prompt (${modeLabelMap[promptMode]}) to clipboard! Paste it into ChatGPT, Gemini, or Claude with your script to generate a fresh custom JSON.`
         : 'Clipboard access was blocked by the browser. Please allow clipboard permissions and try copying again.',
     });
   };
@@ -268,16 +280,47 @@ export function StudioPresetBar({
           <span className="hidden sm:inline">Upload Blueprint JSON</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => void handleCopyAiDirectorPrompt()}
-          title="Copy the lightweight v5 AI Director Prompt for ChatGPT, Gemini, or Claude to generate unique custom JSONs in one message"
-          className="inline-flex min-h-[36px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-violet-500/45 bg-violet-500/14 px-2.5 text-[11px] font-semibold text-violet-100 whitespace-nowrap transition-colors hover:border-violet-400/75 hover:bg-violet-500/24 sm:min-h-[40px] sm:w-auto sm:justify-start sm:px-3.5 sm:text-xs"
-        >
-          <Copy className="h-3.5 w-3.5 shrink-0 text-violet-300" />
-          <span className="truncate sm:hidden">AI Prompt</span>
-          <span className="hidden sm:inline">Copy AI Director Prompt</span>
-        </button>
+        <div className="col-span-2 inline-flex min-h-[36px] w-full items-center overflow-hidden rounded-xl border border-violet-500/45 bg-violet-500/14 sm:col-span-1 sm:min-h-[40px] sm:w-auto">
+          <button
+            type="button"
+            onClick={() => void handleCopyAiDirectorPrompt()}
+            title="Copy the v5 AI Director Prompt for ChatGPT, Gemini, or Claude to generate fresh custom JSONs in one message"
+            className="inline-flex h-full flex-1 shrink-0 items-center justify-center gap-1.5 px-2.5 text-[11px] font-semibold text-violet-100 whitespace-nowrap transition-colors hover:bg-violet-500/24 sm:flex-none sm:justify-start sm:px-3 sm:text-xs"
+          >
+            <Copy className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+            <span className="truncate sm:hidden">AI Prompt</span>
+            <span className="hidden sm:inline">Copy AI Director Prompt</span>
+          </button>
+          <div
+            role="group"
+            aria-label="AI prompt engine mode"
+            className="flex h-full shrink-0 items-center border-l border-violet-500/35 bg-zinc-950/55 px-0.5"
+          >
+            {(
+              [
+                ['full', 'Full'],
+                ['2d', '2D'],
+                ['25d', '2.5D'],
+                ['3d', '3D'],
+                ['hybrid', 'Hybrid'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setPromptMode(value)}
+                aria-pressed={promptMode === value}
+                className={`rounded-md px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                  promptMode === value
+                    ? 'bg-violet-500/35 text-white'
+                    : 'text-violet-200/75 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <button
           type="button"

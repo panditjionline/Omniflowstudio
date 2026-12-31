@@ -55,40 +55,27 @@ function createNoopCtx(): CanvasRenderingContext2D {
   } as unknown as CanvasRenderingContext2D;
 }
 
-test('buildUniversalAiDirectorPrompt includes 2-step Q&A, v4.4 schema, SEO pack, 18 Type->Theme pairs, and placement rules', () => {
+test('buildUniversalAiDirectorPrompt uses custom-first omniflow-master-blueprint-v5, Dynamic Visual Brief, Engine-Mode selector, Explicit Numeric Overrides, and zero legacy template bias', () => {
   const prompt = buildUniversalAiDirectorPrompt();
-  assert.ok(prompt.includes('"schemaVersion": "4.4"') || prompt.includes('v4.4'));
+  assert.ok(prompt.includes('omniflow-master-blueprint-v5'));
   assert.ok(prompt.includes('STEP 1'));
   assert.ok(prompt.includes('STEP 2'));
+  assert.ok(prompt.includes('Dynamic Visual Brief'));
+  assert.ok(prompt.includes('ENGINE-MODE SELECTOR'));
+  assert.ok(prompt.includes('Explicit Numeric Overrides'));
   assert.ok(prompt.includes('omniflow_blueprint.json'));
   assert.ok(prompt.includes('YouTube/Reels SEO Pack'));
-  assert.ok(prompt.includes('holding'));
-  assert.ok(prompt.includes('emotion'));
-  assert.ok(prompt.includes('zoom_dissolve'));
-  assert.ok(prompt.includes('audioMood'));
-  assert.ok(prompt.includes('horses'));
-  assert.ok(prompt.includes('crowd'));
-  for (const theme of [
-    'golden_rath',
-    'royal_chariot',
-    'modern_car',
-    'celestial_bow',
-    'wooden_longbow',
-    'royal_sword',
-    'katana',
-    'spear',
-    'royal_gold_throne',
-    'wooden_seat',
-    'stone_altar',
-    'bamboo_flute',
-    'conch_shankh',
-    'sitar',
-    'war_drum',
-    'banyan',
-    'pine',
-    'ashram_grove',
-  ]) {
-    assert.ok(prompt.includes(theme), `prompt must document Type->Theme "${theme}"`);
+  assert.ok(prompt.includes('#RRGGBB'));
+  assert.ok(prompt.includes('relativeTiming'));
+  assert.ok(prompt.includes('wordTriggers'));
+  assert.ok(prompt.includes('tubeVariableRadius'));
+  assert.ok(prompt.includes('clipPlane'));
+  assert.ok(prompt.includes('instancedMesh'));
+  assert.ok(prompt.includes('extrudePath2d'));
+  assert.ok(prompt.includes('canvasAtlas2x2'));
+  assert.ok(prompt.includes('lazyDispose'));
+  for (const leaked of ['Arjuna', 'golden_rath', 'celestial_bow', 'aurora_story_stage', 'story_guide', 'golden_compass_orb', '"schemaVersion": "4.4"']) {
+    assert.ok(!prompt.includes(leaked), `prompt must NOT leak legacy template motif "${leaked}"`);
   }
 });
 

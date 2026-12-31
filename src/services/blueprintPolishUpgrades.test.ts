@@ -1744,11 +1744,11 @@ test('Sample Master Blueprint v5.1 aligns 100% with _aiBuilderContract v5.1, val
   assert.equal(contract?.version, 'omniflow-ai-contract-v5.1');
   assert.equal(sample.language, 'hi');
   assert.ok(sample.seo && sample.seo.title.includes('[Sample') && sample.seo.hashtags.length > 0);
-  assert.ok(sample.assetLibrary?.backgrounds?.aurora_story_stage);
-  assert.ok(sample.assetLibrary?.characters?.story_guide);
-  assert.ok(sample.assetLibrary?.characters?.mentor_neha);
-  assert.ok(sample.assetLibrary?.props?.golden_compass_orb);
-  assert.ok(sample.assetLibrary?.props?.focus_beacon_prism);
+  assert.ok(sample.assetLibrary?.backgrounds?.main_stage_01);
+  assert.ok(sample.assetLibrary?.characters?.speaker_a);
+  assert.ok(sample.assetLibrary?.characters?.speaker_b);
+  assert.ok(sample.assetLibrary?.props?.topic_prop_01);
+  assert.ok(sample.assetLibrary?.props?.topic_prop_02);
   assert.ok(sample.assetLibrary?.media?.studio_emblem);
   assert.ok(sample.assetLibrary?.fonts?.display && sample.assetLibrary?.fonts?.body);
 
@@ -1790,8 +1790,8 @@ test('Sample Master Blueprint v5.1 aligns 100% with _aiBuilderContract v5.1, val
     }
   }
   assert.equal(shots[0].dialogueTurns?.length, 2);
-  assert.equal(shots[0].dialogueTurns?.[0]?.voiceProfile, undefined, 'dialogueTurns[0] must inherit voiceProfile from assetLibrary.characters.story_guide');
-  assert.equal(shots[0].dialogueTurns?.[1]?.voiceProfile, undefined, 'dialogueTurns[1] must inherit voiceProfile from assetLibrary.characters.mentor_neha');
+  assert.equal(shots[0].dialogueTurns?.[0]?.voiceProfile, undefined, 'dialogueTurns[0] must inherit voiceProfile from assetLibrary.characters.speaker_a');
+  assert.equal(shots[0].dialogueTurns?.[1]?.voiceProfile, undefined, 'dialogueTurns[1] must inherit voiceProfile from assetLibrary.characters.speaker_b');
   assert.equal(shots[0].ambientEffect, 'sun_dust');
   assert.equal(shots[2].ambientEffect, 'sparks');
   assert.ok(Array.isArray(shots[2].particleEmitters) && shots[2].particleEmitters.length === 1);
@@ -1817,12 +1817,12 @@ test('Sample Master Blueprint v5.1 aligns 100% with _aiBuilderContract v5.1, val
   assert.equal(parsed45.preset?.seo?.title, sample.seo?.title);
   assert.ok(parsed45.preset?.assetLibrary?.fonts);
   const resolvedShot1 = parsed45.preset?.shots?.[0];
-  assert.equal(resolvedShot1?.characters?.[0]?.name, 'Aarav');
+  assert.equal(resolvedShot1?.characters?.[0]?.name, 'Speaker A');
   assert.equal(resolvedShot1?.characters?.[0]?.voiceProfile, 'male_deep');
   assert.equal(resolvedShot1?.characters?.[0]?.style, 'custom');
   const resolvedShot2 = parsed45.preset?.shots?.[1];
-  assert.equal(resolvedShot2?.speaker, 'female', 'Omitted shot.speaker must auto-infer from resolved mentor_neha assetRef');
-  assert.equal(resolvedShot2?.characters?.[0]?.name, 'Neha');
+  assert.equal(resolvedShot2?.speaker, 'female', 'Omitted shot.speaker must auto-infer from resolved speaker_b assetRef');
+  assert.equal(resolvedShot2?.characters?.[0]?.name, 'Speaker B');
   assert.equal(resolvedShot2?.characters?.[0]?.voiceProfile, 'female_warm');
   assert.equal(resolvedShot2?.characters?.[0]?.style, 'custom');
   assert.equal(resolvedShot2?.characters?.[0]?.characterPreset, undefined);
@@ -1830,7 +1830,7 @@ test('Sample Master Blueprint v5.1 aligns 100% with _aiBuilderContract v5.1, val
   assert.equal(resolvedShot2?.sfx, 'whoosh');
   const resolvedShot3 = parsed45.preset?.shots?.[2];
   assert.equal(resolvedShot3?.speaker, 'male');
-  assert.equal(resolvedShot3?.characters?.[0]?.name, 'Aarav');
+  assert.equal(resolvedShot3?.characters?.[0]?.name, 'Speaker A');
   assert.equal(resolvedShot3?.characters?.[0]?.voiceProfile, 'male_deep');
   assert.equal(resolvedShot3?.ambientEffect, 'sparks');
   assert.equal(resolvedShot3?.particleEmitters?.[0]?.shape, 'spark');
@@ -3393,9 +3393,9 @@ test('51. Zero-preset Sample Blueprint & _aiBuilderContract enforce custom blank
       assert.equal(prop.type, 'custom', 'Sample props must use custom vector artwork instead of preset prop types');
     }
   }
-  assert.equal(sample.assetLibrary?.characters?.story_guide?.style, 'custom');
-  assert.equal(sample.assetLibrary?.characters?.mentor_neha?.style, 'custom');
-  assert.equal(sample.assetLibrary?.characters?.mentor_neha?.characterPreset, undefined);
+  assert.equal(sample.assetLibrary?.characters?.speaker_a?.style, 'custom');
+  assert.equal(sample.assetLibrary?.characters?.speaker_b?.style, 'custom');
+  assert.equal(sample.assetLibrary?.characters?.speaker_b?.characterPreset, undefined);
 
   // Contract rules cover PASS 1B/2/3 standards
   const joinedRules = contract.coreRules.join(' ');
