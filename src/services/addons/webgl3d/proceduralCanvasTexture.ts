@@ -15,12 +15,84 @@ import {
   resolveWithOverrides,
   sanitizeStrictHex6,
 } from './overrideResolver';
+import {
+  createAudioDriveEvalScratch,
+  evaluateAudioDriveTracksInto,
+  normalizeWebgl3dAudioDrive,
+  type AudioDriveEnvelopes,
+  type NormalizedAudioDrive,
+  type Webgl3dAudioDriveSpec,
+} from './audioDriveHelper';
 
 export const WEBGL3D_MAX_CANVAS_MAPS = 8;
 export const WEBGL3D_MIN_CANVAS_TEX_SIZE = 128;
 export const WEBGL3D_MAX_CANVAS_TEX_SIZE = 512;
+export const WEBGL3D_ULTRA_MAX_CANVAS_TEX_SIZE = 1024;
 export const WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE = 256;
 export const WEBGL3D_MAX_CANVAS_LAYERS = 48;
+export const WEBGL3D_MAX_CANVAS_STATES = 16;
+export const WEBGL3D_DEFAULT_ANIMATED_CANVAS_FPS_CAP = 24;
+export const WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_DRAFT = 0;
+export const WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_BALANCED = 2;
+export const WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_MASTER = 4;
+export const WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_ULTRA = 8;
+
+/**
+ * Resolves the active animated `canvasMap` cap per quality tier:
+ * - `draft`: 0 (falls back to frame-0 static texture)
+ * - `balanced` / default: 2
+ * - `master`: 4
+ * - `ultra` (GPU): 8 (demotes to balanced `2` on software GL)
+ */
+export function resolveWebgl3dAnimatedCanvasMapCap(
+  qualityMode?: string | null,
+  isSoftwareGl = false,
+): number {
+  const q = typeof qualityMode === 'string' ? qualityMode.trim().toLowerCase() : 'balanced';
+  if (q === 'draft') return WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_DRAFT;
+  if (q === 'ultra') {
+    return isSoftwareGl
+      ? WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_BALANCED
+      : WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_ULTRA;
+  }
+  if (q === 'master') return WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_MASTER;
+  return WEBGL3D_MAX_ANIMATED_CANVAS_MAPS_BALANCED;
+}
+
+export interface Webgl3dCanvasMapLayerKeyframe {
+  t?: number;
+  atSec?: number;
+  x?: number;
+  y?: number;
+  cx?: number;
+  cy?: number;
+  w?: number;
+  h?: number;
+  r?: number;
+  rx?: number;
+  ry?: number;
+  rotationDeg?: number;
+  opacity?: number;
+  fill?: string;
+  color?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  startDeg?: number;
+  endDeg?: number;
+  easing?: 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'step';
+}
+
+export interface Webgl3dCanvasMapStateKeyframe {
+  t?: number;
+  atSec?: number;
+  state: string | number;
+}
+
+export interface NormalizedCanvasMapStateKeyframe {
+  t: number | null;
+  atSec: number | null;
+  state: string | number;
+}
 
 export interface Webgl3dCanvasGradientStop {
   offset: number;
@@ -67,11 +139,14 @@ export interface Webgl3dCanvasMapLayer {
   fontWeight?: string;
   align?: CanvasTextAlign;
   fill?: string;
+  color?: string;
   fillGradient?: Webgl3dCanvasGradientSpec;
   stroke?: string;
   strokeWidth?: number;
   lineCap?: CanvasLineCap;
   opacity?: number;
+  keyframes?: Webgl3dCanvasMapLayerKeyframe[];
+  audioDrive?: Webgl3dAudioDriveSpec | Webgl3dAudioDriveSpec[];
 }
 
 export interface Webgl3dCanvasBumpMapSpec {
@@ -117,6 +192,16 @@ export interface Webgl3dCanvasMapSpec {
   roughnessLayers?: Webgl3dCanvasMapLayer[];
   atlasId?: string;
   atlasSlot?: 0 | 1 | 2 | 3 | number;
+  /** Opt-in animated canvas texture (default OFF -> 100% static, zero per-frame redraws). */
+  animated?: boolean;
+  /** Max texture redraw rate for animated `canvasMap` (default 24 fps, clamped 1..60). */
+  fpsCap?: number;
+  /** Optional named state layers map for crisp expressions / HUD / flipbook swaps. */
+  states?: Record<string, Webgl3dCanvasMapLayer[]>;
+  /** Optional deterministic step-hold keyframes switching between named `states`. */
+  stateKeyframes?: Webgl3dCanvasMapStateKeyframe[];
+  /** Optional audioDrive tracks targeting `stateIndex` or layer transforms. */
+  audioDrive?: Webgl3dAudioDriveSpec | Webgl3dAudioDriveSpec[];
 }
 
 export interface NormalizedWebgl3dCanvasMap {
@@ -134,6 +219,14 @@ export interface NormalizedWebgl3dCanvasMap {
   roughnessLayers: Webgl3dCanvasMapLayer[];
   atlasId: string | null;
   atlasSlot: 0 | 1 | 2 | 3;
+  animated: boolean;
+  fpsCap: number;
+  stateNames: string[];
+  states: Record<string, Webgl3dCanvasMapLayer[]>;
+  stateKeyframes: NormalizedCanvasMapStateKeyframe[];
+  hasLayerKeyframes: boolean;
+  audioDrive: NormalizedAudioDrive[];
+  hasAudioDrive: boolean;
 }
 
 const HEX_6_RE = /^#[0-9a-fA-F]{6}$/;
@@ -155,7 +248,7 @@ function sanitizeHex(raw: unknown, fallback: string): string {
 
 export function normalizeWebgl3dCanvasMap(
   raw: Webgl3dCanvasMapSpec | undefined,
-  opts?: { isDraft?: boolean },
+  opts?: { isDraft?: boolean; maxTexSize?: number },
 ): NormalizedWebgl3dCanvasMap {
   const emptyBump: NormalizedWebgl3dCanvasBumpMap = { enabled: false, scale: 0.04, invert: false };
   const emptyRough: NormalizedWebgl3dCanvasRoughnessMap = {
@@ -179,20 +272,94 @@ export function normalizeWebgl3dCanvasMap(
       roughnessLayers: [],
       atlasId: null,
       atlasSlot: 0,
+      animated: false,
+      fpsCap: WEBGL3D_DEFAULT_ANIMATED_CANVAS_FPS_CAP,
+      stateNames: [],
+      states: {},
+      stateKeyframes: [],
+      hasLayerKeyframes: false,
+      audioDrive: [],
+      hasAudioDrive: false,
     };
   }
-  const layers = Array.isArray(raw.layers) ? raw.layers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS) : [];
+  const normalizeCanvasLayer = (layer: Webgl3dCanvasMapLayer): Webgl3dCanvasMapLayer => {
+    if (!layer || typeof layer !== 'object') return layer;
+    if (layer.fill === undefined && typeof layer.color === 'string' && layer.color.trim()) {
+      return { ...layer, fill: layer.color.trim() };
+    }
+    return layer;
+  };
+  const layers = Array.isArray(raw.layers)
+    ? raw.layers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS).map(normalizeCanvasLayer)
+    : [];
   const bumpLayers = Array.isArray(raw.bumpLayers)
-    ? raw.bumpLayers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS)
+    ? raw.bumpLayers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS).map(normalizeCanvasLayer)
     : [];
   const roughnessLayers = Array.isArray(raw.roughnessLayers)
-    ? raw.roughnessLayers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS)
+    ? raw.roughnessLayers.slice(0, WEBGL3D_MAX_CANVAS_LAYERS).map(normalizeCanvasLayer)
     : [];
 
-  const enabled = raw.enabled !== false && layers.length > 0;
-  const maxTexSize = opts?.isDraft ? WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE : WEBGL3D_MAX_CANVAS_TEX_SIZE;
+  const states: Record<string, Webgl3dCanvasMapLayer[]> = {};
+  const stateNames: string[] = [];
+  if (raw.states && typeof raw.states === 'object' && !Array.isArray(raw.states)) {
+    const keys = Object.keys(raw.states);
+    for (let ki = 0; ki < keys.length && stateNames.length < WEBGL3D_MAX_CANVAS_STATES; ki++) {
+      const k = keys[ki].trim();
+      if (!k) continue;
+      const arr = raw.states[keys[ki]];
+      if (!Array.isArray(arr)) continue;
+      states[k] = arr.slice(0, WEBGL3D_MAX_CANVAS_LAYERS).map(normalizeCanvasLayer);
+      stateNames.push(k);
+    }
+  }
+  const stateKeyframes: NormalizedCanvasMapStateKeyframe[] = [];
+  if (Array.isArray(raw.stateKeyframes)) {
+    for (let si = 0; si < Math.min(raw.stateKeyframes.length, 64); si++) {
+      const sk = raw.stateKeyframes[si];
+      if (!sk || typeof sk !== 'object') continue;
+      const stateVal =
+        typeof sk.state === 'string' && sk.state.trim()
+          ? sk.state.trim()
+          : isFiniteNumber(sk.state)
+            ? Math.max(0, Math.round(sk.state))
+            : null;
+      if (stateVal === null) continue;
+      stateKeyframes.push({
+        t: isFiniteNumber(sk.t) ? clamp(sk.t, 0, 1) : null,
+        atSec: isFiniteNumber(sk.atSec) ? Math.max(0, sk.atSec) : null,
+        state: stateVal,
+      });
+    }
+    stateKeyframes.sort((a, b) => {
+      if (a.atSec !== null && b.atSec !== null) return a.atSec - b.atSec;
+      return (a.t ?? 0) - (b.t ?? 0);
+    });
+  }
+  const hasLayerKeyframes =
+    layers.some((l) => Array.isArray(l?.keyframes) && l.keyframes.length > 0) ||
+    stateNames.some((n) => states[n].some((l) => Array.isArray(l?.keyframes) && l.keyframes.length > 0));
+  const audioDrive = normalizeWebgl3dAudioDrive(raw.audioDrive);
+  const hasLayerAudioDrive =
+    layers.some((l) => Boolean(l?.audioDrive)) ||
+    stateNames.some((n) => states[n].some((l) => Boolean(l?.audioDrive)));
+  const hasAudioDrive = audioDrive.length > 0 || hasLayerAudioDrive;
+  const animated = raw.animated === true;
+  const fpsCap = clampNumeric(
+    isFiniteNumber(raw.fpsCap) ? Math.round(raw.fpsCap) : WEBGL3D_DEFAULT_ANIMATED_CANVAS_FPS_CAP,
+    1,
+    60,
+  );
+
+  const hasRenderableState = stateNames.some((n) => states[n].length > 0);
+  const enabled = raw.enabled !== false && (layers.length > 0 || hasRenderableState);
+  const maxTexSize =
+    typeof opts?.maxTexSize === 'number' && Number.isFinite(opts.maxTexSize) && opts.maxTexSize >= WEBGL3D_MIN_CANVAS_TEX_SIZE
+      ? Math.min(WEBGL3D_ULTRA_MAX_CANVAS_TEX_SIZE, Math.round(opts.maxTexSize))
+      : opts?.isDraft
+        ? WEBGL3D_DRAFT_MAX_CANVAS_TEX_SIZE
+        : WEBGL3D_MAX_CANVAS_TEX_SIZE;
   const rawSize = isFiniteNumber(raw.size) ? raw.size : 256;
-  const pow2 = rawSize >= 384 ? 512 : rawSize >= 192 ? 256 : 128;
+  const pow2 = rawSize >= 768 ? 1024 : rawSize >= 384 ? 512 : rawSize >= 192 ? 256 : 128;
   const size = clampNumeric(pow2, WEBGL3D_MIN_CANVAS_TEX_SIZE, maxTexSize);
   const coordSpace = raw.coordSpace === 'pixel' ? 'pixel' : 'normalized';
   const bg =
@@ -271,6 +438,14 @@ export function normalizeWebgl3dCanvasMap(
     roughnessLayers,
     atlasId,
     atlasSlot,
+    animated,
+    fpsCap,
+    stateNames,
+    states,
+    stateKeyframes,
+    hasLayerKeyframes,
+    audioDrive,
+    hasAudioDrive,
   };
 }
 
@@ -322,8 +497,14 @@ function buildFillStyle(
     }
     return grad;
   }
-  if (typeof layer.fill === 'string' && HEX_6_RE.test(layer.fill.trim())) {
-    return layer.fill.trim().toUpperCase();
+  const rawFill =
+    typeof layer.fill === 'string' && HEX_6_RE.test(layer.fill.trim())
+      ? layer.fill
+      : typeof layer.color === 'string' && HEX_6_RE.test(layer.color.trim())
+        ? layer.color
+        : null;
+  if (rawFill) {
+    return rawFill.trim().toUpperCase();
   }
   return null;
 }
@@ -579,6 +760,8 @@ export interface ProceduralCanvasTextureSet {
   map: ThreeNS.CanvasTexture | null;
   bumpMap?: ThreeNS.CanvasTexture;
   roughnessMap?: ThreeNS.CanvasTexture;
+  canvas?: HTMLCanvasElement;
+  ctx?: CanvasRenderingContext2D;
 }
 
 function finalizeLinearCanvasTexture(
@@ -637,7 +820,9 @@ export function buildProceduralCanvasTextureSet(
   map.needsUpdate = true;
   disposables.push(map);
 
-  const result: ProceduralCanvasTextureSet = { map };
+  const result: ProceduralCanvasTextureSet = spec.animated
+    ? { map, canvas: cvs, ctx: cctx }
+    : { map };
   const needBump = spec.bump.enabled;
   const needRough = spec.roughness.enabled;
   if (!needBump && !needRough) return result;
@@ -740,4 +925,323 @@ export function buildProceduralCanvasTextureSet(
 
   return result;
 }
+
+// ---------- Batch 5: Opt-In Animated `canvasMap` Pure Evaluators & Dirty-Check Renderer ----------
+
+function evalCanvasEasing(u: number, easing?: string): number {
+  const t = clamp(u, 0, 1);
+  switch (easing) {
+    case 'step':
+      return t >= 1 ? 1 : 0;
+    case 'easeIn':
+      return t * t;
+    case 'easeOut':
+      return 1 - (1 - t) * (1 - t);
+    case 'easeInOut':
+      return t * t * (3 - 2 * t);
+    case 'linear':
+    default:
+      return t;
+  }
+}
+
+const ANIM_NUMERIC_LAYER_KEYS = [
+  'x',
+  'y',
+  'cx',
+  'cy',
+  'w',
+  'h',
+  'r',
+  'rx',
+  'ry',
+  'rotationDeg',
+  'opacity',
+  'strokeWidth',
+  'startDeg',
+  'endDeg',
+] as const;
+
+export function evaluateCanvasMapStateAtTime(
+  spec: NormalizedWebgl3dCanvasMap,
+  tSec: number,
+  shotProgress: number,
+  explicitStateIdx?: number | null,
+): { stateIndex: number; stateName: string | null; layers: Webgl3dCanvasMapLayer[] } {
+  const stateCount = spec.stateNames.length;
+  if (stateCount === 0) {
+    return { stateIndex: 0, stateName: null, layers: spec.layers };
+  }
+  let idx = 0;
+  if (isFiniteNum(explicitStateIdx)) {
+    idx = clamp(Math.round(explicitStateIdx), 0, stateCount - 1);
+  } else if (spec.stateKeyframes.length > 0) {
+    const safeT = clamp(isFiniteNum(shotProgress) ? shotProgress : 0, 0, 1);
+    const safeSec = Math.max(0, isFiniteNum(tSec) ? tSec : 0);
+    let chosen: string | number | null = null;
+    for (let i = 0; i < spec.stateKeyframes.length; i++) {
+      const kf = spec.stateKeyframes[i];
+      const hit = kf.atSec !== null ? safeSec + 1e-6 >= kf.atSec : safeT + 1e-6 >= (kf.t ?? 0);
+      if (hit) {
+        chosen = kf.state;
+      } else {
+        break;
+      }
+    }
+    if (typeof chosen === 'number') {
+      idx = clamp(Math.round(chosen), 0, stateCount - 1);
+    } else if (typeof chosen === 'string') {
+      const found = spec.stateNames.indexOf(chosen);
+      idx = found >= 0 ? found : 0;
+    }
+  }
+  const stateName = spec.stateNames[idx] ?? null;
+  const stateLayers = stateName ? spec.states[stateName] : null;
+  return {
+    stateIndex: idx,
+    stateName,
+    layers: stateLayers && stateLayers.length > 0 ? stateLayers : spec.layers,
+  };
+}
+
+export function evaluateCanvasMapLayerAtTime(
+  layer: Webgl3dCanvasMapLayer,
+  tSec: number,
+  shotProgress: number,
+): Webgl3dCanvasMapLayer {
+  const kfs = layer.keyframes;
+  if (!Array.isArray(kfs) || kfs.length === 0) return layer;
+
+  const safeT = clamp(isFiniteNum(shotProgress) ? shotProgress : 0, 0, 1);
+  const safeSec = Math.max(0, isFiniteNum(tSec) ? tSec : 0);
+  const useSec = kfs.some((k) => isFiniteNum(k?.atSec));
+  const query = useSec ? safeSec : safeT;
+
+  let prevIdx = 0;
+  let nextIdx = 0;
+  let prevTime = -Infinity;
+  let nextTime = Infinity;
+  for (let i = 0; i < kfs.length; i++) {
+    const k = kfs[i];
+    if (!k || typeof k !== 'object') continue;
+    const kt = useSec ? (isFiniteNum(k.atSec) ? k.atSec : 0) : clamp(isFiniteNum(k.t) ? k.t : 0, 0, 1);
+    if (kt <= query + 1e-6 && kt >= prevTime) {
+      prevTime = kt;
+      prevIdx = i;
+    }
+    if (kt >= query - 1e-6 && kt < nextTime) {
+      nextTime = kt;
+      nextIdx = i;
+    }
+  }
+  const kA = kfs[prevTime === -Infinity ? nextIdx : prevIdx];
+  const kB = kfs[nextTime === Infinity ? prevIdx : nextIdx];
+  if (!kA && !kB) return layer;
+
+  const tA = prevTime === -Infinity ? nextTime : prevTime;
+  const tB = nextTime === Infinity ? prevTime : nextTime;
+  const span = tB - tA;
+  const u = span > 1e-6 ? evalCanvasEasing((query - tA) / span, kB?.easing ?? kA?.easing) : 0;
+
+  const out: Webgl3dCanvasMapLayer = { ...layer };
+  const outRec = out as unknown as Record<string, unknown>;
+  const kARec = (kA ?? {}) as Record<string, unknown>;
+  const kBRec = (kB ?? {}) as Record<string, unknown>;
+  for (let ki = 0; ki < ANIM_NUMERIC_LAYER_KEYS.length; ki++) {
+    const key = ANIM_NUMERIC_LAYER_KEYS[ki];
+    const vA = isFiniteNum(kARec[key]) ? (kARec[key] as number) : undefined;
+    const vB = isFiniteNum(kBRec[key]) ? (kBRec[key] as number) : undefined;
+    if (vA !== undefined && vB !== undefined) {
+      outRec[key] = vA + (vB - vA) * u;
+    } else if (vA !== undefined) {
+      outRec[key] = vA;
+    } else if (vB !== undefined) {
+      outRec[key] = vB;
+    }
+  }
+  const kAFill = typeof kA?.fill === 'string' ? kA.fill : typeof kA?.color === 'string' ? kA.color : undefined;
+  const kBFill = typeof kB?.fill === 'string' ? kB.fill : typeof kB?.color === 'string' ? kB.color : undefined;
+  if (kAFill !== undefined || kBFill !== undefined) {
+    const resolvedFill = u >= 0.5 && kBFill !== undefined ? kBFill : (kAFill ?? kBFill);
+    out.fill = resolvedFill;
+    out.color = resolvedFill;
+  }
+  if (typeof kA?.stroke === 'string' || typeof kB?.stroke === 'string') {
+    out.stroke = u >= 0.5 && typeof kB?.stroke === 'string' ? kB.stroke : (kA?.stroke ?? kB?.stroke);
+  }
+  return out;
+}
+
+export interface AnimatedCanvasMapHandle {
+  spec: NormalizedWebgl3dCanvasMap;
+  canvas: HTMLCanvasElement | { width: number; height: number };
+  ctx: CanvasRenderingContext2D;
+  texture: { needsUpdate: boolean; dispose?: () => void };
+  lastFrameKey: string;
+  renderCount: number;
+  uploadCount: number;
+  ownerObject?: unknown;
+}
+
+export function computeAnimatedCanvasMapFrameKey(
+  spec: NormalizedWebgl3dCanvasMap,
+  tSec: number,
+  stateIdx: number,
+  audioQuantized?: string,
+  shotProgress?: number,
+): string {
+  const safeSec = Math.max(0, isFiniteNum(tSec) ? tSec : 0);
+  const fps = clamp(isFiniteNum(spec.fpsCap) ? spec.fpsCap : WEBGL3D_DEFAULT_ANIMATED_CANVAS_FPS_CAP, 1, 60);
+  const frameIdx = Math.floor(safeSec * fps + 1e-6);
+  const pQ =
+    spec.hasLayerKeyframes && isFiniteNum(shotProgress)
+      ? Math.floor(clamp(shotProgress, 0, 1) * fps + 1e-6)
+      : -1;
+  return `${frameIdx}|${stateIdx}|${pQ}|${audioQuantized ?? ''}`;
+}
+
+/**
+ * Deterministically renders an opt-in animated `canvasMap` at `(tSec, shotProgress, stateIdx)`.
+ * Skips redraw and `texture.needsUpdate = true` completely when the quantized frame key
+ * (time bucket @ `fpsCap`, active state index, and quantized audioDrive values) is unchanged.
+ * Returns `true` iff a redraw + GPU upload was scheduled.
+ */
+export function renderAnimatedCanvasMapAtTime(
+  handle: AnimatedCanvasMapHandle,
+  tSec: number,
+  shotProgress: number,
+  stateIdxOverride?: number | null,
+  audioOpts?: { envelopes?: AudioDriveEnvelopes | null; fallbackVoiceLevel?: number },
+): boolean {
+  const spec = handle.spec;
+  if (!spec.enabled || !spec.animated) return false;
+
+  const safeSec = Math.max(0, isFiniteNum(tSec) ? tSec : 0);
+  const safeProg = clamp(isFiniteNum(shotProgress) ? shotProgress : 0, 0, 1);
+
+  let resolvedStateOverride = stateIdxOverride ?? null;
+  let audioQ = '';
+  const mapAudioScratch = spec.audioDrive.length > 0 ? createAudioDriveEvalScratch() : null;
+  if (mapAudioScratch) {
+    evaluateAudioDriveTracksInto(
+      spec.audioDrive,
+      audioOpts?.envelopes,
+      safeSec,
+      mapAudioScratch,
+      audioOpts?.fallbackVoiceLevel ?? 0,
+    );
+    if (mapAudioScratch.hasStateIndex && resolvedStateOverride === null) {
+      resolvedStateOverride = mapAudioScratch.stateIndex;
+    }
+    audioQ = `m:${Math.round(mapAudioScratch.scaleMulX * 100)}:${Math.round(mapAudioScratch.scaleMulY * 100)}:${Math.round(mapAudioScratch.opacity * 100)}:${mapAudioScratch.stateIndex}`;
+  }
+
+  const stateEval = evaluateCanvasMapStateAtTime(spec, safeSec, safeProg, resolvedStateOverride);
+  if (spec.hasAudioDrive) {
+    for (let li = 0; li < stateEval.layers.length; li++) {
+      const l = stateEval.layers[li];
+      if (!l?.audioDrive) continue;
+      const tracks = normalizeWebgl3dAudioDrive(l.audioDrive);
+      if (tracks.length === 0) continue;
+      const lScratch = createAudioDriveEvalScratch();
+      evaluateAudioDriveTracksInto(
+        tracks,
+        audioOpts?.envelopes,
+        safeSec,
+        lScratch,
+        audioOpts?.fallbackVoiceLevel ?? 0,
+      );
+      audioQ += `|l${li}:${Math.round(lScratch.scaleMulX * 100)}:${Math.round(lScratch.scaleMulY * 100)}:${Math.round(lScratch.opacity * 100)}`;
+    }
+  }
+
+  const frameKey = computeAnimatedCanvasMapFrameKey(
+    spec,
+    safeSec,
+    stateEval.stateIndex,
+    audioQ,
+    safeProg,
+  );
+  if (handle.lastFrameKey === frameKey) {
+    return false;
+  }
+
+  const evalLayers =
+    spec.hasLayerKeyframes || spec.hasAudioDrive
+      ? stateEval.layers.map((layer) => {
+          let nextLayer = evaluateCanvasMapLayerAtTime(layer, safeSec, safeProg);
+          if (nextLayer.audioDrive) {
+            const tracks = normalizeWebgl3dAudioDrive(nextLayer.audioDrive);
+            if (tracks.length > 0) {
+              const lScratch = createAudioDriveEvalScratch();
+              evaluateAudioDriveTracksInto(
+                tracks,
+                audioOpts?.envelopes,
+                safeSec,
+                lScratch,
+                audioOpts?.fallbackVoiceLevel ?? 0,
+              );
+              const isRect = nextLayer.kind === 'rect' || nextLayer.kind === 'roundedRect';
+              const isCircleOrArc = nextLayer.kind === 'circle' || nextLayer.kind === 'arc';
+              const isEllipse = nextLayer.kind === 'ellipse';
+              const pxFactor = spec.coordSpace === 'pixel' ? spec.size : 1;
+              const baseW = isFiniteNum(nextLayer.w)
+                ? nextLayer.w
+                : isRect
+                  ? 0.4 * pxFactor
+                  : undefined;
+              const baseH = isFiniteNum(nextLayer.h)
+                ? nextLayer.h
+                : isRect
+                  ? 0.4 * pxFactor
+                  : undefined;
+              const baseR = isFiniteNum(nextLayer.r)
+                ? nextLayer.r
+                : isFiniteNum(nextLayer.radius)
+                  ? nextLayer.radius
+                  : isCircleOrArc
+                    ? 0.2 * pxFactor
+                    : undefined;
+              const baseRx = isFiniteNum(nextLayer.rx)
+                ? nextLayer.rx
+                : isEllipse
+                  ? (isFiniteNum(nextLayer.w) ? nextLayer.w * 0.5 : 0.2 * pxFactor)
+                  : undefined;
+              const baseRy = isFiniteNum(nextLayer.ry)
+                ? nextLayer.ry
+                : isEllipse
+                  ? (isFiniteNum(nextLayer.h) ? nextLayer.h * 0.5 : 0.14 * pxFactor)
+                  : undefined;
+              const radialScaleMul =
+                Math.abs(lScratch.scaleMulY - 1) >= Math.abs(lScratch.scaleMulX - 1)
+                  ? lScratch.scaleMulY
+                  : lScratch.scaleMulX;
+              nextLayer = {
+                ...nextLayer,
+                w: baseW !== undefined ? baseW * lScratch.scaleMulX : nextLayer.w,
+                h: baseH !== undefined ? baseH * lScratch.scaleMulY : nextLayer.h,
+                rx: baseRx !== undefined ? baseRx * lScratch.scaleMulX : nextLayer.rx,
+                ry: baseRy !== undefined ? baseRy * lScratch.scaleMulY : nextLayer.ry,
+                r: baseR !== undefined ? baseR * radialScaleMul : nextLayer.r,
+                opacity: lScratch.hasOpacity
+                  ? clamp(lScratch.opacity, 0, 1)
+                  : nextLayer.opacity,
+              };
+            }
+          }
+          return nextLayer;
+        })
+      : stateEval.layers;
+
+  renderCanvasMapToContext(handle.ctx, {
+    ...spec,
+    layers: evalLayers,
+  });
+  handle.texture.needsUpdate = true;
+  handle.lastFrameKey = frameKey;
+  handle.renderCount += 1;
+  handle.uploadCount += 1;
+  return true;
+}
+
 

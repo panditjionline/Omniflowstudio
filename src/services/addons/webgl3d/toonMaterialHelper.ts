@@ -273,26 +273,61 @@ export function buildInvertedHullOutlineMesh(
   return outlineMesh;
 }
 
+export interface FogClampPatchOptions {
+  heightFalloff?: number;
+  baseY?: number;
+}
+
 /**
- * Patches built-in Three.js fog distance & max opacity ceiling (`volumetricFog.near` / `maxFog`)
- * ONLY when authored away from legacy defaults (`near > 0 || maxFog < 0.999`).
+ * Patches built-in Three.js fog distance, max opacity ceiling (`volumetricFog.near` / `maxFog`),
+ * and optional height-exponential attenuation (`volumetricFog.heightFalloff` / `baseY`)
+ * ONLY when authored away from legacy defaults (`near > 0 || maxFog < 0.999 || heightFalloff > 0`).
+ * Chains cleanly onto existing `onBeforeCompile` hooks (`clothWave`, `surfaceNoise`, etc.).
  */
 export function attachFogClampingToMaterial(
   mat: ThreeNS.Material,
   fogNear: number,
   fogMax: number,
+  opts?: FogClampPatchOptions,
 ): void {
-  if (fogNear <= 0.001 && fogMax >= 0.999) return;
+  const heightFalloff = isFiniteNum(opts?.heightFalloff) ? clamp(opts!.heightFalloff!, 0, 2) : 0;
+  const baseY = isFiniteNum(opts?.baseY) ? clamp(opts!.baseY!, -100, 100) : 0;
+  const useHeightFog = heightFalloff > 0.001;
+  if (fogNear <= 0.001 && fogMax >= 0.999 && !useHeightFog) return;
+
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey;
   mat.customProgramCacheKey = () => {
     const base = typeof prevKey === 'function' ? prevKey.call(mat) : 'std';
-    return `${base}_fogclamp_v1`;
+    return useHeightFog ? `${base}_fogclamp_hv2` : `${base}_fogclamp_v1`;
   };
   mat.onBeforeCompile = (shader, renderer) => {
     if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
     shader.uniforms.uFogNearOffset = { value: Math.max(0, fogNear) };
     shader.uniforms.uFogMaxFactor = { value: clamp(fogMax, 0.02, 1) };
+    shader.uniforms.uFogHeightFalloff = { value: heightFalloff };
+    shader.uniforms.uFogBaseY = { value: baseY };
+    if (useHeightFog) {
+      if (!shader.vertexShader.includes('vOfFogWorldY')) {
+        shader.vertexShader =
+          `varying float vOfFogWorldY;\n` +
+          shader.vertexShader.replace(
+            '#include <worldpos_vertex>',
+            `#include <worldpos_vertex>
+            vec4 _ofFogWp = vec4( transformed, 1.0 );
+            #ifdef USE_INSTANCING
+              _ofFogWp = instanceMatrix * _ofFogWp;
+            #endif
+            _ofFogWp = modelMatrix * _ofFogWp;
+            vOfFogWorldY = _ofFogWp.y;`,
+          );
+      }
+      if (!shader.fragmentShader.includes('vOfFogWorldY')) {
+        shader.fragmentShader =
+          `varying float vOfFogWorldY;\nuniform float uFogHeightFalloff;\nuniform float uFogBaseY;\n` +
+          shader.fragmentShader;
+      }
+    }
     shader.fragmentShader =
       `uniform float uFogNearOffset;\nuniform float uFogMaxFactor;\n` +
       shader.fragmentShader.replace(
@@ -304,6 +339,12 @@ export function attachFogClampingToMaterial(
           #else
             float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
           #endif
+          ${
+            useHeightFog
+              ? `float _fHeightMul = exp(-max(0.0, vOfFogWorldY - uFogBaseY) * uFogHeightFalloff);
+          fogFactor *= _fHeightMul;`
+              : ''
+          }
           fogFactor = min(clamp(fogFactor, 0.0, 1.0), uFogMaxFactor);
           gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
         #endif`,

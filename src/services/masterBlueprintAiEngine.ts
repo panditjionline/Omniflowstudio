@@ -462,6 +462,8 @@ const VALID_TRANSITIONS: readonly BlueprintTransitionType[] = [
   'blur_dissolve',
   'glitch_cut',
   'whip_pan',
+  'light_leak',
+  'zoom_blur',
 ];
 
 const VALID_DEPTH_PRESETS: readonly BlueprintDepthPreset[] = [
@@ -4017,7 +4019,7 @@ CRITICAL INTENT-FIRST, CUSTOM-FIRST & ANTI-PRESET RULES:
    - character.action: "speaking"|"walking"|"pointing"|"thinking"|"explaining"|"meditating"|"waving"|"celebrating"|"idle"|"driving"|"throwing"|"reading"|"working_laptop"|"action_pose"|"flying"|"namaste"|"turning"|"spinning"|"jumping"|"swimming"
    - character.pose: "standing"|"seated"|"meditating"|"side_profile"|"back_view"|"dynamic" | facing: "front"|"left"|"right"|"back"
    - facialExpression: "neutral"|"happy"|"laughing"|"shocked"|"angry"|"sad"|"focused"|"confident" | handGesture: "none"|"pointing"|"explaining"|"namaste"|"thumbs_up"|"thinking_chin"|"holding_prop"
-   - transition: "cut"|"smooth_fade"|"slide_left"|"zoom_through"|"flash_impact"|"wipe_right"|"wipe_up"|"iris_circle"|"whip_pan"|"glitch_cut"|"blur_dissolve"
+   - transition: "cut"|"smooth_fade"|"slide_left"|"zoom_through"|"flash_impact"|"wipe_right"|"wipe_up"|"iris_circle"|"whip_pan"|"glitch_cut"|"blur_dissolve"|"light_leak"|"zoom_blur"
    - cameraMove: "zoom_in"|"zoom_out"|"pan_left"|"pan_right"|"beat_pulse"|"orbit360" | cameraAngle: "eye_level"|"top_bird_eye"|"high_angle"|"low_angle_hero"|"dutch_tilt"|"orbit360"|"wide"|"medium"|"close_up"|"low_angle"|"over_shoulder" (plus optional pitchDeg -45..60, rollDeg -25..25, fromOrbitDeg, toOrbitDeg, targetX, targetY)
    - lightingMood: "auto"|"daylight"|"golden_hour"|"dramatic_night"|"neon"|"divine_glow" | depthPreset: "flat_2d"|"subtle_parallax"|"cinema_25d"|"deep_diorama"|"isometric_stage"
    - ambientEffect: "none"|"sun_dust"|"rain"|"snow"|"sparks"|"petals"|"speed_lines"|"flower_shower"|"lightning"|"fireflies"|"divine_aura"|"confetti"|"mist"

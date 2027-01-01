@@ -150,6 +150,8 @@ interface SimpleStudioModeViewProps {
   compilerConfig?: Partial<ProBlueprintCompilerConfig>;
   starterPreviewNode?: ReactNode;
   rigPickerSlot?: ReactNode;
+  activeBlueprint?: unknown;
+  onImportBundleBlueprint?: (blueprint: unknown) => void;
 }
 
 const STARTER_CHIPS: Array<{
@@ -339,6 +341,8 @@ export function SimpleStudioModeView({
   compilerConfig,
   starterPreviewNode,
   rigPickerSlot,
+  activeBlueprint,
+  onImportBundleBlueprint,
 }: SimpleStudioModeViewProps) {
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const isVerbatimMode =
@@ -980,7 +984,10 @@ export function SimpleStudioModeView({
               </div>
 
               <div className="space-y-3 border-t border-zinc-800/70 pt-3">
-                <CustomAssetVaultCard />
+                <CustomAssetVaultCard
+                  activeBlueprint={activeBlueprint}
+                  onImportBundleBlueprint={onImportBundleBlueprint}
+                />
                 {rigPickerSlot}
               </div>
 

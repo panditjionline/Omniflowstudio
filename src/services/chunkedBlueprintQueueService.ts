@@ -578,7 +578,7 @@ OUTPUT SCHEMA:
       "cameraKeyframes": [{ "t": 0, "x": 50, "y": 50, "zoom": 1.0, "rotationDeg": 0 }],
       "lightingMood": "auto | daylight | golden_hour | dramatic_night | neon | divine_glow",
       "ambientEffect": "none | sun_dust | rain | snow | sparks | petals | speed_lines | lightning | fireflies | confetti | mist",
-      "transition": "cut | smooth_fade | slide_left | zoom_through | flash_impact | wipe_right | wipe_up | iris_circle | whip_pan | glitch_cut | blur_dissolve",
+      "transition": "cut | smooth_fade | slide_left | zoom_through | flash_impact | wipe_right | wipe_up | iris_circle | whip_pan | glitch_cut | blur_dissolve | light_leak | zoom_blur",
       "speakerCharacterId": "character_id",
       "dialogueTurns": [{ "speakerId": "character_id", "text": "optional multi-speaker turn", "emotion": "neutral|happy|focused|angry|sad|shocked|confident|laughing" }],
       "characters": [{ "characterId": "...", "assetRef": "optional forged key", "characterPreset": "${BLUEPRINT_CHARACTER_PRESETS.join('|')}", "style": "custom|illustrated|cartoon|anime|chibi|stickman|corporate_flat|sketch_doodle", "autoLimbs": true, "scale": 1.0, "x": 0.28, "y": 0.77, "pose": "standing|seated|meditating|side_profile|back_view|dynamic", "action": "speaking|explaining|pointing|thinking|walking|waving|celebrating|meditating|reading|working_laptop|driving|flying|jumping|swimming|idle", "facialExpression": "neutral|happy|laughing|shocked|angry|sad|focused|confident", "handGesture": "none|pointing|explaining|namaste|thumbs_up|thinking_chin|holding_prop", "position": "left|center|right", "customShapes": [] }],

@@ -41,6 +41,10 @@ import {
   repairAndParseBlueprintJson,
 } from './parametricSynthesisEngine';
 import { sanitizeBlueprintShotLights } from './shotLightsEngine';
+import type {
+  BlueprintAddonWebgl3dConfig,
+  BlueprintEngineLayer,
+} from './addons/addonRegistry';
 
 export type { FreeHindiVoiceId };
 
@@ -1111,7 +1115,9 @@ export type BlueprintTransitionType =
   | 'wipe_up'
   | 'blur_dissolve'
   | 'glitch_cut'
-  | 'whip_pan';
+  | 'whip_pan'
+  | 'light_leak'
+  | 'zoom_blur';
 
 export type BlueprintVoiceProfile =
   | 'male_deep'
@@ -2348,6 +2354,11 @@ export interface BlueprintShotSpec {
   rightText?: string;
   highlightCallout?: string;
   houses?: number[];
+  engineLayer?: BlueprintEngineLayer;
+  webgl3d?: BlueprintAddonWebgl3dConfig;
+  scene3d?: BlueprintAddonWebgl3dConfig;
+  layerOrder?: string;
+  depthMode?: string;
 }
 
 export interface ShotCustomAnimationSpec {
@@ -2437,6 +2448,11 @@ export interface StoryboardSceneItem {
   speakerCharacterId?: string;
   /** True when the scene durationSec was explicitly authored in an imported Master Blueprint JSON */
   authoredDurationLocked?: boolean;
+  engineLayer?: BlueprintEngineLayer;
+  webgl3d?: BlueprintAddonWebgl3dConfig;
+  scene3d?: BlueprintAddonWebgl3dConfig;
+  layerOrder?: string;
+  depthMode?: string;
 }
 
 export interface StoryboardSeoMetadata {
@@ -2499,6 +2515,21 @@ export interface NormalizedStoryboardDoc {
     autoExtendDuration?: boolean;
     /** Optional flag controlling procedural transition/accent SFX playback */
     cinemaSfx?: boolean;
+    /** Optional Batch 3 parametric SFX events list */
+    sfxEvents?: Array<{
+      id?: string;
+      kind: string;
+      atSec?: number;
+      atT?: number;
+      atWord?: string | Record<string, unknown>;
+      shotIndex?: number;
+      volume?: number;
+      durationSec?: number;
+    }>;
+    /** Optional Batch 3 looping procedural ambient bed */
+    ambientBed?: boolean | string | { enabled?: boolean; kind?: string; volume?: number; filterHz?: number };
+    /** Optional Batch 3 ducking gain overrides (defaults strictly to 0.12 / 0.34 / 0.62) */
+    ducking?: { bgmSpeechGain?: number; bgmPauseGain?: number; sfxSpeechGain?: number };
   };
   seo?: StoryboardSeoMetadata;
   /** Optional reusable bespoke asset library (`backgrounds`, `characters`, `props`) preserved across saves and Style-Only exports */
@@ -3616,6 +3647,15 @@ export function enforceDiverseSceneVisuals(
         ? { speakerCharacterId: scene.speakerCharacterId.trim() }
         : {}),
       ...(scene.authoredDurationLocked === true ? { authoredDurationLocked: true } : {}),
+      ...(scene.engineLayer !== undefined ? { engineLayer: scene.engineLayer } : {}),
+      ...(scene.webgl3d !== undefined ? { webgl3d: scene.webgl3d } : {}),
+      ...(scene.scene3d !== undefined ? { scene3d: scene.scene3d } : {}),
+      ...(typeof scene.layerOrder === 'string' && scene.layerOrder.trim()
+        ? { layerOrder: scene.layerOrder.trim() }
+        : {}),
+      ...(typeof scene.depthMode === 'string' && scene.depthMode.trim()
+        ? { depthMode: scene.depthMode.trim() }
+        : {}),
     };
   });
 }
@@ -6469,6 +6509,9 @@ export function validateAndRepairStoryboardJson(
           rec.crowd !== undefined ||
           recBgObj ||
           hasAtmoBgFields ||
+          rec.webgl3d !== undefined ||
+          rec.scene3d !== undefined ||
+          (typeof rec.engineLayer === 'string' && rec.engineLayer.trim().toLowerCase() === 'webgl_3d') ||
           typeof rec.sceneType === 'string' ||
           typeof rec.depthPreset === 'string',
       );
@@ -6680,6 +6723,12 @@ export function validateAndRepairStoryboardJson(
           Boolean(rawShotHorses) ||
           Boolean(rawShotCrowd) ||
           Boolean(cleanedDialogue) ||
+          flatBpSource.webgl3d !== undefined ||
+          flatBpSource.scene3d !== undefined ||
+          rec.webgl3d !== undefined ||
+          rec.scene3d !== undefined ||
+          (typeof (flatBpSource.engineLayer ?? rec.engineLayer) === 'string' &&
+            String(flatBpSource.engineLayer ?? rec.engineLayer).trim().toLowerCase() === 'webgl_3d') ||
           flatBpSource.background === 'blank_canvas'
         ) {
           const explicitShotBadge = pickFirstNonEmptyString(rawInlineBlueprint?.badge, rec.badge);
@@ -6972,6 +7021,27 @@ export function validateAndRepairStoryboardJson(
                 ...(typeof rawStyleOverrideId === 'string' && rawStyleOverrideId.trim()
                   ? { styleOverrideId: rawStyleOverrideId.trim() }
                   : {}),
+                ...(flatBpSource.engineLayer !== undefined
+                  ? { engineLayer: flatBpSource.engineLayer as BlueprintEngineLayer }
+                  : rec.engineLayer !== undefined
+                    ? { engineLayer: rec.engineLayer as BlueprintEngineLayer }
+                    : {}),
+                ...(flatBpSource.webgl3d !== undefined
+                  ? { webgl3d: flatBpSource.webgl3d as BlueprintAddonWebgl3dConfig }
+                  : rec.webgl3d !== undefined
+                    ? { webgl3d: rec.webgl3d as BlueprintAddonWebgl3dConfig }
+                    : {}),
+                ...(flatBpSource.scene3d !== undefined
+                  ? { scene3d: flatBpSource.scene3d as BlueprintAddonWebgl3dConfig }
+                  : rec.scene3d !== undefined
+                    ? { scene3d: rec.scene3d as BlueprintAddonWebgl3dConfig }
+                    : {}),
+                ...(typeof (flatBpSource.layerOrder ?? rec.layerOrder) === 'string'
+                  ? { layerOrder: String(flatBpSource.layerOrder ?? rec.layerOrder).trim() }
+                  : {}),
+                ...(typeof (flatBpSource.depthMode ?? rec.depthMode) === 'string'
+                  ? { depthMode: String(flatBpSource.depthMode ?? rec.depthMode).trim() }
+                  : {}),
               };
             })(),
           };
@@ -7109,6 +7179,11 @@ export function validateAndRepairStoryboardJson(
         ...(typeof rec.speakerCharacterId === 'string' && rec.speakerCharacterId.trim()
           ? { speakerCharacterId: rec.speakerCharacterId.trim().slice(0, 48) }
           : {}),
+        ...(rec.engineLayer !== undefined ? { engineLayer: rec.engineLayer as BlueprintEngineLayer } : {}),
+        ...(rec.webgl3d !== undefined ? { webgl3d: rec.webgl3d as BlueprintAddonWebgl3dConfig } : {}),
+        ...(rec.scene3d !== undefined ? { scene3d: rec.scene3d as BlueprintAddonWebgl3dConfig } : {}),
+        ...(typeof rec.layerOrder === 'string' ? { layerOrder: rec.layerOrder.trim() } : {}),
+        ...(typeof rec.depthMode === 'string' ? { depthMode: rec.depthMode.trim() } : {}),
         ...(explicitParsedDur !== null && (isExplicitMasterBlueprintDoc || Boolean(assembledBlueprintShot))
           ? { authoredDurationLocked: true }
           : {}),

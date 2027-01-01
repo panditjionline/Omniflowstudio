@@ -17,6 +17,9 @@ import { clampNumeric, mergeNumericOverrides, pickNumericOverride } from './over
 export const WEBGL3D_PARTICLE_PRESETS = ['sparks', 'dust', 'embers', 'magic'] as const;
 export type Webgl3dParticlePreset = (typeof WEBGL3D_PARTICLE_PRESETS)[number];
 
+export const WEBGL3D_PARTICLE_BLEND_MODES = ['normal', 'additive'] as const;
+export type Webgl3dParticleBlendMode = (typeof WEBGL3D_PARTICLE_BLEND_MODES)[number];
+
 export const WEBGL3D_MAX_PARTICLE_SYSTEMS = 4;
 export const WEBGL3D_MAX_PARTICLES_PER_SYSTEM = 160;
 export const WEBGL3D_MAX_TRAIL_RIBBONS = 4;
@@ -112,9 +115,15 @@ export interface Webgl3dParticleSystemSpec {
   speed?: number;
   gravity?: number;
   turbulence?: number;
+  floorY?: number;
+  bounce?: number;
   lifeSec?: number;
   seed?: number;
   followMeshId?: string;
+  softPuff?: boolean;
+  scaleOverLife?: [number, number];
+  alphaOverLife?: [number, number, number];
+  blendMode?: Webgl3dParticleBlendMode | string;
 }
 
 export interface NormalizedWebgl3dParticleSystem {
@@ -131,9 +140,15 @@ export interface NormalizedWebgl3dParticleSystem {
   speed: number;
   gravity: number;
   turbulence: number;
+  floorY: number | null;
+  bounce: number;
   lifeSec: number;
   seed: number;
   followMeshId: string | null;
+  softPuff: boolean;
+  scaleOverLife: [number, number] | null;
+  alphaOverLife: [number, number, number] | null;
+  blendMode: Webgl3dParticleBlendMode;
 }
 
 const PARTICLE_PRESET_DEFAULTS: Record<
@@ -209,12 +224,23 @@ export function isValidWebgl3dParticlePreset(raw: unknown): raw is Webgl3dPartic
 
 export function normalizeWebgl3dParticleSystems(
   raw: boolean | string | Webgl3dParticleSystemSpec | Array<boolean | string | Webgl3dParticleSystemSpec> | undefined,
+  opts?: { maxSystems?: number; maxParticlesPerSystem?: number },
 ): NormalizedWebgl3dParticleSystem[] {
   if (raw === undefined || raw === false || raw === null) return [];
+  const maxSystems =
+    typeof opts?.maxSystems === 'number' && Number.isFinite(opts.maxSystems) && opts.maxSystems >= 1
+      ? Math.round(opts.maxSystems)
+      : WEBGL3D_MAX_PARTICLE_SYSTEMS;
+  const maxParticles =
+    typeof opts?.maxParticlesPerSystem === 'number' &&
+    Number.isFinite(opts.maxParticlesPerSystem) &&
+    opts.maxParticlesPerSystem >= 8
+      ? Math.round(opts.maxParticlesPerSystem)
+      : WEBGL3D_MAX_PARTICLES_PER_SYSTEM;
   const items: unknown[] = Array.isArray(raw) ? raw : [raw];
   const out: NormalizedWebgl3dParticleSystem[] = [];
 
-  for (let i = 0; i < items.length && out.length < WEBGL3D_MAX_PARTICLE_SYSTEMS; i++) {
+  for (let i = 0; i < items.length && out.length < maxSystems; i++) {
     const item = items[i];
     if (item === false || item === null || item === undefined) continue;
     const isStr = typeof item === 'string';
@@ -236,7 +262,7 @@ export function normalizeWebgl3dParticleSystems(
     const defs = PARTICLE_PRESET_DEFAULTS[preset];
 
     const count = Math.round(
-      clamp(isFiniteNum(obj?.count) ? obj!.count! : defs.count, 8, WEBGL3D_MAX_PARTICLES_PER_SYSTEM),
+      clamp(isFiniteNum(obj?.count) ? obj!.count! : defs.count, 8, maxParticles),
     );
     const origin = toVec3(obj?.origin, [0, 0, 0]);
     const spread = toVec3(obj?.spread, defs.spread, true);
@@ -252,6 +278,36 @@ export function normalizeWebgl3dParticleSystems(
         ? obj.followMeshId.trim()
         : null;
 
+    let scaleOverLife: [number, number] | null = null;
+    if (Array.isArray(obj?.scaleOverLife) && obj!.scaleOverLife.length >= 1 && isFiniteNum(obj!.scaleOverLife[0])) {
+      const s0 = clampNumeric(obj!.scaleOverLife[0], 0.05, 6);
+      const s1 = clampNumeric(
+        isFiniteNum(obj!.scaleOverLife[1]) ? obj!.scaleOverLife[1] : s0,
+        0.05,
+        6,
+      );
+      scaleOverLife = [s0, s1];
+    }
+
+    let alphaOverLife: [number, number, number] | null = null;
+    if (Array.isArray(obj?.alphaOverLife) && obj!.alphaOverLife.length >= 2 && isFiniteNum(obj!.alphaOverLife[0])) {
+      const a0 = clampNumeric(obj!.alphaOverLife[0], 0, 1);
+      if (obj!.alphaOverLife.length >= 3 && isFiniteNum(obj!.alphaOverLife[1]) && isFiniteNum(obj!.alphaOverLife[2])) {
+        alphaOverLife = [a0, clampNumeric(obj!.alphaOverLife[1], 0, 1), clampNumeric(obj!.alphaOverLife[2], 0, 1)];
+      } else if (isFiniteNum(obj!.alphaOverLife[1])) {
+        const a2 = clampNumeric(obj!.alphaOverLife[1], 0, 1);
+        alphaOverLife = [a0, (a0 + a2) * 0.5, a2];
+      }
+    }
+
+    const rawBlend = typeof obj?.blendMode === 'string' ? obj.blendMode.trim().toLowerCase() : '';
+    const blendMode: Webgl3dParticleBlendMode =
+      rawBlend === 'normal' || rawBlend === 'additive'
+        ? (rawBlend as Webgl3dParticleBlendMode)
+        : preset === 'dust'
+          ? 'normal'
+          : 'additive';
+
     out.push({
       enabled: true,
       id: typeof obj?.id === 'string' && obj.id.trim() ? obj.id.trim() : `particles_${i}`,
@@ -266,9 +322,15 @@ export function normalizeWebgl3dParticleSystems(
       speed: clampNumeric(pickNumericOverride(obj?.speed, defs.speed, 0.5), 0.05, 5),
       gravity: clampNumeric(pickNumericOverride(obj?.gravity, defs.gravity, 0), -4, 4),
       turbulence: clampNumeric(pickNumericOverride(obj?.turbulence, defs.turbulence, 0.5), 0, 2),
+      floorY: isFiniteNum(obj?.floorY) ? clampNumeric(obj!.floorY!, -100, 100) : null,
+      bounce: clampNumeric(pickNumericOverride(obj?.bounce, 0, 0), 0, 0.95),
       lifeSec: clampNumeric(pickNumericOverride(obj?.lifeSec, defs.lifeSec, 3), 0.4, 12),
       seed: pickNumericOverride(obj?.seed, 13.7 + i * 7.1, 13.7 + i * 7.1),
       followMeshId,
+      softPuff: obj?.softPuff === true,
+      scaleOverLife,
+      alphaOverLife,
+      blendMode,
     });
   }
   return out;
@@ -289,8 +351,16 @@ function mulberry32(seed: number): () => number {
  * Generates packed per-particle deterministic seeds once at scene rebuild:
  * stride 6 per particle: `[phase, randX, randY, randZ, speedJitter, colorMix]`.
  */
-export function buildDeterministicParticleSeeds(count: number, seed: number): Float32Array {
-  const safeCount = Math.max(1, Math.min(WEBGL3D_MAX_PARTICLES_PER_SYSTEM, Math.round(count)));
+export function buildDeterministicParticleSeeds(
+  count: number,
+  seed: number,
+  maxParticlesPerSystem = WEBGL3D_MAX_PARTICLES_PER_SYSTEM,
+): Float32Array {
+  const cap =
+    typeof maxParticlesPerSystem === 'number' && Number.isFinite(maxParticlesPerSystem) && maxParticlesPerSystem >= 1
+      ? Math.round(maxParticlesPerSystem)
+      : WEBGL3D_MAX_PARTICLES_PER_SYSTEM;
+  const safeCount = Math.max(1, Math.min(cap, Math.round(count)));
   const data = new Float32Array(safeCount * 6);
   const rand = mulberry32(seed);
   for (let i = 0; i < safeCount; i++) {
@@ -314,6 +384,7 @@ export function evaluateParticlePositionsInPlace(
   seeds: Float32Array,
   timeSec: number,
   outPositions: Float32Array,
+  outAges?: Float32Array,
 ): void {
   const t = isFiniteNum(timeSec) ? timeSec : 0;
   const count = Math.min(spec.count, Math.floor(seeds.length / 6), Math.floor(outPositions.length / 3));
@@ -327,6 +398,8 @@ export function evaluateParticlePositionsInPlace(
   const spd = spec.speed;
   const grav = spec.gravity;
   const turb = spec.turbulence;
+  const floorY = spec.floorY;
+  const bounce = spec.bounce;
 
   for (let i = 0; i < count; i++) {
     const s = i * 6;
@@ -346,7 +419,37 @@ export function evaluateParticlePositionsInPlace(
       const radialSpeed = 0.65 + sj * 0.75;
       x += rx * sx * ageNorm * radialSpeed;
       z += rz * sz * ageNorm * radialSpeed;
-      y += ry * sy * ageNorm * 2.2 + 0.5 * grav * age * age * 0.45 + 0.15;
+      if (floorY !== null && grav < -1e-4) {
+        // Closed-form multi-bounce ballistic height (zero mutable state, exact forward/backward seek parity).
+        const gEff = Math.abs(grav) * 0.45;
+        const v0 = (ry * sy * 2.2) / Math.max(0.05, life);
+        const y0 = oy + 0.15;
+        let h = y0 + v0 * age - 0.5 * gEff * age * age;
+        if (h < floorY) {
+          if (bounce > 0.001) {
+            const disc = v0 * v0 + 2 * gEff * Math.max(0, y0 - floorY);
+            const tHit = (v0 + Math.sqrt(Math.max(0, disc))) / gEff;
+            let vImpact = Math.sqrt(Math.max(0, disc)) * bounce;
+            let rem = age - tHit;
+            let bouncedY = floorY;
+            for (let b = 0; b < 6 && rem >= 0 && vImpact > 0.02; b++) {
+              const tArc = (2 * vImpact) / gEff;
+              if (rem <= tArc) {
+                bouncedY = floorY + vImpact * rem - 0.5 * gEff * rem * rem;
+                break;
+              }
+              rem -= tArc;
+              vImpact *= bounce;
+            }
+            h = Math.max(floorY, bouncedY);
+          } else {
+            h = floorY;
+          }
+        }
+        y = h;
+      } else {
+        y += ry * sy * ageNorm * 2.2 + 0.5 * grav * age * age * 0.45 + 0.15;
+      }
       if (turb > 0) {
         x += Math.sin(age * 7.5 + phase * 18.0) * 0.08 * turb;
         z += Math.cos(age * 6.8 + phase * 14.0) * 0.08 * turb;
@@ -370,10 +473,22 @@ export function evaluateParticlePositionsInPlace(
       y += (ry - 0.5) * sy + Math.sin(t * 0.38 * spd + phase * 31.0) * 0.26 * turb + grav * (ageNorm - 0.5) * 0.6;
     }
 
+    // Closed-form floor clamp + elastic bounce restitution for non-sparks presets when floorY is set
+    if (floorY !== null && spec.preset !== 'sparks' && y < floorY) {
+      if (bounce > 0.001) {
+        y = floorY + (floorY - y) * bounce;
+      } else {
+        y = floorY;
+      }
+    }
+
     const p = i * 3;
     outPositions[p] = x;
     outPositions[p + 1] = y;
     outPositions[p + 2] = z;
+    if (outAges && i < outAges.length) {
+      outAges[i] = ageNorm;
+    }
   }
 }
 

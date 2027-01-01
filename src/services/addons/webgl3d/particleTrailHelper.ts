@@ -38,6 +38,11 @@ function parseHexRgb01(hex: string): [number, number, number] {
   ];
 }
 
+export interface ParticleSystemBuildOptions {
+  puffTexture?: ThreeNS.CanvasTexture | null;
+  transparentCanvas?: boolean;
+}
+
 /**
  * Generates a reusable soft circular dot texture for `THREE.Points`.
  */
@@ -70,6 +75,62 @@ export function buildSharedParticleDotTexture(
 }
 
 /**
+ * Generates a reusable 64x64 multi-lobe soft-feathered billowing cloud puff texture
+ * for `softPuff: true` smoke, fire, steam, and dust emitters. Fades smoothly to 0 alpha
+ * before the quad perimeter so sprites never clip.
+ */
+export function buildSharedParticlePuffTexture(
+  THREE: typeof ThreeNS,
+  disposables: Array<{ dispose: () => void }>,
+): ThreeNS.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const cvs = document.createElement('canvas');
+  cvs.width = size;
+  cvs.height = size;
+  const cctx = cvs.getContext('2d');
+  if (!cctx) return null;
+
+  const half = size * 0.5;
+  const lobes: Array<[number, number, number, number]> = [
+    [half, half, half * 0.84, 0.72],
+    [half - size * 0.14, half - size * 0.06, half * 0.58, 0.55],
+    [half + size * 0.15, half - size * 0.05, half * 0.56, 0.52],
+    [half - size * 0.08, half + size * 0.14, half * 0.54, 0.48],
+    [half + size * 0.11, half + size * 0.12, half * 0.52, 0.46],
+  ];
+
+  for (let i = 0; i < lobes.length; i++) {
+    const [cx, cy, r, peakA] = lobes[i];
+    const grad = cctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    grad.addColorStop(0, `rgba(255,255,255,${peakA})`);
+    grad.addColorStop(0.45, `rgba(255,255,255,${(peakA * 0.55).toFixed(3)})`);
+    grad.addColorStop(0.82, `rgba(255,255,255,${(peakA * 0.12).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    cctx.fillStyle = grad;
+    cctx.beginPath();
+    cctx.arc(cx, cy, r, 0, Math.PI * 2);
+    cctx.fill();
+  }
+
+  // Smooth circular edge mask guarantees zero rectangular quad edges inside r = 0.92
+  cctx.globalCompositeOperation = 'destination-in';
+  const mask = cctx.createRadialGradient(half, half, half * 0.25, half, half, half * 0.92);
+  mask.addColorStop(0, 'rgba(255,255,255,1)');
+  mask.addColorStop(0.7, 'rgba(255,255,255,0.68)');
+  mask.addColorStop(1, 'rgba(255,255,255,0)');
+  cctx.fillStyle = mask;
+  cctx.fillRect(0, 0, size, size);
+  cctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(cvs);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  disposables.push(tex);
+  return tex;
+}
+
+/**
  * Builds a single-draw-call `THREE.Points` particle system with pre-allocated buffers.
  */
 export function buildParticleSystemHandle(
@@ -78,9 +139,10 @@ export function buildParticleSystemHandle(
   dotTexture: ThreeNS.CanvasTexture | null,
   followGroup: ThreeNS.Object3D | null,
   disposables: Array<{ dispose: () => void }>,
+  options?: ParticleSystemBuildOptions,
 ): ParticleSystemHandle {
   const count = spec.count;
-  const seeds = buildDeterministicParticleSeeds(count, spec.seed);
+  const seeds = buildDeterministicParticleSeeds(count, spec.seed, Math.max(160, count));
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
 
@@ -94,7 +156,12 @@ export function buildParticleSystemHandle(
     colors[c + 2] = b1 + (b2 - b1) * mix;
   }
 
-  evaluateParticlePositionsInPlace(spec, seeds, 0, positions);
+  const hasScaleOverLife = spec.scaleOverLife !== null;
+  const hasAlphaOverLife = spec.alphaOverLife !== null;
+  const needsLifeAttr = hasScaleOverLife || hasAlphaOverLife;
+  const ages = needsLifeAttr ? new Float32Array(count) : null;
+
+  evaluateParticlePositionsInPlace(spec, seeds, 0, positions, ages ?? undefined);
 
   const geo = new THREE.BufferGeometry();
   const posAttr = new THREE.BufferAttribute(positions, 3);
@@ -102,7 +169,20 @@ export function buildParticleSystemHandle(
   geo.setAttribute('position', posAttr);
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
-  const isAdditive = spec.preset !== 'dust';
+  let ageAttr: ThreeNS.BufferAttribute | null = null;
+  if (ages) {
+    ageAttr = new THREE.BufferAttribute(ages, 1);
+    ageAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aLife', ageAttr);
+  }
+
+  const isAdditive = spec.blendMode === 'additive';
+  const resolvedMap = spec.softPuff
+    ? (options?.puffTexture !== undefined
+        ? options.puffTexture
+        : buildSharedParticlePuffTexture(THREE, disposables)) ?? dotTexture
+    : dotTexture;
+
   const mat = new THREE.PointsMaterial({
     size: spec.size,
     sizeAttenuation: true,
@@ -112,12 +192,86 @@ export function buildParticleSystemHandle(
     depthWrite: false,
     fog: false,
     blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
-    ...(dotTexture ? { map: dotTexture } : {}),
+    ...(resolvedMap ? { map: resolvedMap } : {}),
   });
+
+  const needsHybridAlpha = Boolean(options?.transparentCanvas && isAdditive);
+  if (needsLifeAttr || needsHybridAlpha) {
+    const prevCompile = mat.onBeforeCompile;
+    const prevKey = mat.customProgramCacheKey;
+    const scaleTuple = spec.scaleOverLife ?? [1, 1];
+    const alphaTuple = spec.alphaOverLife ?? [1, 1, 1];
+
+    mat.customProgramCacheKey = () => {
+      const base = typeof prevKey === 'function' ? prevKey.call(mat) : 'pts';
+      return `${base}_ofpt_${hasScaleOverLife ? 1 : 0}${hasAlphaOverLife ? 1 : 0}${needsHybridAlpha ? 1 : 0}`;
+    };
+
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (typeof prevCompile === 'function') prevCompile.call(mat, shader, renderer);
+
+      if (hasScaleOverLife) {
+        shader.uniforms.uScaleOverLife = {
+          value: new THREE.Vector2(scaleTuple[0], scaleTuple[1]),
+        };
+      }
+      if (hasAlphaOverLife) {
+        shader.uniforms.uAlphaOverLife = {
+          value: new THREE.Vector3(alphaTuple[0], alphaTuple[1], alphaTuple[2]),
+        };
+      }
+
+      if (needsLifeAttr) {
+        let vertPrefix = 'attribute float aLife;\n';
+        if (hasScaleOverLife) vertPrefix += 'uniform vec2 uScaleOverLife;\n';
+        if (hasAlphaOverLife) vertPrefix += 'uniform vec3 uAlphaOverLife;\nvarying float vLifeAlpha;\n';
+
+        let vShader = vertPrefix + shader.vertexShader;
+        if (hasAlphaOverLife) {
+          vShader = vShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            float _ptLifeT = clamp(aLife, 0.0, 1.0);
+            vLifeAlpha = _ptLifeT < 0.25
+              ? mix(uAlphaOverLife.x, uAlphaOverLife.y, smoothstep(0.0, 0.25, _ptLifeT))
+              : mix(uAlphaOverLife.y, uAlphaOverLife.z, smoothstep(0.25, 1.0, _ptLifeT));`,
+          );
+        }
+        if (hasScaleOverLife) {
+          vShader = vShader.replace(
+            'gl_PointSize = size;',
+            'gl_PointSize = size * mix(uScaleOverLife.x, uScaleOverLife.y, clamp(aLife, 0.0, 1.0));',
+          );
+        }
+        shader.vertexShader = vShader;
+      }
+
+      let fShader = shader.fragmentShader;
+      if (hasAlphaOverLife) {
+        fShader =
+          'varying float vLifeAlpha;\n' +
+          fShader.replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            diffuseColor.a *= clamp(vLifeAlpha, 0.0, 1.0);`,
+          );
+      }
+      if (needsHybridAlpha) {
+        fShader = fShader.replace(
+          '#include <opaque_fragment>',
+          `#include <opaque_fragment>
+          float _ptMaxRgb = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b));
+          gl_FragColor.a = clamp(max(gl_FragColor.a, _ptMaxRgb * gl_FragColor.a), 0.0, 1.0);`,
+        );
+      }
+      shader.fragmentShader = fShader;
+    };
+    mat.needsUpdate = true;
+  }
 
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
-  points.renderOrder = 2;
+  points.renderOrder = spec.softPuff && !isAdditive ? 3 : 2;
 
   disposables.push(geo, mat);
 
@@ -127,8 +281,9 @@ export function buildParticleSystemHandle(
     points,
     followGroup,
     update(timeSec: number): void {
-      evaluateParticlePositionsInPlace(spec, seeds, timeSec, positions);
+      evaluateParticlePositionsInPlace(spec, seeds, timeSec, positions, ages ?? undefined);
       posAttr.needsUpdate = true;
+      if (ageAttr) ageAttr.needsUpdate = true;
       if (followGroup) {
         followGroup.getWorldPosition(scratchPos);
         points.position.copy(scratchPos);

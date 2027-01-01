@@ -164,6 +164,8 @@ export function SimpleStaticPreviewCanvas({
         activeVisualSkill,
         customGraphics,
         customOverlayImages: EMPTY_OVERLAY_IMAGES,
+        assetLibraryMedia:
+          (storyboard as { assetLibrary?: { media?: Record<string, unknown> } }).assetLibrary?.media ?? null,
       });
     } catch (err) {
       console.warn('Simple static preview render recovered safely:', err);

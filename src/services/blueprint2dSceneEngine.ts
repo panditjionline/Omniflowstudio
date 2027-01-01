@@ -32,11 +32,14 @@ import {
   normalizeCssColorToHex6,
 } from './addons/weatherLensGradeAddon';
 import {
+  drawProjectedWorldAnchors,
   drawWebgl3dLayerIfReady,
   ensureWebgl3dPreloadedForShots,
   getWebgl3dFallbackBackgroundHex,
   isWebgl3dShot,
   resolveWebgl3dHybridSandwich,
+  type NormalizedWebgl3dWorldAnchor,
+  type ProjectedWorldAnchor,
 } from './addons/webgl3dLayerAddon';
 import {
   BlueprintDecodedImage,
@@ -313,7 +316,21 @@ import {
   isEmptyOrPunctuationOnlyDialogue,
   normalizeDevanagariDigits,
 } from './mp4DirectorService';
-import { BLUEPRINT_CONTRACT_BOUNDS } from './blueprintSchemaValidator';
+import {
+  BLUEPRINT_CONTRACT_BOUNDS,
+  resolveBlueprintContractBounds,
+  type BlueprintContractTier,
+} from './blueprintSchemaValidator';
+
+let activeBlueprint2dContractTier: BlueprintContractTier = 'simple';
+
+export function setBlueprint2dContractTier(tier: BlueprintContractTier): void {
+  activeBlueprint2dContractTier = tier === 'ultra' ? 'ultra' : tier === 'pro' ? 'pro' : 'simple';
+}
+
+export function getBlueprint2dContractBounds() {
+  return resolveBlueprintContractBounds(activeBlueprint2dContractTier);
+}
 import {
   applyDirectorEmotionToCharacter,
   expandDirectorHorsesAndCrowdOnShot,
@@ -749,8 +766,16 @@ export interface Blueprint2dRenderParams {
   reservedBottomFooterTopY?: number;
   /** True during final MP4 export so raw debug/test pills are hidden unless allowDebugPills is set */
   isFinalExport?: boolean;
+  /** Batch 9: opt-in crisp 1.0x 3D backing resolution during offline MP4 export (default false) */
+  exportFullRes3d?: boolean;
+  /** Batch 9: optional root assetLibrary.media map for procedural/vault textureMaps lookup */
+  assetLibraryMedia?: Record<string, unknown> | null;
   /** Opt-in flag to keep raw debug/test pills visible during final export */
   allowDebugPills?: boolean;
+  /** Optional 60Hz voice RMS envelope for scrub-deterministic WebGL3D audioDrive */
+  voiceEnvelope?: Float32Array | null;
+  /** Optional 60Hz BGM RMS envelope for scrub-deterministic WebGL3D audioDrive */
+  bgmEnvelope?: Float32Array | null;
   /** Internal recursion guard for split-screen sub-panel rendering */
   _insideSplitPanel?: boolean;
   /** Internal cell-local safe bounds & outer HUD/caption overlap flags for split-screen sub-panels */
@@ -19641,7 +19666,7 @@ function drawClampedCustomShapes(
     offsetX = 0,
     offsetY = 0,
     defaultFill,
-    maxShapes = BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+    maxShapes = getBlueprint2dContractBounds().maxEntityShapes,
     localSec = 2,
     globalSec = 0,
     enforceEntityPolish = false,
@@ -22781,7 +22806,7 @@ function drawCharacterCustomShapes(
     clipRect: [-58, -98, 116, 194],
     scaleX: 1,
     scaleY: 1,
-    maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+    maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
     localSec,
     globalSec,
     defaultFill,
@@ -24793,7 +24818,7 @@ function drawArticulatedCustomCharacter2D(
         clipRect,
         scaleX: 1,
         scaleY: 1,
-        maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+        maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
         localSec: globalSec,
         globalSec,
         defaultFill: accent,
@@ -24855,7 +24880,7 @@ function drawArticulatedCustomCharacter2D(
           clipRect,
           scaleX: 1,
           scaleY: 1,
-          maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+          maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
           localSec: globalSec,
           globalSec,
           defaultFill: accent,
@@ -24871,7 +24896,7 @@ function drawArticulatedCustomCharacter2D(
           clipRect,
           scaleX: 1,
           scaleY: 1,
-          maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+          maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
           localSec: globalSec,
           globalSec,
           defaultFill: accent,
@@ -31430,7 +31455,7 @@ function drawBackgroundCustomShapes(
     scaleX: usesNormalizedUnitCoords ? width : usesCenteredCoords ? width / centeredDivisor : width / 100,
     scaleY: usesNormalizedUnitCoords ? height : usesCenteredCoords ? height / centeredDivisor : height / 100,
     defaultFill: accent,
-    maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxBackgroundShapes,
+    maxShapes: getBlueprint2dContractBounds().maxBackgroundShapes,
     localSec,
     globalSec,
     safeTextYRange: safeTextYRange as [number, number] | undefined,
@@ -35578,7 +35603,7 @@ function drawBlueprintProp2D(
           scaleX: effPropScale,
           scaleY: effPropScale,
           defaultFill: pAccent,
-          maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+          maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
           localSec,
           globalSec,
           enforceEntityPolish: true,
@@ -36012,7 +36037,7 @@ function drawBlueprintProp2D(
             scaleX: effPropScale,
             scaleY: effPropScale,
             defaultFill: pAccent,
-            maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+            maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
             localSec,
             globalSec,
             enforceEntityPolish: true,
@@ -36052,7 +36077,7 @@ function drawBlueprintProp2D(
             scaleX: effPropScale,
             scaleY: effPropScale,
             defaultFill: pAccent,
-            maxShapes: BLUEPRINT_CONTRACT_BOUNDS.maxEntityShapes,
+            maxShapes: getBlueprint2dContractBounds().maxEntityShapes,
             localSec,
             globalSec,
             enforceEntityPolish: true,
@@ -42251,7 +42276,11 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
     hasVisibleFooterHandle,
     reservedBottomFooterTopY,
     isFinalExport = false,
+    exportFullRes3d = false,
+    assetLibraryMedia = null,
     allowDebugPills = false,
+    voiceEnvelope = null,
+    bgmEnvelope = null,
   } = params;
   const hudAlpha = Math.max(0, Math.min(1, hudOverlayOpacity ?? foregroundOpacity));
   let shot = initialShot;
@@ -43085,6 +43114,30 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       drawBg: renderBgStage,
     });
     // 2) Transparent 3D mid-layer SECOND over the 2D sky
+    const shot3dRec = shot as {
+      webgl3d?: { worldAnchors?: unknown[] };
+      scene3d?: { worldAnchors?: unknown[] };
+    };
+    const sandwichHasAnchors =
+      (Array.isArray(shot3dRec.webgl3d?.worldAnchors) && shot3dRec.webgl3d!.worldAnchors!.length > 0) ||
+      (Array.isArray(shot3dRec.scene3d?.worldAnchors) && shot3dRec.scene3d!.worldAnchors!.length > 0);
+    const sandwichAnchorsOut: ProjectedWorldAnchor[] | undefined = sandwichHasAnchors ? [] : undefined;
+    const sandwichResolveAnchorOpacity = sandwichHasAnchors
+      ? (anchor: NormalizedWebgl3dWorldAnchor) =>
+          anchor.atWord
+            ? evaluateAnyAtWordOpacity(anchor.atWord as AtWordSpec, sceneProgress, {
+                narration: shot.narration,
+                durationSec:
+                  typeof shot.durationSec === 'number' &&
+                  Number.isFinite(shot.durationSec) &&
+                  shot.durationSec > 0
+                    ? shot.durationSec
+                    : 4.5,
+                wordTimestamps: shot.wordTimestamps,
+                dialogueTurns: shot.dialogueTurns as readonly DialogueTurnTimingLike[] | undefined,
+              })
+            : 1
+      : undefined;
     const webgl3dSandwichActive =
       runAddonSafe(
         'webgl3dLayerAddon',
@@ -43094,6 +43147,7 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
             width,
             height,
             globalSec,
+            localSec,
             sceneProgress,
             durationSec: shot.durationSec,
             orbitDeg: camFrame.orbitDeg,
@@ -43102,10 +43156,37 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
             audioLevel: webgl3dAudioLevel,
             audioOpenness: webgl3dAudioOpenness,
             audioWidth: webgl3dAudioWidth,
+            audioDriveEnvelopes:
+              voiceEnvelope || bgmEnvelope
+                ? { voice: voiceEnvelope, bgm: bgmEnvelope, sampleRateHz: 60 }
+                : null,
             transparentOverride: true,
+            isFinalExport,
+            exportFullRes3d,
+            assetLibraryMedia,
+            worldAnchorOut: sandwichAnchorsOut,
+            resolveWorldAnchorOpacity: sandwichResolveAnchorOpacity,
+            resolveImpulseAtWordSec: (atWord) => {
+              const dur =
+                typeof shot.durationSec === 'number' &&
+                Number.isFinite(shot.durationSec) &&
+                shot.durationSec > 0
+                  ? shot.durationSec
+                  : 4.5;
+              const normT = resolveStructuredAtWordNormalizedT(atWord as AtWordSpec, {
+                narration: shot.narration,
+                durationSec: dur,
+                wordTimestamps: shot.wordTimestamps,
+                dialogueTurns: shot.dialogueTurns as readonly DialogueTurnTimingLike[] | undefined,
+              });
+              return normT * dur;
+            },
           }),
         false,
       ) === true;
+    if (webgl3dSandwichActive && sandwichAnchorsOut && sandwichAnchorsOut.length > 0) {
+      drawProjectedWorldAnchors(ctx, sandwichAnchorsOut, width, height);
+    }
     // 3) 2D characters, props, foreground shapes & captions draw THIRD strictly in front
     if (webgl3dSandwichActive) {
       bgLighting = {
@@ -43114,6 +43195,34 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
       };
     }
   } else {
+    const shot3dRec = isWebgl3dShot(shot)
+      ? (shot as {
+          webgl3d?: { worldAnchors?: unknown[] };
+          scene3d?: { worldAnchors?: unknown[] };
+        })
+      : null;
+    const stdHasAnchors = Boolean(
+      shot3dRec &&
+        ((Array.isArray(shot3dRec.webgl3d?.worldAnchors) && shot3dRec.webgl3d!.worldAnchors!.length > 0) ||
+          (Array.isArray(shot3dRec.scene3d?.worldAnchors) && shot3dRec.scene3d!.worldAnchors!.length > 0)),
+    );
+    const stdAnchorsOut: ProjectedWorldAnchor[] | undefined = stdHasAnchors ? [] : undefined;
+    const stdResolveAnchorOpacity = stdHasAnchors
+      ? (anchor: NormalizedWebgl3dWorldAnchor) =>
+          anchor.atWord
+            ? evaluateAnyAtWordOpacity(anchor.atWord as AtWordSpec, sceneProgress, {
+                narration: shot.narration,
+                durationSec:
+                  typeof shot.durationSec === 'number' &&
+                  Number.isFinite(shot.durationSec) &&
+                  shot.durationSec > 0
+                    ? shot.durationSec
+                    : 4.5,
+                wordTimestamps: shot.wordTimestamps,
+                dialogueTurns: shot.dialogueTurns as readonly DialogueTurnTimingLike[] | undefined,
+              })
+            : 1
+      : undefined;
     const webgl3dActive =
       isWebgl3dShot(shot) &&
       runAddonSafe(
@@ -43124,6 +43233,7 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
             width,
             height,
             globalSec,
+            localSec,
             sceneProgress,
             durationSec: shot.durationSec,
             orbitDeg: camFrame.orbitDeg,
@@ -43132,9 +43242,36 @@ function drawBlueprint2dSceneInner(params: Blueprint2dRenderParams): void {
             audioLevel: webgl3dAudioLevel,
             audioOpenness: webgl3dAudioOpenness,
             audioWidth: webgl3dAudioWidth,
+            audioDriveEnvelopes:
+              voiceEnvelope || bgmEnvelope
+                ? { voice: voiceEnvelope, bgm: bgmEnvelope, sampleRateHz: 60 }
+                : null,
+            isFinalExport,
+            exportFullRes3d,
+            assetLibraryMedia,
+            worldAnchorOut: stdAnchorsOut,
+            resolveWorldAnchorOpacity: stdResolveAnchorOpacity,
+            resolveImpulseAtWordSec: (atWord) => {
+              const dur =
+                typeof shot.durationSec === 'number' &&
+                Number.isFinite(shot.durationSec) &&
+                shot.durationSec > 0
+                  ? shot.durationSec
+                  : 4.5;
+              const normT = resolveStructuredAtWordNormalizedT(atWord as AtWordSpec, {
+                narration: shot.narration,
+                durationSec: dur,
+                wordTimestamps: shot.wordTimestamps,
+                dialogueTurns: shot.dialogueTurns as readonly DialogueTurnTimingLike[] | undefined,
+              });
+              return normT * dur;
+            },
           }),
         false,
       ) === true;
+    if (webgl3dActive && stdAnchorsOut && stdAnchorsOut.length > 0) {
+      drawProjectedWorldAnchors(ctx, stdAnchorsOut, width, height);
+    }
     if (isWebgl3dShot(shot) && !webgl3dActive && bg === 'blank_canvas' && !shot.canvasBaseColor) {
       ctx.save();
       ctx.fillStyle = getWebgl3dFallbackBackgroundHex(shot);

@@ -18,7 +18,7 @@ import {
   sanitizeStrictHex6,
 } from './overrideResolver';
 
-export const WEBGL3D_QUALITY_MODES = ['draft', 'balanced', 'master'] as const;
+export const WEBGL3D_QUALITY_MODES = ['draft', 'balanced', 'master', 'ultra'] as const;
 export type Webgl3dQualityMode = (typeof WEBGL3D_QUALITY_MODES)[number];
 
 export const WEBGL3D_SHAKE_PRESETS = [
@@ -74,6 +74,7 @@ export interface NormalizedWebgl3dQualityProfile {
   segmentFactor: number;
   allowShadows: boolean;
   shadowMapSize: number;
+  maxShadowLights?: number;
   allowSelectiveBloomPostPass: boolean;
   allowTransmission: boolean;
   allowPlanarReflection: boolean;
@@ -103,6 +104,17 @@ const QUALITY_TABLE: Record<Webgl3dQualityMode, Omit<NormalizedWebgl3dQualityPro
     segmentFactor: 1.0,
     allowShadows: true,
     shadowMapSize: 1024,
+    maxShadowLights: 1,
+    allowSelectiveBloomPostPass: true,
+    allowTransmission: true,
+    allowPlanarReflection: true,
+  },
+  ultra: {
+    resolutionScaleCap: 1.0,
+    segmentFactor: 1.0,
+    allowShadows: true,
+    shadowMapSize: 2048,
+    maxShadowLights: 2,
     allowSelectiveBloomPostPass: true,
     allowTransmission: true,
     allowPlanarReflection: true,
@@ -112,17 +124,18 @@ const QUALITY_TABLE: Record<Webgl3dQualityMode, Omit<NormalizedWebgl3dQualityPro
 export function isValidWebgl3dQualityMode(raw: unknown): raw is Webgl3dQualityMode {
   if (typeof raw !== 'string') return false;
   const k = raw.trim().toLowerCase();
-  return k === 'draft' || k === 'balanced' || k === 'master';
+  return k === 'draft' || k === 'balanced' || k === 'master' || k === 'ultra';
 }
 
-const ALLOWED_SHADOW_MAP_SIZES = [0, 256, 512, 1024] as const;
+const ALLOWED_SHADOW_MAP_SIZES = [0, 256, 512, 1024, 2048] as const;
 
-function clampShadowMapSize(raw: number): number {
-  const clamped = clampNumeric(raw, 0, 1024);
+export function clampShadowMapSize(raw: number, maxAllowed = 1024): number {
+  const clamped = clampNumeric(raw, 0, maxAllowed);
   let best: number = ALLOWED_SHADOW_MAP_SIZES[0];
   let bestDist = Math.abs(clamped - best);
   for (let i = 1; i < ALLOWED_SHADOW_MAP_SIZES.length; i++) {
     const candidate = ALLOWED_SHADOW_MAP_SIZES[i];
+    if (candidate > maxAllowed) break;
     const dist = Math.abs(clamped - candidate);
     if (dist < bestDist) {
       best = candidate;
@@ -180,8 +193,11 @@ export function normalizeWebgl3dQuality(raw: unknown): NormalizedWebgl3dQualityP
       ? ((rawMode as string).trim().toLowerCase() as Webgl3dQualityMode)
       : 'balanced';
     const base = QUALITY_TABLE[mode];
+    const maxShadowSize = mode === 'ultra' ? 2048 : 1024;
+    const maxResCap = mode === 'ultra' ? 1.0 : 0.75;
     const shadowMapSize = clampShadowMapSize(
       pickNumericOverride(obj.shadowMapSize, base.shadowMapSize, 512),
+      maxShadowSize,
     );
     return {
       enabled: true,
@@ -189,8 +205,9 @@ export function normalizeWebgl3dQuality(raw: unknown): NormalizedWebgl3dQualityP
       resolutionScaleCap: clampNumeric(
         pickNumericOverride(obj.resolutionScaleCap, base.resolutionScaleCap, 0.75),
         0.4,
-        0.75,
+        maxResCap,
       ),
+      maxShadowLights: mode === 'ultra' ? 2 : 1,
       segmentFactor: clampNumeric(
         pickNumericOverride(obj.segmentFactor, base.segmentFactor, 1.0),
         0.25,
@@ -249,18 +266,193 @@ export interface NormalizedWebgl3dBloom {
 
 export function normalizeWebgl3dBloom(
   raw: boolean | Webgl3dBloomSpec | undefined,
+  opts?: { hdrDefaultThreshold?: boolean },
 ): NormalizedWebgl3dBloom {
   const obj = raw && typeof raw === 'object' ? raw : null;
   const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  const defaultThreshold = opts?.hdrDefaultThreshold ? 1.05 : 0.75;
   return {
     enabled,
     strength: clampNumeric(pickNumericOverride(obj?.strength, 0.55, 0.55), 0, 2.5),
     radius: clampNumeric(pickNumericOverride(obj?.radius, 0.4, 0.4), 0, 1.5),
-    threshold: clampNumeric(pickNumericOverride(obj?.threshold, 0.75, 0.75), 0, 1.5),
+    threshold: clampNumeric(pickNumericOverride(obj?.threshold, defaultThreshold, defaultThreshold), 0, 2.5),
     color: sanitizeStrictHex6(obj?.color, '#7DD3FC'),
     opacity: clampNumeric(pickNumericOverride(obj?.opacity, 0.52, 0.52), 0.05, 0.95),
     scale: clampNumeric(pickNumericOverride(obj?.scale, 2.2, 2.2), 1.1, 4.5),
     forceFallback: obj?.forceFallback === true,
+  };
+}
+
+export interface Webgl3dDofSpec {
+  enabled?: boolean;
+  focusDistance?: number;
+  focusMeshId?: string;
+  aperture?: number;
+  maxBlur?: number;
+}
+
+export interface NormalizedWebgl3dDof {
+  enabled: boolean;
+  focusDistance: number;
+  focusMeshId: string | null;
+  aperture: number;
+  maxBlur: number;
+}
+
+export function normalizeWebgl3dDof(
+  raw: boolean | Webgl3dDofSpec | undefined,
+): NormalizedWebgl3dDof {
+  if (raw === undefined || raw === null || raw === false) {
+    return {
+      enabled: false,
+      focusDistance: 7.5,
+      focusMeshId: null,
+      aperture: 0.35,
+      maxBlur: 0.012,
+    };
+  }
+  const obj = typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  const rawMeshId = typeof obj?.focusMeshId === 'string' ? obj.focusMeshId.trim() : '';
+  return {
+    enabled,
+    focusDistance: clampNumeric(pickNumericOverride(obj?.focusDistance, 7.5, 7.5), 0.2, 250),
+    focusMeshId: rawMeshId.length > 0 ? rawMeshId : null,
+    aperture: clampNumeric(pickNumericOverride(obj?.aperture, 0.35, 0.35), 0, 2.0),
+    maxBlur: clampNumeric(pickNumericOverride(obj?.maxBlur, 0.012, 0.012), 0, 0.05),
+  };
+}
+
+export interface Webgl3dColorGradeSpec {
+  enabled?: boolean;
+  contrast?: number;
+  saturation?: number;
+  temperature?: number;
+  tint?: number;
+  vignette?: number;
+  shadowTint?: string;
+  highlightTint?: string;
+}
+
+export interface NormalizedWebgl3dColorGrade {
+  enabled: boolean;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  tint: number;
+  vignette: number;
+  shadowTint: string;
+  highlightTint: string;
+}
+
+export function normalizeWebgl3dColorGrade(
+  raw: boolean | Webgl3dColorGradeSpec | undefined,
+): NormalizedWebgl3dColorGrade {
+  if (raw === undefined || raw === null || raw === false) {
+    return {
+      enabled: false,
+      contrast: 1.0,
+      saturation: 1.0,
+      temperature: 0.0,
+      tint: 0.0,
+      vignette: 0.0,
+      shadowTint: '#000000',
+      highlightTint: '#FFFFFF',
+    };
+  }
+  const obj = typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  return {
+    enabled,
+    contrast: clampNumeric(pickNumericOverride(obj?.contrast, 1.0, 1.0), 0.4, 2.0),
+    saturation: clampNumeric(pickNumericOverride(obj?.saturation, 1.0, 1.0), 0.0, 2.2),
+    temperature: clampNumeric(pickNumericOverride(obj?.temperature, 0.0, 0.0), -1.0, 1.0),
+    tint: clampNumeric(pickNumericOverride(obj?.tint, 0.0, 0.0), -1.0, 1.0),
+    vignette: clampNumeric(pickNumericOverride(obj?.vignette, 0.0, 0.0), 0.0, 1.0),
+    shadowTint: sanitizeStrictHex6(obj?.shadowTint, '#000000'),
+    highlightTint: sanitizeStrictHex6(obj?.highlightTint, '#FFFFFF'),
+  };
+}
+
+export interface Webgl3dPostProcessSpec {
+  enabled?: boolean;
+  bloom?: boolean | Webgl3dBloomSpec;
+  dof?: boolean | Webgl3dDofSpec;
+  colorGrade?: boolean | Webgl3dColorGradeSpec;
+  filmGrain?: number;
+  chromaticAberration?: number;
+}
+
+export interface NormalizedWebgl3dPostProcess {
+  enabled: boolean;
+  useUnifiedHdrPipeline: boolean;
+  bloom: NormalizedWebgl3dBloom;
+  dof: NormalizedWebgl3dDof;
+  colorGrade: NormalizedWebgl3dColorGrade;
+  filmGrain: number;
+  chromaticAberration: number;
+}
+
+/**
+ * Normalizes opt-in `webgl3d.postProcess` (plus legacy top-level `bloom` & `camera.dof`).
+ * - When `postProcess` and `camera.dof` are omitted, `useUnifiedHdrPipeline` stays `false`
+ *   so legacy `bloom`-only blueprints render identically via their original path.
+ * - When `postProcess` or `camera.dof` is authored, HDR bloom defaults threshold to `1.05`
+ *   so SDR `canvasMap` text/eyes stay crisp while HDR emissives (`> 1.05`) bloom.
+ */
+export function normalizeWebgl3dPostProcess(
+  rawPostProcess: boolean | Webgl3dPostProcessSpec | undefined,
+  rawLegacyBloom: boolean | Webgl3dBloomSpec | undefined,
+  rawCameraDof: boolean | Webgl3dDofSpec | undefined,
+): NormalizedWebgl3dPostProcess {
+  const ppObj =
+    rawPostProcess && typeof rawPostProcess === 'object' && !Array.isArray(rawPostProcess)
+      ? rawPostProcess
+      : null;
+  const explicitlyDisabled =
+    rawPostProcess === false || (Boolean(ppObj) && ppObj!.enabled === false);
+  const hasPostProcessOptIn =
+    !explicitlyDisabled &&
+    (rawPostProcess === true ||
+      Boolean(ppObj) ||
+      rawCameraDof === true ||
+      (Boolean(rawCameraDof) &&
+        typeof rawCameraDof === 'object' &&
+        (rawCameraDof as Webgl3dDofSpec).enabled !== false));
+
+  const bloomInput =
+    ppObj && ppObj.bloom !== undefined ? ppObj.bloom : rawLegacyBloom;
+  const dofInput =
+    ppObj && ppObj.dof !== undefined ? ppObj.dof : rawCameraDof;
+  const cgInput = ppObj ? ppObj.colorGrade : undefined;
+
+  const bloom = normalizeWebgl3dBloom(
+    explicitlyDisabled ? false : bloomInput,
+    { hdrDefaultThreshold: hasPostProcessOptIn },
+  );
+  const dof = normalizeWebgl3dDof(explicitlyDisabled ? false : dofInput);
+  const colorGrade = normalizeWebgl3dColorGrade(explicitlyDisabled ? false : cgInput);
+  const filmGrain = explicitlyDisabled
+    ? 0
+    : clampNumeric(pickNumericOverride(ppObj?.filmGrain, 0, 0), 0, 0.35);
+  const chromaticAberration = explicitlyDisabled
+    ? 0
+    : clampNumeric(pickNumericOverride(ppObj?.chromaticAberration, 0, 0), 0, 0.05);
+
+  const anyActive =
+    bloom.enabled ||
+    dof.enabled ||
+    colorGrade.enabled ||
+    filmGrain > 0.0001 ||
+    chromaticAberration > 0.0001;
+  return {
+    enabled: !explicitlyDisabled && anyActive,
+    useUnifiedHdrPipeline: hasPostProcessOptIn && anyActive,
+    bloom,
+    dof,
+    colorGrade,
+    filmGrain,
+    chromaticAberration,
   };
 }
 

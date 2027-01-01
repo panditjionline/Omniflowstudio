@@ -1286,6 +1286,230 @@ export function playProceduralSfxCue(
 
 // ---------- Master Studio Audio Mixer (Voice + Lead-In/Trail-Out + Auto-Ducked BGM + Auto-SFX) ----------
 
+export interface AudioDuckingConfig {
+  bgmSpeechGain?: number;
+  bgmPauseGain?: number;
+  sfxSpeechGain?: number;
+}
+
+export interface NormalizedAudioDucking {
+  bgmSpeechGain: number;
+  bgmPauseGain: number;
+  sfxSpeechGain: number;
+  hasExplicitBgmPauseGain: boolean;
+}
+
+export const DEFAULT_AUDIO_DUCKING = {
+  bgmSpeechGain: 0.12,
+  bgmPauseGain: 0.34,
+  sfxSpeechGain: 0.62,
+} as const;
+
+export function normalizeAudioDucking(
+  raw: AudioDuckingConfig | null | undefined,
+): NormalizedAudioDucking {
+  const clampGain = (v: unknown, fb: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fb;
+  const hasExplicitBgmPauseGain =
+    Boolean(raw) && typeof raw!.bgmPauseGain === 'number' && Number.isFinite(raw!.bgmPauseGain);
+  return {
+    bgmSpeechGain: clampGain(raw?.bgmSpeechGain, DEFAULT_AUDIO_DUCKING.bgmSpeechGain),
+    bgmPauseGain: clampGain(raw?.bgmPauseGain, DEFAULT_AUDIO_DUCKING.bgmPauseGain),
+    sfxSpeechGain: clampGain(raw?.sfxSpeechGain, DEFAULT_AUDIO_DUCKING.sfxSpeechGain),
+    hasExplicitBgmPauseGain,
+  };
+}
+
+export type AmbientBedKind = 'wind' | 'rain' | 'crowd' | 'room_tone' | 'ocean' | 'fire';
+
+export interface AmbientBedSpec {
+  enabled?: boolean;
+  kind?: AmbientBedKind | string;
+  volume?: number;
+  filterHz?: number;
+}
+
+export interface NormalizedAmbientBed {
+  enabled: boolean;
+  kind: AmbientBedKind;
+  volume: number;
+  filterHz: number;
+}
+
+const AMBIENT_BED_DEFAULTS: Record<AmbientBedKind, { filterHz: number; defaultVol: number }> = {
+  wind: { filterHz: 420, defaultVol: 0.11 },
+  rain: { filterHz: 1850, defaultVol: 0.10 },
+  crowd: { filterHz: 950, defaultVol: 0.08 },
+  room_tone: { filterHz: 260, defaultVol: 0.06 },
+  ocean: { filterHz: 520, defaultVol: 0.11 },
+  fire: { filterHz: 780, defaultVol: 0.09 },
+};
+
+export function normalizeAmbientBed(
+  raw: AmbientBedSpec | boolean | string | null | undefined,
+): NormalizedAmbientBed | null {
+  if (raw === undefined || raw === null || raw === false) return null;
+  if (raw === true) {
+    return { enabled: true, kind: 'room_tone', volume: 0.06, filterHz: 260 };
+  }
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase();
+    if (!k || k === 'none') return null;
+    const kind: AmbientBedKind = Object.prototype.hasOwnProperty.call(AMBIENT_BED_DEFAULTS, k)
+      ? (k as AmbientBedKind)
+      : 'room_tone';
+    const def = AMBIENT_BED_DEFAULTS[kind];
+    return { enabled: true, kind, volume: def.defaultVol, filterHz: def.filterHz };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.enabled === false) return null;
+  const k = typeof raw.kind === 'string' ? raw.kind.trim().toLowerCase() : 'room_tone';
+  if (k === 'none') return null;
+  const kind: AmbientBedKind = Object.prototype.hasOwnProperty.call(AMBIENT_BED_DEFAULTS, k)
+    ? (k as AmbientBedKind)
+    : 'room_tone';
+  const def = AMBIENT_BED_DEFAULTS[kind];
+  const volume =
+    typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+      ? Math.max(0, Math.min(0.6, raw.volume))
+      : def.defaultVol;
+  const filterHz =
+    typeof raw.filterHz === 'number' && Number.isFinite(raw.filterHz)
+      ? Math.max(80, Math.min(8000, raw.filterHz))
+      : def.filterHz;
+  return { enabled: true, kind, volume, filterHz };
+}
+
+export interface SfxEventSpec {
+  id?: string;
+  kind: StudioSfxKind | string;
+  atSec?: number;
+  atT?: number;
+  atWord?: string | Record<string, unknown>;
+  shotIndex?: number;
+  volume?: number;
+  durationSec?: number;
+}
+
+const VALID_SFX_KIND_SET = new Set<string>([
+  'temple_bell',
+  'thunder',
+  'whoosh',
+  'sword',
+  'wind',
+  'sparkle',
+  'footsteps',
+  'pop',
+  'vedic_bell',
+  'cosmic_chime',
+  'rising_tone',
+]);
+
+export function resolveStudioSfxKindAlias(raw: unknown): StudioSfxKind | null {
+  if (typeof raw !== 'string') return null;
+  const k = raw.trim().toLowerCase();
+  if (!k || k === 'none') return null;
+  if (k === 'bell') return 'temple_bell';
+  if (k === 'chime') return 'sparkle';
+  if (k === 'impact') return 'thunder';
+  return VALID_SFX_KIND_SET.has(k) ? (k as StudioSfxKind) : null;
+}
+
+export function normalizeSfxEventsToCues(
+  rawEvents: ReadonlyArray<SfxEventSpec> | undefined | null,
+  totalDurationSec: number,
+  resolveWordSec?: (evt: SfxEventSpec) => number | null,
+): StudioSfxCue[] {
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) return [];
+  const safeTotal = Number.isFinite(totalDurationSec) && totalDurationSec > 0 ? totalDurationSec : 1;
+  const out: StudioSfxCue[] = [];
+  const cap = Math.min(64, rawEvents.length);
+  for (let i = 0; i < cap; i++) {
+    const evt = rawEvents[i];
+    if (!evt || typeof evt !== 'object') continue;
+    const kind = resolveStudioSfxKindAlias(evt.kind);
+    if (!kind) continue;
+    let timeSec = -1;
+    if (typeof evt.atSec === 'number' && Number.isFinite(evt.atSec) && evt.atSec >= 0) {
+      timeSec = evt.atSec;
+    } else if (evt.atWord !== undefined && evt.atWord !== null && resolveWordSec) {
+      const wt = resolveWordSec(evt);
+      if (wt !== null && Number.isFinite(wt) && wt >= 0) {
+        timeSec = wt;
+      }
+    }
+    if (timeSec < 0 && typeof evt.atT === 'number' && Number.isFinite(evt.atT)) {
+      timeSec = Math.max(0, Math.min(1, evt.atT)) * safeTotal;
+    }
+    if (timeSec < 0 || timeSec > safeTotal - 0.04) continue;
+    const volume =
+      typeof evt.volume === 'number' && Number.isFinite(evt.volume)
+        ? Math.max(0, Math.min(1, evt.volume))
+        : 0.35;
+    const durationSec =
+      typeof evt.durationSec === 'number' && Number.isFinite(evt.durationSec) && evt.durationSec > 0
+        ? Math.min(15, evt.durationSec)
+        : undefined;
+    out.push({ timeSec, kind, volume, durationSec });
+  }
+  return out;
+}
+
+function scheduleAmbientBedIntoBus(
+  offline: OfflineAudioContext,
+  targetBus: AudioNode,
+  bed: NormalizedAmbientBed,
+  totalDurationSec: number,
+  voiceBuffer: AudioBuffer | null,
+  leadInSec: number,
+  speechCadence: number,
+): void {
+  const safeDur = Math.max(0.1, totalDurationSec);
+  const seedMap: Record<AmbientBedKind, number> = {
+    wind: 1301,
+    rain: 2909,
+    crowd: 4409,
+    room_tone: 5501,
+    ocean: 6823,
+    fire: 8111,
+  };
+  const usePink = bed.kind !== 'rain';
+  const noiseBuf = createDeterministicNoiseBuffer(offline, 3.0, seedMap[bed.kind], usePink);
+
+  const src = offline.createBufferSource();
+  src.buffer = noiseBuf;
+  src.loop = true;
+
+  const filter = offline.createBiquadFilter();
+  filter.type = bed.kind === 'rain' ? 'bandpass' : 'lowpass';
+  filter.frequency.value = bed.filterHz;
+  filter.Q.value = bed.kind === 'wind' || bed.kind === 'ocean' ? 1.8 : bed.kind === 'rain' ? 0.65 : 0.707;
+
+  const bedGain = offline.createGain();
+  const fadeIn = Math.min(0.45, safeDur * 0.2);
+  const fadeOut = Math.min(0.6, safeDur * 0.25);
+  const fadeOutStart = Math.max(fadeIn + 0.05, safeDur - fadeOut);
+  const duckVol = voiceBuffer ? bed.volume * 0.72 : bed.volume;
+
+  bedGain.gain.setValueAtTime(0.0001, 0);
+  bedGain.gain.linearRampToValueAtTime(bed.volume, Math.max(0.02, fadeIn));
+  if (voiceBuffer && fadeOutStart > fadeIn + 0.15) {
+    bedGain.gain.setTargetAtTime(duckVol, Math.max(fadeIn, leadInSec), 0.18);
+    const speechEnd = computeScaledSpeechEndSec(leadInSec, voiceBuffer.duration, speechCadence);
+    if (speechEnd < fadeOutStart - 0.1) {
+      bedGain.gain.setTargetAtTime(bed.volume, speechEnd, 0.25);
+    }
+  }
+  bedGain.gain.setValueAtTime(duckVol, fadeOutStart);
+  bedGain.gain.linearRampToValueAtTime(0.0001, Math.max(fadeOutStart + 0.02, safeDur - 0.01));
+
+  src.connect(filter);
+  filter.connect(bedGain);
+  bedGain.connect(targetBus);
+  src.start(0);
+  src.stop(safeDur);
+}
+
 export interface MasterStudioAudioMixParams {
   voiceBuffer: AudioBuffer | null;
   voiceGender?: 'male' | 'female' | 'dialogue';
@@ -1298,6 +1522,12 @@ export interface MasterStudioAudioMixParams {
   bgmStartSec?: number;
   enableAutoSfx?: boolean;
   sfxCues?: StudioSfxCue[];
+  /** Optional Batch 3 parametric SFX event list (always honored when provided) */
+  sfxEvents?: SfxEventSpec[];
+  /** Optional Batch 3 looping procedural ambient bed (`wind` | `rain` | `crowd` | `room_tone` | `ocean` | `fire`) */
+  ambientBed?: AmbientBedSpec | boolean | string | null;
+  /** Optional Batch 3 ducking gain overrides (defaults bit-identically to 0.12 / 0.34 / 0.62) */
+  ducking?: AudioDuckingConfig | null;
   totalDurationSec: number;
   leadInSec: number;
   visualPreset: VisualPresetId;
@@ -1593,6 +1823,9 @@ export async function buildMasterStudioAudioMix(
     bgmStartSec = 0,
     enableAutoSfx = true,
     sfxCues = [],
+    sfxEvents = [],
+    ambientBed = null,
+    ducking: rawDucking = null,
     totalDurationSec,
     leadInSec,
     visualPreset,
@@ -1601,6 +1834,16 @@ export async function buildMasterStudioAudioMix(
     masteringCurve = 'transparent_broadcast_14lufs',
     speechCadence = 1.0,
   } = params;
+
+  const ducking = normalizeAudioDucking(rawDucking);
+  const normalizedAmbientBed = normalizeAmbientBed(ambientBed);
+  const normalizedSfxEventCues = normalizeSfxEventsToCues(sfxEvents, totalDurationSec);
+  const combinedSfxCues =
+    normalizedSfxEventCues.length > 0
+      ? [...(enableAutoSfx ? sfxCues : []), ...normalizedSfxEventCues]
+      : enableAutoSfx
+        ? sfxCues
+        : [];
 
   const isBgmExplicitlyOff = bgmEnabled === false || bgmMode === 'none';
   const effectiveBgmMode: BgmMode = isBgmExplicitlyOff ? 'none' : bgmMode;
@@ -1620,9 +1863,10 @@ export async function buildMasterStudioAudioMix(
     (Boolean(effectiveMood) ||
       hasPerShotProceduralBgm ||
       (effectiveBgmMode === 'upload_bgm' && Boolean(decodedBgmBuffer)));
-  const hasSfx = enableAutoSfx && sfxCues.length > 0;
+  const hasSfx = combinedSfxCues.length > 0;
+  const hasAmbientBed = Boolean(normalizedAmbientBed);
 
-  if (!voiceBuffer && !hasBgm && !hasSfx) return null;
+  if (!voiceBuffer && !hasBgm && !hasSfx && !hasAmbientBed) return null;
 
   const OfflineCtx =
     window.OfflineAudioContext ||
@@ -1747,9 +1991,13 @@ export async function buildMasterStudioAudioMix(
   if (hasBgm) {
     const bgmBus = offline.createGain();
     const isUploadedTrack = bgmMode === 'upload_bgm' && Boolean(decodedBgmBuffer);
-    // Strict 12% BGM level during speech for crystal-clear vocal intelligibility
-    const duckedLevel = voiceBuffer ? 0.12 : 0.42;
-    const swellLevel = isUploadedTrack ? 0.30 : 0.34;
+    // Strict 12% BGM level during speech by default (overridable via opt-in `ducking`)
+    const duckedLevel = voiceBuffer ? ducking.bgmSpeechGain : 0.42;
+    const swellLevel = ducking.hasExplicitBgmPauseGain
+      ? ducking.bgmPauseGain
+      : isUploadedTrack
+        ? 0.30
+        : DEFAULT_AUDIO_DUCKING.bgmPauseGain;
     const fadeOutDur = Math.min(1.0, Math.max(0.25, safeTotalDur * 0.2));
     const fadeOutStart = Math.max(0.15, safeTotalDur - fadeOutDur);
     const fadeOutEnd = Math.max(fadeOutStart + 0.04, safeTotalDur - 0.015);
@@ -1848,7 +2096,7 @@ export async function buildMasterStudioAudioMix(
 
         if (t < Math.min(speechEnd, safeTotalDur - 0.05) && isSpeaking !== prevSpeaking) {
           sfxBus.gain.setTargetAtTime(
-            isSpeaking ? 0.62 : 1.0,
+            isSpeaking ? ducking.sfxSpeechGain : 1.0,
             t,
             isSpeaking ? 0.055 : 0.16,
           );
@@ -1861,12 +2109,25 @@ export async function buildMasterStudioAudioMix(
     }
 
     sfxBus.connect(masterLeveler);
-    scheduleAutoSfxCues(offline, sfxBus, sfxCues, totalDurationSec);
+    scheduleAutoSfxCues(offline, sfxBus, combinedSfxCues, totalDurationSec);
+  }
+
+  // 4. Optional Batch 3 looping procedural ambient bed (zero external files)
+  if (normalizedAmbientBed) {
+    scheduleAmbientBedIntoBus(
+      offline,
+      masterLeveler,
+      normalizedAmbientBed,
+      safeTotalDur,
+      voiceBuffer,
+      safeLeadInSec,
+      safeCadence,
+    );
   }
 
   const renderedMix = await offline.startRendering();
   // Post-mix -14 LUFS verification + transparent soft limiter normalization without clipping
-  if (voiceBuffer || hasBgm) {
+  if (voiceBuffer || hasBgm || hasAmbientBed) {
     const chArrays: Float32Array[] = [];
     for (let c = 0; c < renderedMix.numberOfChannels; c++) {
       chArrays.push(renderedMix.getChannelData(c));

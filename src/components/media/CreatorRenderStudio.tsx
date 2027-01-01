@@ -102,6 +102,7 @@ import {
   getCachedCustomAssetVaultItems,
   getCustomAssetVaultRevision,
   hydrateCustomAssetVaultFromDb,
+  isCustomAssetVaultEnabled,
   setCustomAssetVaultEnabled,
   subscribeCustomAssetVault,
   upsertCustomAssetVaultItems,
@@ -256,7 +257,10 @@ import {
   ShareablePackPresetDefaults,
 } from '../../services/adaptiveStyleMemory';
 import { applyScene2dTemplateToStoryboard } from '../../services/characterRig2dEngine';
-import { clearStaticBackgroundCache } from '../../services/blueprint2dSceneEngine';
+import {
+  clearStaticBackgroundCache,
+  setBlueprint2dContractTier,
+} from '../../services/blueprint2dSceneEngine';
 import {
   applyDirectBlueprintControlsToStoryboard,
   compileScriptToV5BlueprintJson,
@@ -785,6 +789,7 @@ export function CreatorRenderStudio({
     () => initialSessionSnapshotRef.current?.enableAutoSfx ?? true,
   );
   const [studioUiMode, setStudioUiMode] = useState<StudioUiMode>(() => loadStudioUiMode());
+  const [exportFullRes3d, setExportFullRes3d] = useState<boolean>(false);
   const isBrowserOnline = useOnlineStatus();
   const [offlineLocalOnlyMode, setOfflineLocalOnlyMode] = useState<boolean>(() =>
     loadOfflineLocalOnlyMode(),
@@ -932,12 +937,14 @@ export function CreatorRenderStudio({
   );
   const [selectedVaultRigKey, setSelectedVaultRigKey] = useState<string>('');
   const vaultRigItems = useMemo(
-    () => getCachedCustomAssetVaultItems(),
+    () => (isCustomAssetVaultEnabled() ? getCachedCustomAssetVaultItems() : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [assetVaultRevision],
   );
   useEffect(() => {
-    void hydrateCustomAssetVaultFromDb();
+    if (isCustomAssetVaultEnabled()) {
+      void hydrateCustomAssetVaultFromDb();
+    }
     return subscribeCustomAssetVault(() => {
       setAssetVaultRevision(getCustomAssetVaultRevision());
     });
@@ -5134,6 +5141,7 @@ export function CreatorRenderStudio({
           customGraphics,
           backgroundImageUrl,
           previewCanvas: previewCanvasRef.current,
+          exportFullRes3d,
           signal: controller.signal,
           onProgress: (info) => {
             if (!isMountedRef.current) return;
@@ -5704,6 +5712,7 @@ export function CreatorRenderStudio({
           customGraphics,
           backgroundImageUrl,
           previewCanvas: previewCanvasRef.current,
+          exportFullRes3d,
           signal: controller.signal,
           onProgress: (info) => {
             const overallPct = Math.round(((i + info.percent / 100) / topics.length) * 100);
@@ -6107,8 +6116,13 @@ export function CreatorRenderStudio({
     };
   }, []);
 
+  useEffect(() => {
+    setBlueprint2dContractTier(studioUiMode);
+  }, [studioUiMode]);
+
   const handleToggleStudioUiMode = useCallback((mode: StudioUiMode) => {
     setStudioUiMode(mode);
+    setBlueprint2dContractTier(mode);
     saveStudioUiMode(mode);
   }, []);
 
@@ -8538,6 +8552,7 @@ export function CreatorRenderStudio({
         enable3dCharacter: false,
         rich2dSceneEngineEnabled,
         renderMode: volumetricRenderMode,
+        exportFullRes3d,
         signal: ctrl.signal,
         onProgress: (info) => {
           if (isMountedRef.current) {
@@ -9318,7 +9333,7 @@ export function CreatorRenderStudio({
 
   // Pro Mode Master Toggle: Auto-Trigger JSON Blueprint compilation on script edit/paste
   useEffect(() => {
-    if (studioUiMode !== 'pro') return;
+    if (studioUiMode === 'simple') return;
     if (!proBlueprintConfig.autoTriggerJsonBlueprint) return;
     if (lockedMasterBlueprintMeta) return;
     if (exportProgress.state === 'rendering' || generatingStoryboard || runningIdeaAutoSetup) return;
@@ -10313,7 +10328,16 @@ export function CreatorRenderStudio({
                 </div>
               )}
 
-              <CustomAssetVaultCard onNotice={(msg) => setStoryboardNotice(msg)} />
+              <CustomAssetVaultCard
+                onNotice={(msg) => setStoryboardNotice(msg)}
+                activeBlueprint={jsonReport.normalized}
+                onImportBundleBlueprint={(bp) => {
+                  if (bp && typeof bp === 'object') {
+                    pushJsonUndoSnapshot('Import portable bundle (.zip)');
+                    setJsonText(JSON.stringify(bp, null, 2));
+                  }
+                }}
+              />
 
               {vaultRigPickerNode}
 
@@ -10489,7 +10513,9 @@ export function CreatorRenderStudio({
             <p className="text-[11px] text-zinc-400">
               {studioUiMode === 'simple'
                 ? 'Effortless 3-step 60fps cinema video creator'
-                : 'Full Storyboard Editor, Per-Shot Visual Controls & Pro Mastering'}
+                : studioUiMode === 'ultra'
+                  ? 'Ultra Mode · Expanded 2D/2.5D/3D caps, 2048px shadows & 1024px textures'
+                  : 'Full Storyboard Editor, Per-Shot Visual Controls & Pro Mastering'}
             </p>
           </div>
         </div>
@@ -10524,6 +10550,19 @@ export function CreatorRenderStudio({
             }`}
           >
             Pro Mode
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioUiMode === 'ultra'}
+            onClick={() => handleToggleStudioUiMode('ultra')}
+            className={`min-h-[36px] rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+              studioUiMode === 'ultra'
+                ? 'bg-violet-500 text-white shadow-sm'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            Ultra Mode
           </button>
         </div>
       </div>
@@ -10639,6 +10678,13 @@ export function CreatorRenderStudio({
           onUndoJson={handleUndoJson}
           memoryGuard={preflightMemoryGuard}
           rigPickerSlot={vaultRigPickerNode}
+          activeBlueprint={jsonReport.normalized}
+          onImportBundleBlueprint={(bp) => {
+            if (bp && typeof bp === 'object') {
+              pushJsonUndoSnapshot('Import portable bundle (.zip)');
+              setJsonText(JSON.stringify(bp, null, 2));
+            }
+          }}
           starterPreviewNode={
             jsonReport.normalized.scenes.length > 0 ? (
               <SimpleStaticPreviewCanvas
@@ -13300,6 +13346,10 @@ export function CreatorRenderStudio({
         onChangeResolution={handleSelectResolution}
         fps={fps}
         onChangeFps={handleSelectFps}
+        studioTier={studioUiMode}
+        onChangeStudioTier={handleToggleStudioUiMode}
+        exportFullRes3d={exportFullRes3d}
+        onToggleExportFullRes3d={setExportFullRes3d}
         backgroundImageUrl={backgroundImageUrl}
         onChangeBackgroundImageUrl={setBackgroundImageUrl}
         hasAudioSelected={audioPrefs.mode !== 'silent'}

@@ -229,7 +229,7 @@ export interface CinemaStyleSelectionState {
   isLocked: boolean;
 }
 
-export type StudioUiMode = 'simple' | 'pro';
+export type StudioUiMode = 'simple' | 'pro' | 'ultra';
 
 export type BrandCaptionPillStyle = 'glass_cinema' | 'minimal_dark' | 'gold_outline';
 export type AudioMasteringCurveId = 'transparent_broadcast_14lufs';
@@ -579,6 +579,13 @@ export interface OmniFlowSmartPresetFile {
     cinemaSfx?: boolean;
     autoExtendDuration?: boolean;
     masteringCurve?: AudioMasteringCurveId;
+    sfxEvents?: NormalizedStoryboardDoc['audio'] extends infer A
+      ? A extends { sfxEvents?: infer S }
+        ? S
+        : undefined
+      : undefined;
+    ambientBed?: boolean | string | { enabled?: boolean; kind?: string; volume?: number; filterHz?: number };
+    ducking?: { bgmSpeechGain?: number; bgmPauseGain?: number; sfxSpeechGain?: number };
   };
   style: {
     id?: string;
@@ -875,7 +882,7 @@ export function deriveMetallicHighlight(accentHex: string): string {
 export function loadStudioUiMode(): StudioUiMode {
   try {
     const raw = window.localStorage.getItem(STUDIO_UI_MODE_KEY);
-    if (raw === 'pro' || raw === 'simple') return raw;
+    if (raw === 'ultra' || raw === 'pro' || raw === 'simple') return raw;
   } catch {
     // ignore
   }
@@ -6750,6 +6757,8 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           if (rec.engineLayer !== undefined) addonPassthrough.engineLayer = rec.engineLayer;
           if (rec.webgl3d !== undefined) addonPassthrough.webgl3d = rec.webgl3d;
           if (rec.scene3d !== undefined) addonPassthrough.scene3d = rec.scene3d;
+          if (rec.layerOrder !== undefined) addonPassthrough.layerOrder = rec.layerOrder;
+          if (rec.depthMode !== undefined) addonPassthrough.depthMode = rec.depthMode;
           if (rec.colorGrading !== undefined) addonPassthrough.colorGrading = rec.colorGrading;
           if (rec.addons !== undefined) addonPassthrough.addons = rec.addons;
           const rawShake = rec.shake ?? cameraObj?.shake;
@@ -6780,7 +6789,9 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
           (s.props && s.props.length > 0) ||
           (s.backgroundShapes && s.backgroundShapes.length > 0) ||
           (s.layers && s.layers.length > 0) ||
-          (s as { engineLayer?: string }).engineLayer === 'webgl_3d' ||
+          (s as { engineLayer?: string; webgl3d?: unknown; scene3d?: unknown }).engineLayer === 'webgl_3d' ||
+          Boolean((s as { webgl3d?: unknown }).webgl3d) ||
+          Boolean((s as { scene3d?: unknown }).scene3d) ||
           s.splitScreen ||
           s.customScenePrompt ||
           s.backgroundAssetRef ||
@@ -7005,12 +7016,21 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         }
       }
     }
+    const libModels3d: NonNullable<BlueprintAssetLibrary['models3d']> = {};
+    if (rawAssetLib.models3d && typeof rawAssetLib.models3d === 'object' && !Array.isArray(rawAssetLib.models3d)) {
+      for (const [key, val] of Object.entries(rawAssetLib.models3d as Record<string, unknown>)) {
+        const cleanKey = key.trim().slice(0, 64);
+        if (!cleanKey || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+        libModels3d[cleanKey] = { ...(val as Record<string, unknown>) };
+      }
+    }
     if (
       Object.keys(libBackgrounds).length > 0 ||
       Object.keys(libCharacters).length > 0 ||
       Object.keys(libProps).length > 0 ||
       Object.keys(libMedia).length > 0 ||
-      Object.keys(libFonts).length > 0
+      Object.keys(libFonts).length > 0 ||
+      Object.keys(libModels3d).length > 0
     ) {
       parsedAssetLibrary = {
         ...(Object.keys(libBackgrounds).length > 0 ? { backgrounds: libBackgrounds } : {}),
@@ -7018,6 +7038,7 @@ export function parseAndValidatePresetJson(rawJsonText: string): {
         ...(Object.keys(libProps).length > 0 ? { props: libProps } : {}),
         ...(Object.keys(libMedia).length > 0 ? { media: libMedia } : {}),
         ...(Object.keys(libFonts).length > 0 ? { fonts: libFonts } : {}),
+        ...(Object.keys(libModels3d).length > 0 ? { models3d: libModels3d } : {}),
       };
     }
   }
@@ -7596,6 +7617,13 @@ export function storyboardSceneToBlueprintShot(
   if (sc.customAnim?.blueprintShot) {
     return {
       ...sc.customAnim.blueprintShot,
+      ...(sc.engineLayer !== undefined && !sc.customAnim.blueprintShot.engineLayer
+        ? { engineLayer: sc.engineLayer }
+        : {}),
+      ...(sc.layerOrder && !sc.customAnim.blueprintShot.layerOrder ? { layerOrder: sc.layerOrder } : {}),
+      ...(sc.depthMode && !sc.customAnim.blueprintShot.depthMode ? { depthMode: sc.depthMode } : {}),
+      ...(sc.webgl3d !== undefined && !sc.customAnim.blueprintShot.webgl3d ? { webgl3d: sc.webgl3d } : {}),
+      ...(sc.scene3d !== undefined && !sc.customAnim.blueprintShot.scene3d ? { scene3d: sc.scene3d } : {}),
       narration: sc.narration || sc.customAnim.blueprintShot.narration,
       durationSec: sc.durationSec || sc.duration_sec || sc.customAnim.blueprintShot.durationSec || 6,
       captionText: sc.caption || sc.customAnim.blueprintShot.captionText,
@@ -7700,6 +7728,11 @@ export function storyboardSceneToBlueprintShot(
     ...(dir?.rightText ? { rightText: dir.rightText } : {}),
     ...(dir?.highlightCallout ? { highlightCallout: dir.highlightCallout } : {}),
     ...(sc.houses && sc.houses.length > 0 ? { houses: sc.houses } : {}),
+    ...(sc.engineLayer !== undefined ? { engineLayer: sc.engineLayer } : {}),
+    ...(sc.layerOrder ? { layerOrder: sc.layerOrder } : {}),
+    ...(sc.depthMode ? { depthMode: sc.depthMode } : {}),
+    ...(sc.webgl3d !== undefined ? { webgl3d: sc.webgl3d } : {}),
+    ...(sc.scene3d !== undefined ? { scene3d: sc.scene3d } : {}),
   };
 }
 
@@ -8231,7 +8264,7 @@ export function createSampleMasterBlueprintFile(): OmniFlowSmartPresetFile {
     brandName: 'YourBrand',
     footerHandle: '@YourHandle',
     description:
-      'Zero-preset neutral structural Sample Master Blueprint JSON (omniflow-ai-contract-v5.1) showing 100% custom blank_canvas scenes, universal keyframes[], kind:"group" nested containers, drawStartT/drawEndT + arrowHead trim paths, motion.useGlobalTime:true, lipSync:"rms_auto", atWord reveals, animated clipMask, reusable assetLibrary definitions ([stage_id] -> main_stage_01, speaker_a, speaker_b, topic_prop_01, topic_prop_02), minimal assetRef shot cast, offline inline media, dialogueTurns, transitions, SFX, ambientEffect, and 0..1 particleEmitters. Treat this strictly as structure only — replace all text, narration, IDs, brandName, footerHandle, palette, and SEO fields freshly from your script.',
+      'Zero-preset neutral structural Sample Master Blueprint JSON (omniflow-ai-contract-v5.1) showing 100% custom blank_canvas scenes, universal keyframes[], kind:"group" nested containers, drawStartT/drawEndT + arrowHead trim paths, motion.useGlobalTime:true, lipSync:"rms_auto", atWord reveals, animated clipMask, reusable assetLibrary definitions ([stage_id] -> main_stage_01, speaker_a, speaker_b, topic_prop_01, topic_prop_02), minimal assetRef shot cast, offline inline media, dialogueTurns, transitions, SFX, ambientEffect, and 0..1 particleEmitters. Optional opt-in webgl3d also supports mergeStatic batching (64/112/160 mesh caps), raised mobile-safe caps (36 materials, 12 instanced / 4 animated, 16 worldAnchors, 8 GPU / 32 logical canvasMaps), procedural hdriSky sky dome/sun/stars/clouds, and waterShader fresnelPower/foam. Treat this strictly as structure only — replace all text, narration, IDs, brandName, footerHandle, palette, and SEO fields freshly from your script.',
     exportedAt: new Date().toISOString(),
     rich2dSceneEngineEnabled: true,
     visualPreset: 'storytelling',

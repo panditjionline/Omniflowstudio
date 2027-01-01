@@ -4246,6 +4246,8 @@ ${passIdx === 1 || rawScenes.length + remaining >= targetScenesCount ? 'Include 
             'blur_dissolve',
             'glitch_cut',
             'whip_pan',
+            'light_leak',
+            'zoom_blur',
           ];
           const validBpVoiceProfiles: readonly BlueprintVoiceProfile[] = [
             'male_deep',

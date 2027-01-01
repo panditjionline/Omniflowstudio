@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from 'react';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -42,6 +42,107 @@ export interface BlueprintJsonHealthSummaryProps {
   actionSlot?: ReactNode;
 }
 
+export interface GroupedBlueprintDiagnosticEntry {
+  severity: 'error' | 'warning' | 'autofix' | 'preflight' | 'note';
+  code?: string;
+  path?: string;
+  message: string;
+}
+
+export interface GroupedBlueprintShotDiagnostics {
+  shots: Array<{
+    shotIndex: number;
+    shotNumber: number;
+    items: GroupedBlueprintDiagnosticEntry[];
+  }>;
+  globalItems: GroupedBlueprintDiagnosticEntry[];
+  totalCount: number;
+}
+
+function extractDiagnosticShotIndex(pathText?: string, messageText?: string): number | null {
+  const pathMatch = (pathText || '').match(/(?:^|\.|\[|\b)shots\[(\d+)\]/i);
+  if (pathMatch) {
+    const idx = Number.parseInt(pathMatch[1], 10);
+    if (Number.isFinite(idx) && idx >= 0) return idx;
+  }
+  const msgMatch = (messageText || '').match(/\bShot\s*#?\s*(\d+)\b/i);
+  if (msgMatch) {
+    const num = Number.parseInt(msgMatch[1], 10);
+    if (Number.isFinite(num) && num >= 1) return num - 1;
+  }
+  return null;
+}
+
+/**
+ * Pure per-shot diagnostic grouper called lazily only when the collapsible
+ * "JSON Warnings / Diagnostics" inspector is expanded.
+ */
+export function groupBlueprintDiagnosticsByShot(
+  schemaReport: BlueprintValidationReport,
+  extraRepairs: string[] = [],
+  extraWarnings: string[] = [],
+): GroupedBlueprintShotDiagnostics {
+  const byShot = new Map<number, GroupedBlueprintDiagnosticEntry[]>();
+  const globalItems: GroupedBlueprintDiagnosticEntry[] = [];
+  let totalCount = 0;
+
+  const pushEntry = (
+    entry: GroupedBlueprintDiagnosticEntry,
+    pathText?: string,
+  ) => {
+    totalCount += 1;
+    const shotIdx = extractDiagnosticShotIndex(pathText, entry.message);
+    if (shotIdx !== null && shotIdx >= 0) {
+      let list = byShot.get(shotIdx);
+      if (!list) {
+        list = [];
+        byShot.set(shotIdx, list);
+      }
+      list.push(entry);
+    } else {
+      globalItems.push(entry);
+    }
+  };
+
+  for (const e of schemaReport.errors) {
+    pushEntry({ severity: 'error', code: e.code, path: e.path, message: e.message }, e.path);
+  }
+  for (const f of schemaReport.autoFixes) {
+    pushEntry({ severity: 'autofix', path: f.path, message: f.message }, f.path);
+  }
+  for (const r of extraRepairs) {
+    pushEntry({ severity: 'autofix', message: `Fixed: ${r}` });
+  }
+  for (const w of schemaReport.warnings) {
+    if (w.code === 'STALE_TEMPLATE_PRESET_MISMATCH') continue;
+    pushEntry({ severity: 'warning', code: w.code, path: w.path, message: w.message }, w.path);
+  }
+  for (const pf of schemaReport.preflight?.findings ?? []) {
+    pushEntry(
+      {
+        severity: pf.severity === 'error' ? 'error' : pf.severity === 'warning' ? 'warning' : 'preflight',
+        code: pf.code,
+        path: pf.path,
+        message: pf.message,
+      },
+      pf.path,
+    );
+  }
+  for (const note of extraWarnings) {
+    pushEntry({ severity: 'note', message: note });
+  }
+
+  const shots = Array.from(byShot.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([shotIndex, items]) => ({
+      shotIndex,
+      shotNumber: shotIndex + 1,
+      items,
+    }));
+
+  return { shots, globalItems, totalCount };
+}
+
 export function BlueprintJsonHealthSummary({
   schemaReport,
   jsonOk,
@@ -60,6 +161,7 @@ export function BlueprintJsonHealthSummary({
   actionSlot,
 }: BlueprintJsonHealthSummaryProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [shotDiagnosticsOpen, setShotDiagnosticsOpen] = useState(false);
   const [runtime3dErrors, setRuntime3dErrors] = useState<ReadonlyArray<Webgl3dRuntimeErrorEntry>>(
     () => getWebgl3dRuntimeErrors(),
   );
@@ -126,6 +228,19 @@ export function BlueprintJsonHealthSummary({
     preflightFindings.length > 0 ||
     extraRepairs.length > 0 ||
     extraWarnings.length > 0;
+
+  const groupedShotDiagnostics = useMemo(() => {
+    if (!shotDiagnosticsOpen) return null;
+    return groupBlueprintDiagnosticsByShot(schemaReport, extraRepairs, extraWarnings);
+  }, [shotDiagnosticsOpen, schemaReport, extraRepairs, extraWarnings]);
+
+  const totalGroupedDiagnosticCount =
+    schemaReport.errors.length +
+    schemaReport.autoFixes.length +
+    nonStaleWarnings.length +
+    preflightFindings.length +
+    extraRepairs.length +
+    extraWarnings.length;
 
   return (
     <div
@@ -283,9 +398,9 @@ export function BlueprintJsonHealthSummary({
           className={`mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10.5px] ${
             webgl3dStats.hasCapOverflow || hasRuntime3dErrors
               ? 'border-rose-400/45 bg-rose-500/12 text-rose-100'
-              : webgl3dStats.maxMeshes >= 56 ||
-                  webgl3dStats.maxOutlines >= 20 ||
-                  webgl3dStats.maxCanvasMaps >= 7
+              : webgl3dStats.maxMeshes >= Math.ceil((webgl3dStats.meshCap || 64) * 0.85) ||
+                  webgl3dStats.maxOutlines >= Math.ceil((webgl3dStats.outlineCap || 24) * 0.85) ||
+                  webgl3dStats.maxCanvasMaps >= Math.ceil((webgl3dStats.canvasMapCap || 8) * 0.85)
                 ? 'border-amber-400/40 bg-amber-500/10 text-amber-100'
                 : 'border-cyan-400/35 bg-cyan-500/10 text-cyan-100'
           }`}
@@ -349,8 +464,19 @@ export function BlueprintJsonHealthSummary({
             </span>
           )}
           {webgl3dStats.qualityMode && (
-            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200">
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                webgl3dStats.qualityMode === 'ultra'
+                  ? 'bg-violet-500/25 text-violet-100'
+                  : 'bg-black/30 text-emerald-200'
+              }`}
+            >
               LOD: {webgl3dStats.qualityMode}
+            </span>
+          )}
+          {webgl3dStats.demotedFromUltra && (
+            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-100">
+              Ultra → Balanced (SW GL)
             </span>
           )}
           {webgl3dStats.bloomEnabled && (
@@ -364,8 +490,14 @@ export function BlueprintJsonHealthSummary({
             </span>
           )}
           {(webgl3dStats.particleSystemCount ?? 0) > 0 && (
-            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 tabular-nums">
-              Pts {webgl3dStats.particleSystemCount}/4
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                (webgl3dStats.particleSystemCount ?? 0) > (webgl3dStats.particleSystemCap ?? 4)
+                  ? 'bg-rose-500/25 text-rose-100'
+                  : 'bg-black/30 text-amber-200'
+              }`}
+            >
+              Pts {webgl3dStats.particleSystemCount}/{webgl3dStats.particleSystemCap ?? 4}
             </span>
           )}
           {(webgl3dStats.trailRibbonCount ?? 0) > 0 && (
@@ -384,8 +516,14 @@ export function BlueprintJsonHealthSummary({
             </span>
           )}
           {(webgl3dStats.instancedMeshCount ?? 0) > 0 && (
-            <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 tabular-nums">
-              Inst {webgl3dStats.instancedMeshCount}/8
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                (webgl3dStats.instancedMeshCount ?? 0) > (webgl3dStats.instancedMeshCap ?? 12)
+                  ? 'bg-rose-500/25 text-rose-100'
+                  : 'bg-black/30 text-amber-200'
+              }`}
+            >
+              Inst {webgl3dStats.instancedMeshCount}/{webgl3dStats.instancedMeshCap ?? 12}
             </span>
           )}
           {(webgl3dStats.mergedGroupCount ?? 0) > 0 && (
@@ -612,6 +750,95 @@ export function BlueprintJsonHealthSummary({
                 <li key={`warn_${i}`}>• Note: {w}</li>
               ))}
             </ul>
+          )}
+        </div>
+      )}
+
+      {/* Batch 9.2: Collapsed-by-default Per-Shot "JSON Warnings / Diagnostics" Inspector (lazy computed on expand) */}
+      {hasDiagnosticLines && (
+        <div className="mt-2 border-t border-white/10 pt-2">
+          <button
+            type="button"
+            data-testid="json-diagnostics-collapsible-toggle"
+            aria-expanded={shotDiagnosticsOpen}
+            onClick={() => setShotDiagnosticsOpen((prev) => !prev)}
+            className="inline-flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/25 px-2.5 py-1.5 text-left text-[10.5px] font-semibold text-zinc-200 transition-colors hover:bg-black/40 hover:text-white"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-3 w-3 shrink-0 text-amber-300" />
+              <span>JSON Warnings / Diagnostics ({totalGroupedDiagnosticCount})</span>
+            </span>
+            {shotDiagnosticsOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            )}
+          </button>
+
+          {shotDiagnosticsOpen && groupedShotDiagnostics && (
+            <div
+              data-testid="json-diagnostics-collapsible-body"
+              className="mt-1.5 space-y-1.5 rounded-lg border border-white/10 bg-black/30 p-2 text-[10.5px]"
+            >
+              {groupedShotDiagnostics.globalItems.length > 0 && (
+                <details open className="rounded border border-white/10 bg-black/25 px-2 py-1">
+                  <summary className="cursor-pointer font-semibold text-zinc-200">
+                    Global / Root ({groupedShotDiagnostics.globalItems.length})
+                  </summary>
+                  <ul className="mt-1 space-y-0.5 pl-2">
+                    {groupedShotDiagnostics.globalItems.map((item, idx) => (
+                      <li
+                        key={`gdiag_${idx}`}
+                        className={
+                          item.severity === 'error'
+                            ? 'text-rose-200'
+                            : item.severity === 'autofix'
+                              ? 'text-amber-200'
+                              : item.severity === 'preflight'
+                                ? 'text-violet-200'
+                                : 'text-sky-200'
+                        }
+                      >
+                        • {item.code ? `[${item.code}] ` : ''}
+                        {item.path ? `(${item.path}) ` : ''}
+                        {item.message}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {groupedShotDiagnostics.shots.map((shotGroup) => (
+                <details
+                  key={`sdiag_${shotGroup.shotIndex}`}
+                  className="rounded border border-white/10 bg-black/25 px-2 py-1"
+                >
+                  <summary className="cursor-pointer font-semibold text-zinc-200">
+                    Shot #{shotGroup.shotNumber} ({shotGroup.items.length})
+                  </summary>
+                  <ul className="mt-1 space-y-0.5 pl-2">
+                    {shotGroup.items.map((item, idx) => (
+                      <li
+                        key={`sdiag_${shotGroup.shotIndex}_${idx}`}
+                        className={
+                          item.severity === 'error'
+                            ? 'text-rose-200'
+                            : item.severity === 'autofix'
+                              ? 'text-amber-200'
+                              : item.severity === 'preflight'
+                                ? 'text-violet-200'
+                                : 'text-sky-200'
+                        }
+                      >
+                        • {item.code ? `[${item.code}] ` : ''}
+                        {item.path ? `(${item.path}) ` : ''}
+                        {item.message}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ))}
+            </div>
           )}
         </div>
       )}

@@ -5820,6 +5820,8 @@ function drawSingleSceneLayer(opts: {
   brandLogoImage?: HTMLImageElement | null;
   brandLogoUrl?: string;
   audioPulse?: number;
+  voiceEnvelope?: Float32Array | null;
+  bgmEnvelope?: Float32Array | null;
   hasVoiceAudio?: boolean;
   lipSyncTrack?: LipSyncVisemeTrack | null;
   hasTicker?: boolean;
@@ -5843,6 +5845,8 @@ function drawSingleSceneLayer(opts: {
   hasVisibleFooterHandle?: boolean;
   reservedBottomFooterTopY?: number;
   isFinalExport?: boolean;
+  exportFullRes3d?: boolean;
+  assetLibraryMedia?: Record<string, unknown> | null;
   allowDebugPills?: boolean;
 }): ThemeVisualStyle {
   const {
@@ -5866,6 +5870,8 @@ function drawSingleSceneLayer(opts: {
     brandLogoImage = null,
     brandLogoUrl = '',
     audioPulse = 0,
+    voiceEnvelope = null,
+    bgmEnvelope = null,
     hasVoiceAudio = false,
     lipSyncTrack = null,
     hasTicker = false,
@@ -5889,6 +5895,8 @@ function drawSingleSceneLayer(opts: {
     hasVisibleFooterHandle,
     reservedBottomFooterTopY,
     isFinalExport = false,
+    exportFullRes3d = false,
+    assetLibraryMedia = null,
     allowDebugPills = false,
   } = opts;
   const isSquare = Math.abs(width - height) < 40;
@@ -6307,7 +6315,11 @@ function drawSingleSceneLayer(opts: {
         : (captionClearanceText ?? (scene.cleanCaption || scene.scene.caption || scene.scene.narration || '')),
       hasVisibleFooterHandle,
       reservedBottomFooterTopY,
+      voiceEnvelope,
+      bgmEnvelope,
       isFinalExport,
+      exportFullRes3d,
+      assetLibraryMedia,
       allowDebugPills,
     });
   } else if (shotHeroEngine === 'digital_human_3d') {
@@ -7166,6 +7178,8 @@ export interface DrawBrowserFrameParams {
   sceneImages?: Map<number, HTMLImageElement>;
   sceneVideos?: Map<number, HTMLVideoElement>;
   audioPulse?: number;
+  voiceEnvelope?: Float32Array | null;
+  bgmEnvelope?: Float32Array | null;
   hasVoiceAudio?: boolean;
   lipSyncTrack?: LipSyncVisemeTrack | null;
   enableOutro?: boolean;
@@ -7181,6 +7195,8 @@ export interface DrawBrowserFrameParams {
   renderMode?: BlueprintRenderMode;
   glowIntensityOverride?: number;
   isFinalExport?: boolean;
+  exportFullRes3d?: boolean;
+  assetLibraryMedia?: Record<string, unknown> | null;
   allowDebugPills?: boolean;
 }
 
@@ -7199,6 +7215,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     sceneImages,
     sceneVideos,
     audioPulse = 0,
+    voiceEnvelope = null,
+    bgmEnvelope = null,
     hasVoiceAudio = false,
     lipSyncTrack = null,
     enableOutro = false,
@@ -7214,6 +7232,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     renderMode,
     glowIntensityOverride,
     isFinalExport = false,
+    exportFullRes3d = false,
+    assetLibraryMedia = null,
     allowDebugPills = false,
   } = params;
 
@@ -7410,6 +7430,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
     brandLogoImage: brand.hideBrandBadge === true ? null : logoImage,
     brandLogoUrl: brand.hideBrandBadge === true ? '' : brand.logoUrl || '',
     hasVoiceAudio,
+    voiceEnvelope,
+    bgmEnvelope,
     lipSyncTrack,
     activeVisualSkill,
     customGraphics,
@@ -7429,6 +7451,8 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       yOffsetPercent: brand.captionYOffsetPercent,
     },
     isFinalExport,
+    exportFullRes3d,
+    assetLibraryMedia,
     allowDebugPills,
   };
 
@@ -7502,7 +7526,9 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       isCrossDissolveFamily ||
       isWipeFamily ||
       explicitBpTransition === 'whip_pan' ||
-      explicitBpTransition === 'glitch_cut';
+      explicitBpTransition === 'glitch_cut' ||
+      explicitBpTransition === 'light_leak' ||
+      explicitBpTransition === 'zoom_blur';
     // Prevent double-text ghosting during cross-dissolves AND mid-word badge slicing during hard wipes:
     // fade outgoing HUD text/badges/cards cleanly to 0 by t = 0.28, then bring incoming HUD in cleanly from t = 0.28 -> 0.60.
     const prevHudAlpha = shouldFadeHudDuringTransition ? Math.max(0, 1 - t / 0.28) : 1;
@@ -7657,14 +7683,26 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         activeStyle = drawNext();
       }
 
-      // Soft motion-streak accent peaks gently at the whip midpoint (never harsh white bars)
-      const streakAlpha = Math.sin(t * Math.PI) * 0.14;
+      // Soft linear-gradient horizontal speed streaks peaking at the whip midpoint
+      const streakPeak = Math.sin(t * Math.PI);
+      const streakAlpha = streakPeak * 0.22;
       if (streakAlpha > 0.02) {
         ctx.save();
-        ctx.fillStyle = `rgba(255, 255, 255, ${streakAlpha.toFixed(3)})`;
+        if (typeof ctx.createLinearGradient === 'function') {
+          const sGrad = ctx.createLinearGradient(0, 0, width, 0);
+          sGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+          sGrad.addColorStop(0.28, `rgba(255, 255, 255, ${(streakAlpha * 0.85).toFixed(3)})`);
+          sGrad.addColorStop(0.5, `rgba(255, 255, 255, ${streakAlpha.toFixed(3)})`);
+          sGrad.addColorStop(0.72, `rgba(255, 255, 255, ${(streakAlpha * 0.85).toFixed(3)})`);
+          sGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          ctx.fillStyle = sGrad;
+        } else {
+          ctx.fillStyle = `rgba(255, 255, 255, ${(streakAlpha * 0.65).toFixed(3)})`;
+        }
+        const bandH = Math.max(4, height * 0.012);
         for (let b = 0; b < 5; b++) {
-          const by = ((b + 0.5) / 5) * height;
-          ctx.fillRect(0, by, width, Math.max(1.5, height * 0.005));
+          const by = ((b + 0.5) / 5) * height - bandH * 0.5;
+          ctx.fillRect(0, by, width, bandH);
         }
         ctx.restore();
       }
@@ -7675,6 +7713,7 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
       activeStyle = drawPrev();
       const glitchScratch = getTransitionScratchCanvas(width, height);
       const glitchCtx = glitchScratch?.getContext('2d') ?? null;
+      const pulseEdge = Math.sin(t * Math.PI);
       if (glitchScratch && glitchCtx) {
         glitchCtx.save();
         glitchCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -7689,17 +7728,29 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
           const hash = Math.abs(Math.sin((s + 1) * 19.37 + Math.floor(t * 14) * 7.13));
           const showNext = t > 0.52 ? true : t < 0.12 ? false : hash < easedMotion;
           if (!showNext) continue;
-          const jitterX = Math.round((hash - 0.5) * Math.sin(t * Math.PI) * width * 0.085);
+          const jitterX = Math.round((hash - 0.5) * pulseEdge * width * 0.085);
           const sy = s * sliceH;
           const sh = Math.min(sliceH + 1, Math.max(0, height - sy));
           if (sh <= 0) continue;
           ctx.drawImage(glitchScratch, 0, sy, width, sh, jitterX, sy, width, sh);
         }
+        // Subtle midpoint chromatic strip offset echo (zero extra scene draws)
+        if (pulseEdge > 0.15) {
+          const bandH = Math.max(6, Math.round(height * 0.032));
+          const bandA = Math.round(height * ((t * 2.7 + 0.18) % 0.85));
+          const bandB = Math.round(height * ((1 - t * 2.1 + 0.35) % 0.85));
+          const shiftX = Math.round(pulseEdge * width * 0.032);
+          ctx.save();
+          ctx.globalAlpha = pulseEdge * 0.24;
+          ctx.drawImage(glitchScratch, 0, bandA, width, bandH, shiftX, bandA, width, bandH);
+          ctx.drawImage(glitchScratch, 0, bandB, width, bandH, -shiftX, bandB, width, bandH);
+          ctx.restore();
+        }
       } else {
         for (let s = 0; s < sliceCount; s++) {
           const hash = Math.abs(Math.sin((s + 1) * 19.37 + Math.floor(t * 14) * 7.13));
           const showNext = t > 0.52 ? true : t < 0.12 ? false : hash < easedMotion;
-          const jitterX = Math.round((hash - 0.5) * Math.sin(t * Math.PI) * width * 0.085);
+          const jitterX = Math.round((hash - 0.5) * pulseEdge * width * 0.085);
           const sy = s * sliceH;
           ctx.save();
           ctx.beginPath();
@@ -7715,7 +7766,6 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         }
       }
       // Subtle cyan/magenta digital scanline edge accent near midpoint
-      const pulseEdge = Math.sin(t * Math.PI);
       if (pulseEdge > 0.15) {
         ctx.save();
         ctx.fillStyle = `rgba(56, 189, 248, ${(pulseEdge * 0.18).toFixed(3)})`;
@@ -7723,6 +7773,105 @@ export function drawBrowserMotionFrame(params: DrawBrowserFrameParams): void {
         ctx.fillStyle = `rgba(244, 63, 94, ${(pulseEdge * 0.16).toFixed(3)})`;
         ctx.fillRect(0, Math.round(height * ((1 - t * 2.4 + 1) % 1)), width, Math.max(2, height * 0.009));
         ctx.restore();
+      }
+    } else if (explicitBpTransition === 'light_leak') {
+      // Modern Reels light_leak: cross-dissolve base + additive ('screen') sweeping diagonal amber/gold flare peaking at sin(t * PI)
+      activeStyle = compositeDualFrameCrossDissolve({
+        ctx,
+        width,
+        height,
+        progress: t,
+        transition: explicitBpTransition,
+        drawPrev,
+        drawNext,
+      });
+      const flarePeak = Math.sin(t * Math.PI);
+      if (flarePeak > 0.02) {
+        const fx = width * (-0.18 + 1.36 * easedMotion);
+        const fy = height * (0.16 + 0.68 * easedMotion);
+        const flareR = Math.max(width, height) * 0.85;
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        if (typeof ctx.createRadialGradient === 'function') {
+          const grad = ctx.createRadialGradient(fx, fy, 0, fx, fy, flareR);
+          grad.addColorStop(0, `rgba(255, 244, 214, ${(flarePeak * 0.78).toFixed(3)})`);
+          grad.addColorStop(0.36, `rgba(251, 191, 36, ${(flarePeak * 0.54).toFixed(3)})`);
+          grad.addColorStop(0.72, `rgba(249, 115, 22, ${(flarePeak * 0.24).toFixed(3)})`);
+          grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = `rgba(251, 191, 36, ${(flarePeak * 0.42).toFixed(3)})`;
+        }
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+    } else if (explicitBpTransition === 'zoom_blur') {
+      // Modern Shorts zoom_blur: GPU-accelerated bilinear concentric scaled echoes (1.04x, 1.10x, 1.18x) via scratch canvas
+      const pulse = Math.sin(t * Math.PI);
+      const scratch = getTransitionScratchCanvas(width, height);
+      const sCtx = scratch?.getContext('2d') ?? null;
+      if (scratch && sCtx && pulse > 0.04) {
+        const inScale = 0.94 + 0.06 * easedMotion;
+        const outScale = 1 + easedMotion * 0.09;
+        const echoScales = [1.04, 1.10, 1.18] as const;
+        const echoWeights = [0.24, 0.16, 0.09] as const;
+
+        // 1. Render incoming scene once onto scratch + composite base & radial zoom echoes
+        sCtx.save();
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sCtx.globalAlpha = 1;
+        sCtx.globalCompositeOperation = 'source-over';
+        sCtx.shadowColor = 'transparent';
+        sCtx.shadowBlur = 0;
+        sCtx.clearRect(0, 0, scratch.width, scratch.height);
+        activeStyle = drawNext(sCtx);
+        sCtx.restore();
+
+        const stampCentered = (scaleMul: number, alphaVal: number) => {
+          if (alphaVal <= 0.005) return;
+          ctx.save();
+          ctx.globalAlpha = clamp01(alphaVal);
+          ctx.imageSmoothingEnabled = true;
+          ctx.translate(width * 0.5, height * 0.5);
+          ctx.scale(scaleMul, scaleMul);
+          ctx.translate(-width * 0.5, -height * 0.5);
+          ctx.drawImage(scratch, 0, 0, width, height);
+          ctx.restore();
+        };
+
+        stampCentered(inScale, 1);
+        for (let ei = 0; ei < echoScales.length; ei++) {
+          stampCentered(inScale * echoScales[ei], echoWeights[ei] * pulse * easedMotion);
+        }
+
+        // 2. Render outgoing scene once into scratch & fade with concentric outward zoom echoes
+        const prevAlpha = 1 - easedMotion;
+        if (prevAlpha > 0.01) {
+          sCtx.save();
+          sCtx.setTransform(1, 0, 0, 1, 0, 0);
+          sCtx.globalAlpha = 1;
+          sCtx.globalCompositeOperation = 'source-over';
+          sCtx.shadowColor = 'transparent';
+          sCtx.shadowBlur = 0;
+          sCtx.clearRect(0, 0, scratch.width, scratch.height);
+          drawPrev(sCtx);
+          sCtx.restore();
+
+          stampCentered(outScale, prevAlpha);
+          for (let ei = 0; ei < echoScales.length; ei++) {
+            stampCentered(outScale * echoScales[ei], echoWeights[ei] * pulse * prevAlpha);
+          }
+        }
+      } else {
+        activeStyle = compositeDualFrameCrossDissolve({
+          ctx,
+          width,
+          height,
+          progress: t,
+          transition: 'zoom_through',
+          drawPrev,
+          drawNext,
+        });
       }
     } else {
       // TRUE ALPHA CROSS-DISSOLVE (`crossfade`, `smooth_fade`, `zoom_through`, `zoom_dissolve`, `blur_dissolve`, `flash_impact`):

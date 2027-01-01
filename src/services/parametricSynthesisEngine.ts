@@ -2915,6 +2915,15 @@ export function mapDirectorTransition(rawTransition: unknown): BlueprintTransiti
   if (norm === 'zoom_dissolve' || norm === 'zoom_through' || norm === 'zoom') {
     return 'zoom_through';
   }
+  if (norm === 'glitch' || norm === 'glitch_cut') {
+    return 'glitch_cut';
+  }
+  if (norm === 'lightleak' || norm === 'light_leak') {
+    return 'light_leak';
+  }
+  if (norm === 'zoomblur' || norm === 'zoom_blur') {
+    return 'zoom_blur';
+  }
   if (norm === 'cut') return 'cut';
   const valid: BlueprintTransitionType[] = [
     'cut',
@@ -2928,6 +2937,8 @@ export function mapDirectorTransition(rawTransition: unknown): BlueprintTransiti
     'blur_dissolve',
     'glitch_cut',
     'whip_pan',
+    'light_leak',
+    'zoom_blur',
   ];
   return valid.includes(norm as BlueprintTransitionType) ? (norm as BlueprintTransitionType) : undefined;
 }
@@ -3525,6 +3536,36 @@ export function getAiBuilderGoldenExamples(
       cameraPreset: { preset: 'hero_front', distance: 6.5, elevationDeg: 14, fov: 42 },
       particles: { preset: 'dust', count: 36, color: '#CBD5E1', opacity: 0.45, speed: 0.35, gravity: 0.02 },
     },
+    physicsMotionAndFullRes3d: {
+      note: 'Optional Batch 9 features (100% opt-in, default OFF): physicsMotion (O(1) deterministic ballistic/pendulum), offline textureMaps via #/assetLibrary/media/<key> or data:image/..., worldAnchors.hideWhenOffScreen, and exportFullRes3d.',
+      exportFullRes3d: false,
+      physicsMotion: {
+        mode: 'ballistic',
+        velocity: [1.4, 4.2, 0],
+        gravity: -9.81,
+        restitution: 0.55,
+        floorY: 0,
+        damping: 0.08,
+        startSec: 0,
+      },
+      textureMapsMaterial: {
+        color: '#FFFFFF',
+        roughness: 0.75,
+        textureMaps: {
+          albedo: '#/assetLibrary/media/surface_albedo_key',
+          normal: '#/assetLibrary/media/surface_normal_key',
+          roughness: '#/assetLibrary/media/surface_rough_key',
+          repeat: [2, 2],
+          normalScale: 1.0,
+        },
+      },
+      worldAnchor: {
+        id: 'anchor_prop_01',
+        meshId: 'topic_prop_3d_01',
+        label: 'Focus Object',
+        hideWhenOffScreen: false,
+      },
+    },
   };
 
   if (mode === '2d' || mode === '25d') {
@@ -3556,9 +3597,20 @@ export function getAiBuilderGoldenExamples(
  * `'full' | '2d' | '25d' | '3d' | 'hybrid'`.
  * Zero preset bias, zero fixed palette/motif leak, strict 6-digit `#RRGGBB` + numeric `opacity`.
  */
-export function buildUniversalAiDirectorPrompt(mode: AiBuilderPromptMode = 'full'): string {
+export function buildUniversalAiDirectorPrompt(
+  mode: AiBuilderPromptMode = 'full',
+  opts?: BuildUniversalAiPromptOptions,
+): string {
   const modeSelector = getAiBuilderEngineModeSelector();
   const goldenExamples = getAiBuilderGoldenExamples(mode);
+  const vaultContractSection =
+    opts?.useVaultAssets === true
+      ? buildVaultMasterParitySection(
+          Array.isArray(opts.selectedVaultItems)
+            ? opts.selectedVaultItems.map(summarizeVaultItemForAi)
+            : [],
+        )
+      : '';
   const modeLabels: Record<AiBuilderPromptMode, string> = {
     full: 'Full (2D / 2.5D / 3D / Hybrid)',
     '2d': '2D Flat Vector',
@@ -3648,6 +3700,11 @@ NON-NEGOTIABLE SCHEMA & ORIGINALITY RULES
   - Characters: single-hierarchy limb \`partRole\`s only (EITHER \`left_arm/right_arm/left_leg/right_leg\` OR granular \`upper_arm/forearm/hand\` & \`thigh/shin/foot\`).
 - **Audio & Narration**: Always include clean top-level \`narration\` on every shot even when \`dialogueTurns[]\` is present. Match \`audio.voiceMode\` to \`language\`. Keep \`voiceProfile\` on \`assetLibrary.characters\`.
 - **No External \`.glb\` Dependencies**: All 3D geometry is pure procedural JSON (\`box|sphere|plane|cylinder|cone|torus|icosahedron|capsule|lathe|extrude|tube\`).
+- **Optional Batch 9 3D Polish (All Default OFF / 100% Opt-In)**:
+  - \`webgl3d.exportFullRes3d?: boolean\` (default \`false\`): renders WebGL3D at crisp \`1.0x\` resolution during offline MP4 export on \`balanced\`/\`master\`/\`ultra\` GPUs.
+  - \`webgl3d.meshes[].physicsMotion\`: O(1) scrub-deterministic \`mode: "ballistic" | "pendulum"\` (\`velocity\`, \`gravity\` default \`-9.81\`, \`restitution\`, \`floorY\`, \`axis\`, \`maxAngleDeg\`, \`freq\`, \`damping\`, \`startSec\`).
+  - \`webgl3d.materials[].textureMaps\`: offline textures (\`albedo?\`, \`normal?\`, \`roughness?\`, \`repeat?\`, \`offset?\`, \`normalScale?\`) referencing \`#/assetLibrary/media/<key>\` or \`data:image/...\` URIs (external \`http://\` URLs disabled for offline safety).
+  - \`webgl3d.worldAnchors[].hideWhenOffScreen?: boolean\` (default \`false\`): suppresses anchored HUD labels cleanly when a mesh leaves the camera frustum.
 
 ====================================================================
 VALIDATED PHASE 5–6 GOLDEN MINI-EXAMPLES (COPY STRUCTURE, NOT THEME)
@@ -3738,5 +3795,213 @@ NEUTRAL STRUCTURAL SKELETON (REPLACE EVERY ID, TEXT & COLOR)
     }
   ]
 }
+\`\`\`${vaultContractSection}`;
+}
+
+export const AI_CONTEXT_CLIPBOARD_BYTE_THRESHOLD = 12 * 1024;
+
+export interface AiMasterContextVaultItemSummary {
+  assetId: string;
+  domain: '2d' | '3d';
+  subCategory: string;
+  label: string;
+  sourceFile: string;
+  widthPx?: number;
+  heightPx?: number;
+  aspectRatio?: number;
+  hasAlpha?: boolean;
+  durationSec?: number;
+  scan3d?: {
+    sourceKind: 'glb' | 'models3d';
+    sizeMeters: [number, number, number];
+    groundNormalized: boolean;
+    forwardAxis: '+Z';
+    triangleCount: number;
+    animations: string[];
+    bones: string[];
+    morphTargets: string[];
+    nodeNames: string[];
+    warnings: string[];
+  };
+}
+
+export interface BuildUniversalAiPromptOptions {
+  useVaultAssets?: boolean;
+  selectedVaultItems?: Array<{
+    id: string;
+    category: string;
+    label: string;
+    sourceFile: string;
+    vaultDomain?: '2d' | '3d';
+    subCategory?: string;
+    widthPx?: number;
+    heightPx?: number;
+    aspectRatio?: number;
+    hasAlpha?: boolean;
+    durationSec?: number;
+    scan3d?: AiMasterContextVaultItemSummary['scan3d'];
+  }>;
+}
+
+export interface AiMasterContextPayload {
+  schemaVersion: 'omniflow-ai-master-context-v1';
+  mode: AiBuilderPromptMode;
+  vaultIncluded: boolean;
+  assetCount: number;
+  promptText: string;
+  jsonString: string;
+  byteLength: number;
+  shouldPreferDownload: boolean;
+}
+
+function summarizeVaultItemForAi(
+  item: NonNullable<BuildUniversalAiPromptOptions['selectedVaultItems']>[number],
+): AiMasterContextVaultItemSummary {
+  const domain: '2d' | '3d' =
+    item.vaultDomain === '3d' || item.subCategory?.startsWith('3d_') || item.scan3d ? '3d' : '2d';
+  return {
+    assetId: item.id,
+    domain,
+    subCategory: item.subCategory || item.category,
+    label: item.label,
+    sourceFile: item.sourceFile,
+    ...(item.widthPx !== undefined ? { widthPx: item.widthPx } : {}),
+    ...(item.heightPx !== undefined ? { heightPx: item.heightPx } : {}),
+    ...(item.aspectRatio !== undefined ? { aspectRatio: item.aspectRatio } : {}),
+    ...(item.hasAlpha !== undefined ? { hasAlpha: item.hasAlpha } : {}),
+    ...(item.durationSec !== undefined ? { durationSec: item.durationSec } : {}),
+    ...(item.scan3d
+      ? {
+          scan3d: {
+            sourceKind: item.scan3d.sourceKind,
+            sizeMeters: item.scan3d.sizeMeters,
+            groundNormalized: item.scan3d.groundNormalized,
+            forwardAxis: item.scan3d.forwardAxis,
+            triangleCount: item.scan3d.triangleCount,
+            animations: item.scan3d.animations,
+            bones: item.scan3d.bones.slice(0, 24),
+            morphTargets: item.scan3d.morphTargets.slice(0, 32),
+            nodeNames: item.scan3d.nodeNames.slice(0, 20),
+            warnings: item.scan3d.warnings,
+          },
+        }
+      : {}),
+  };
+}
+
+function buildVaultMasterParitySection(
+  summaries: AiMasterContextVaultItemSummary[],
+): string {
+  const manifestJson = JSON.stringify(summaries, null, 2);
+  return `
+
+====================================================================
+LOCAL ASSET VAULT CONTRACT (USE VAULT ASSETS: ON)
+====================================================================
+The user has opted in to reuse local assets from their OmniFlow Vault.
+- **Hybrid Auto-Fallback Rule**: Reference listed assets via \`vaultAssetId\` (3D \`.glb\` / \`models3d\`) or \`assetRef\` / \`backgroundAssetRef\` (2D/2.5D). For any object, character, prop, or environment NOT listed in the manifest below, generate it purely procedurally in JSON (\`customShapes[]\`, \`backgroundShapes[]\`, or pure-JSON \`webgl3d.meshes[]\`). Never invent unlisted \`vaultAssetId\` values.
+- **Generic \`.GLB\` Customization Syntax (supported on any \`vaultAssetId\` mesh)**:
+  - \`animationClip?: { name, timeScale? (negative = reverse playback e.g. enter_car -> exit_car; 0 = pose hold; 0.5 = slow-mo), startTime?, endTime?, loop?, crossFadeSec? }\`
+  - \`boneOverrides?: Record<boneName, { scale?: [x,y,z], rotationDeg?: [x,y,z] }>\` (applied strictly post-mixer)
+  - \`morphOverrides?: Record<morphName, number | { keyframes?, audioDrive? }>\` (face/body sliders + deterministic voice lip-sync)
+  - \`materialOverrides?: Record<matOrNodeName, { color?, emissive?, emissiveIntensity?, roughness?, metalness?, clearcoat?, opacity? }>\`
+  - \`hideNodes?: string[]\`
+  - \`attachToBone?: [{ boneName, meshId?, vaultAssetId?, offset?, rotationDeg?, scale? }]\`
+  - \`nodeEffects?: Record<nodeName, { clothWave?: boolean | object }>\`
+  - \`instances?: ...\` (GPU-instanced scattering allowed only for lightweight \`.glb\` assets <= 3,000 tris)
+- **Full Master Parity Capabilities**: Combine Vault assets freely with all OmniFlow pure-JSON features (Batches 1–9): \`mergeStatic\`, sky dome/clouds/water foam, HDR \`postProcess\` (\`bloom\`, \`dof\`, \`colorGrade\`, \`filmGrain\`, \`chromaticAberration\`), \`camera.impulse\`, \`lookAtMeshId\`, \`ultra\` tier, animated \`canvasMap\`, scrub-deterministic \`audioDrive\`, \`sharedWorld\` / \`refModel\` / \`environmentOverrides\`, frustum culling, \`vfxShader\`, \`lights[].flicker\`, \`particles3d\` floor bounce, height fog, \`hdriSky.generateEnvMap\`, \`physicsMotion\`, \`exportFullRes3d\`, \`worldAnchors[].hideWhenOffScreen\`, and \`materials[].textureMaps\` (accepting Vault image IDs alongside \`#/assetLibrary/media/<key>\` & \`data:image/...\`).
+
+Selected Vault Asset Manifest (${summaries.length} items):
+\`\`\`json
+${manifestJson}
 \`\`\``;
 }
+
+function measureUtf8Bytes(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length;
+  }
+  return text.length;
+}
+
+/**
+ * Generates the downloadable `omniflow-ai-master-context.json` + clipboard prompt payload.
+ * When `useVaultAssets` is `false` (default), strictly omits all Vault metadata, IDs & rules.
+ */
+export function buildAiMasterContextPayload(opts?: {
+  mode?: AiBuilderPromptMode;
+  useVaultAssets?: boolean;
+  selectedVaultItems?: BuildUniversalAiPromptOptions['selectedVaultItems'];
+}): AiMasterContextPayload {
+  const mode: AiBuilderPromptMode = opts?.mode ?? 'full';
+  const vaultIncluded = opts?.useVaultAssets === true;
+  const summaries =
+    vaultIncluded && Array.isArray(opts?.selectedVaultItems)
+      ? opts.selectedVaultItems.map(summarizeVaultItemForAi)
+      : [];
+
+  const promptText = buildUniversalAiDirectorPrompt(mode, {
+    useVaultAssets: vaultIncluded,
+    selectedVaultItems: vaultIncluded ? opts?.selectedVaultItems : undefined,
+  });
+
+  const contextObj: Record<string, unknown> = {
+    schemaVersion: 'omniflow-ai-master-context-v1',
+    targetBlueprintSchema: 'omniflow-master-blueprint-v5',
+    mode,
+    capabilities: {
+      engineModes: getAiBuilderEngineModeSelector().modes,
+      pureJsonFeatures: [
+        'mergeStatic',
+        'skyDomeCloudsWaterFoam',
+        'hdrPostProcessDofColorGradeBloom',
+        'cameraImpulseAndLookAtMeshId',
+        'ultraTier',
+        'animatedCanvasMap',
+        'scrubDeterministicAudioDrive',
+        'sharedWorldRefModelOpenWorld',
+        'frustumAndDistanceCulling',
+        'vfxShaderFilmGrainChromaticAberrationFlickerBounceHeightFogPmrem',
+        'exportFullRes3d',
+        'offlineMaterialTextureMaps',
+        'ballisticAndPendulumPhysicsMotion',
+        'worldAnchorsHideWhenOffScreen',
+      ],
+    },
+    masterPrompt: promptText,
+    ...(vaultIncluded
+      ? {
+          vault: {
+            enabled: true,
+            hybridFallbackRule:
+              'Use listed vaultAssetId/assetRef items; generate any missing object procedurally in pure JSON.',
+            glbCustomizationSyntax: {
+              animationClip: { name: 'string', timeScale: 'number (negative = reverse)', startTime: 'number', endTime: 'number', loop: 'boolean', crossFadeSec: 'number' },
+              boneOverrides: 'Record<boneName, { scale?, rotationDeg? }>',
+              morphOverrides: 'Record<morphName, number | { keyframes?, audioDrive? }>',
+              materialOverrides: 'Record<matOrNodeName, Partial<Webgl3dMaterial>>',
+              hideNodes: 'string[]',
+              attachToBone: 'Array<{ boneName, meshId?, vaultAssetId?, offset?, rotationDeg?, scale? }>',
+              nodeEffects: 'Record<nodeName, { clothWave? }>',
+              instancesGuard: 'max 3000 triangles for GPU-instanced .glb Vault assets',
+            },
+            selectedAssets: summaries,
+          },
+        }
+      : {}),
+  };
+
+  const jsonString = JSON.stringify(contextObj, null, 2);
+  const byteLength = measureUtf8Bytes(promptText);
+  return {
+    schemaVersion: 'omniflow-ai-master-context-v1',
+    mode,
+    vaultIncluded,
+    assetCount: summaries.length,
+    promptText,
+    jsonString,
+    byteLength,
+    shouldPreferDownload: byteLength > AI_CONTEXT_CLIPBOARD_BYTE_THRESHOLD,
+  };
+}
+

@@ -91,6 +91,8 @@ const BLUEPRINT_TRANSITION_OPTIONS: Array<{ id: BlueprintTransitionType; label: 
   { id: 'whip_pan', label: 'Whip Pan' },
   { id: 'glitch_cut', label: 'Glitch Cut' },
   { id: 'flash_impact', label: 'Flash Impact' },
+  { id: 'light_leak', label: 'Light Leak' },
+  { id: 'zoom_blur', label: 'Zoom Blur' },
 ];
 
 const BLUEPRINT_ACTION_OPTIONS: Array<{ id: BlueprintCharacterAction; label: string }> = [

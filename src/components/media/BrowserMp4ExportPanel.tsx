@@ -12,6 +12,7 @@ import {
   Loader2,
   Monitor,
   Music,
+  Pause,
   Play,
   Plus,
   RotateCcw,
@@ -32,6 +33,9 @@ import {
   BrowserExportResolution,
   BrowserMotionThemeId,
   BrowserMp4ExportResult,
+  buildAutoSfxCuesForTimeline,
+  collectExplicitShotSfxCues,
+  collectResolvedBlueprintSfxEvents,
   compileTimedStoryboard,
   decodeAudioBlobSafe,
   detectEffectiveInterShotPauseSec,
@@ -45,9 +49,15 @@ import {
   OUTRO_DURATION_SEC,
   reconcileShotAudioDurations,
   resolveBrowserExportDimensions,
+  resolveEffectiveSfxEnabled,
   resolveStoryboardTimelineLeadTrail,
   SceneContextKind,
 } from '../../services/browserNativeMp4Engine';
+import {
+  type BgmMode,
+  buildMasterStudioAudioMix,
+  extractVoiceAmplitudeEnvelope,
+} from '../../services/proceduralAudioEngine';
 import {
   buildLipSyncVisemeTrack,
   LipSyncVisemeTrack,
@@ -99,6 +109,7 @@ import {
 import { generateViralSocialSeoPack } from '../../services/socialSeoGenerator';
 import { SocialSeoKitCard } from './SocialSeoKitCard';
 import { ApiKeyEntry, KeyHealthStatus } from '../../types/studio';
+import type { StudioUiMode } from '../../services/cinemaStyleStore';
 
 export interface BrowserExportProgressState {
   state: 'idle' | 'rendering' | 'done' | 'error';
@@ -201,6 +212,10 @@ interface BrowserMp4ExportPanelProps {
   autoSavedAtMs?: number | null;
   hasAutoSaveBackup?: boolean;
   onRestoreAutoSave?: () => void;
+  studioTier?: StudioUiMode;
+  onChangeStudioTier?: (tier: StudioUiMode) => void;
+  exportFullRes3d?: boolean;
+  onToggleExportFullRes3d?: (next: boolean) => void;
 }
 
 const CONTEXT_LABELS: Record<SceneContextKind, { label: string; colorClass: string }> = {
@@ -324,6 +339,10 @@ export function BrowserMp4ExportPanel({
   onResetExport,
   autoPilotEnabled = false,
   manualOverrideOpen = true,
+  studioTier,
+  onChangeStudioTier,
+  exportFullRes3d = false,
+  onToggleExportFullRes3d,
   onToggleManualOverride,
   manualOverrideSlot,
   manualOverrideRef,
@@ -342,6 +361,16 @@ export function BrowserMp4ExportPanel({
   const [exportingThumbnail, setExportingThumbnail] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
   const [previewScrubPct, setPreviewScrubPct] = useState<number>(18);
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
+  const [isPreviewAudioLoading, setIsPreviewAudioLoading] = useState<boolean>(false);
+  const previewAudioCacheRef = useRef<{ sig: string; buffer: AudioBuffer | null }>({
+    sig: '',
+    buffer: null,
+  });
+  const previewAudioCtxRef = useRef<AudioContext | null>(null);
+  const previewAudioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const previewPlayRafRef = useRef<number | null>(null);
+  const previewPlayAnchorRef = useRef<{ wallMs: number; startSec: number; totalSec: number } | null>(null);
   const [optional3dInspectorOpen, setOptional3dInspectorOpen] = useState(false);
   const bgUploadInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -422,6 +451,22 @@ export function BrowserMp4ExportPanel({
     ],
   );
   const effectivePreviewLeadIn = previewTimelineCfg.leadInSec;
+  const previewVoiceEnvelope = useMemo(
+    () =>
+      previewVoiceBuffer
+        ? extractVoiceAmplitudeEnvelope(
+            previewVoiceBuffer,
+            Math.max(1, previewVoiceBuffer.duration + effectivePreviewLeadIn + 1),
+            effectivePreviewLeadIn,
+            60,
+          )
+        : null,
+    [previewVoiceBuffer, effectivePreviewLeadIn],
+  );
+  const previewBgmEnvelopeRef = useRef<{ sig: string; env: Float32Array | null }>({
+    sig: '',
+    env: null,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -1032,6 +1077,12 @@ export function BrowserMp4ExportPanel({
         sceneImages: assets.sceneImages,
         sceneVideos: assets.sceneVideos,
         audioPulse: previewAudioPulse,
+        voiceEnvelope: previewVoiceEnvelope,
+        bgmEnvelope:
+          storyboard.audio?.bgmEnabled !== false &&
+          storyboard.audio?.bgmMode !== 'none'
+            ? previewBgmEnvelopeRef.current.env
+            : null,
         hasVoiceAudio: Boolean(previewLipSyncTrack),
         lipSyncTrack: previewLipSyncTrack,
         enableOutro,
@@ -1045,6 +1096,8 @@ export function BrowserMp4ExportPanel({
         activeVisualSkill,
         customGraphics,
         customOverlayImages: assets.customOverlayImages,
+        assetLibraryMedia:
+          (storyboard as { assetLibrary?: { media?: Record<string, unknown> } }).assetLibrary?.media ?? null,
       });
     } catch (err) {
       console.warn('Preview frame render recovered safely:', err);
@@ -1077,6 +1130,9 @@ export function BrowserMp4ExportPanel({
     enableLowerThird,
     hasAudioSelected,
     previewLipSyncTrack,
+    previewVoiceEnvelope,
+    storyboard.audio?.bgmEnabled,
+    storyboard.audio?.bgmMode,
   ]);
 
   // External AI image generation removed: Pure 3D & Procedural visuals render natively at 60fps
@@ -1232,6 +1288,250 @@ export function BrowserMp4ExportPanel({
   }, [currentPreviewShotIndex, onActivePreviewShotChange]);
 
   const isRendering = exportProgress.state === 'rendering';
+
+  // Batch 3: Memoized audio-signature key so scrubbing NEVER re-renders OfflineAudioContext
+  const previewAudioSignature = useMemo(() => {
+    const audioCfg = storyboard.audio;
+    const isBgmOff = audioCfg?.bgmEnabled === false || audioCfg?.bgmMode === 'none';
+    const effectiveBgmMode: BgmMode = isBgmOff
+      ? 'none'
+      : ((audioCfg?.bgmMode as BgmMode | undefined) ?? 'auto_match');
+    const shotAudioSig = compiledPreview.scenes
+      .map((sc) => {
+        const bp = sc.scene.customAnim?.blueprintShot;
+        return `${bp?.audioMood ?? ''}|${bp?.sfx ?? bp?.sfxCue ?? ''}|${bp?.sfxVolume ?? ''}|${sc.startSec.toFixed(2)}:${sc.endSec.toFixed(2)}`;
+      })
+      .join(';');
+    return JSON.stringify({
+      voiceLen: previewVoiceBuffer?.length ?? 0,
+      voiceSr: previewVoiceBuffer?.sampleRate ?? 0,
+      totalDur: Number(previewDisplayTotalSec.toFixed(2)),
+      leadIn: Number(effectivePreviewLeadIn.toFixed(3)),
+      bgmMode: effectiveBgmMode,
+      bgmStartSec: audioCfg?.bgmStartSec ?? 0,
+      cinemaSfx: audioCfg?.cinemaSfx ?? true,
+      masteringCurve: audioCfg?.masteringCurve ?? 'transparent_broadcast_14lufs',
+      sfxEvents: audioCfg?.sfxEvents ?? null,
+      ambientBed: audioCfg?.ambientBed ?? null,
+      ducking: audioCfg?.ducking ?? null,
+      preset: brand.visualPreset,
+      shotAudioSig,
+    });
+  }, [
+    storyboard.audio,
+    compiledPreview.scenes,
+    previewVoiceBuffer,
+    previewDisplayTotalSec,
+    effectivePreviewLeadIn,
+    brand.visualPreset,
+  ]);
+
+  const stopPreviewAudioSourceOnly = () => {
+    const src = previewAudioSourceRef.current;
+    previewAudioSourceRef.current = null;
+    if (src) {
+      try {
+        src.onended = null;
+        src.stop();
+      } catch {
+        // Already stopped
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    }
+  };
+
+  const stopPreviewPlayback = () => {
+    if (previewPlayRafRef.current !== null) {
+      cancelAnimationFrame(previewPlayRafRef.current);
+      previewPlayRafRef.current = null;
+    }
+    previewPlayAnchorRef.current = null;
+    stopPreviewAudioSourceOnly();
+    setIsPreviewPlaying(false);
+  };
+
+  const ensurePreviewAudioContext = (): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!previewAudioCtxRef.current || previewAudioCtxRef.current.state === 'closed') {
+      previewAudioCtxRef.current = new AudioCtx();
+    }
+    if (previewAudioCtxRef.current.state === 'suspended') {
+      void previewAudioCtxRef.current.resume().catch(() => {});
+    }
+    return previewAudioCtxRef.current;
+  };
+
+  const getOrBuildPreviewAudioBuffer = async (): Promise<AudioBuffer | null> => {
+    if (previewAudioCacheRef.current.sig === previewAudioSignature) {
+      return previewAudioCacheRef.current.buffer;
+    }
+    const audioCfg = storyboard.audio;
+    const isBgmOff = audioCfg?.bgmEnabled === false || audioCfg?.bgmMode === 'none';
+    const effectiveBgmMode: BgmMode = isBgmOff
+      ? 'none'
+      : ((audioCfg?.bgmMode as BgmMode | undefined) ?? 'auto_match');
+    const effBrand = resolveEffectiveBlueprintBrand(brand, storyboard.brand);
+    const effectiveSfxEnabled = resolveEffectiveSfxEnabled(undefined, audioCfg);
+    const baseSfxCues = effectiveSfxEnabled
+      ? buildAutoSfxCuesForTimeline(compiledPreview.scenes, effBrand.visualPreset === 'vedic_astrology')
+      : [];
+    const explicitShotSfx = effectiveSfxEnabled
+      ? collectExplicitShotSfxCues(compiledPreview.scenes)
+      : [];
+    const resolvedSfxEvents = collectResolvedBlueprintSfxEvents(
+      storyboard,
+      compiledPreview.scenes,
+      previewDisplayTotalSec,
+    );
+    const hasPerShotAudioMood =
+      !isBgmOff &&
+      compiledPreview.scenes.some((sc) => Boolean(sc.scene?.customAnim?.blueprintShot?.audioMood));
+    const shotBgmSegments = hasPerShotAudioMood
+      ? compiledPreview.scenes.map((sc) => ({
+          startSec: sc.startSec,
+          endSec: sc.endSec,
+          audioMood: sc.scene?.customAnim?.blueprintShot?.audioMood,
+        }))
+      : undefined;
+
+    const mixed = await buildMasterStudioAudioMix({
+      voiceBuffer: previewVoiceBuffer,
+      bgmMode: effectiveBgmMode,
+      bgmEnabled: !isBgmOff,
+      bgmStartSec: audioCfg?.bgmStartSec,
+      masteringCurve: audioCfg?.masteringCurve,
+      speechCadence: previewSpeechCadence,
+      enableAutoSfx: effectiveSfxEnabled,
+      sfxCues: effectiveSfxEnabled ? [...baseSfxCues, ...explicitShotSfx] : [],
+      sfxEvents: resolvedSfxEvents,
+      ambientBed: audioCfg?.ambientBed,
+      ducking: audioCfg?.ducking,
+      totalDurationSec: Math.max(0.1, previewDisplayTotalSec),
+      leadInSec: effectivePreviewLeadIn,
+      visualPreset: effBrand.visualPreset,
+      narrationText: storyboard.narration || compiledPreview.scenes.map((s) => s.cleanNarration).join(' '),
+      shotBgmSegments,
+    });
+    previewAudioCacheRef.current = { sig: previewAudioSignature, buffer: mixed };
+    previewBgmEnvelopeRef.current = {
+      sig: previewAudioSignature,
+      env:
+        !isBgmOff && mixed
+          ? extractVoiceAmplitudeEnvelope(mixed, Math.max(0.1, previewDisplayTotalSec), 0, 60)
+          : null,
+    };
+    return mixed;
+  };
+
+  const launchPreviewAudioAtSec = (buffer: AudioBuffer | null, offsetSec: number) => {
+    stopPreviewAudioSourceOnly();
+    if (!buffer) return;
+    const ctx = ensurePreviewAudioContext();
+    if (!ctx) return;
+    const safeOffset = Math.max(0, Math.min(buffer.duration - 0.02, offsetSec));
+    if (safeOffset >= buffer.duration - 0.02) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+    src.onended = () => {
+      if (previewAudioSourceRef.current === src) {
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+        previewAudioSourceRef.current = null;
+      }
+    };
+    previewAudioSourceRef.current = src;
+    try {
+      src.start(0, safeOffset);
+    } catch {
+      stopPreviewAudioSourceOnly();
+    }
+  };
+
+  const restartPreviewAudioAtSec = (nextSec: number) => {
+    const totalSec = Math.max(0.1, previewDisplayTotalSec);
+    previewPlayAnchorRef.current = {
+      wallMs: performance.now(),
+      startSec: Math.max(0, Math.min(totalSec, nextSec)),
+      totalSec,
+    };
+    if (previewAudioCacheRef.current.sig === previewAudioSignature) {
+      launchPreviewAudioAtSec(previewAudioCacheRef.current.buffer, nextSec);
+    }
+  };
+
+  const startPreviewPlayback = async () => {
+    if (isRendering || isPreviewAudioLoading) return;
+    const totalSec = Math.max(0.1, previewDisplayTotalSec);
+    const startSec =
+      previewScrubPct >= 99.5 ? 0 : (previewScrubPct / 100) * totalSec;
+    if (previewScrubPct >= 99.5) setPreviewScrubPct(0);
+    setIsPreviewAudioLoading(true);
+    let mixBuf: AudioBuffer | null = null;
+    try {
+      mixBuf = await getOrBuildPreviewAudioBuffer();
+    } catch {
+      mixBuf = null;
+    } finally {
+      setIsPreviewAudioLoading(false);
+    }
+    setIsPreviewPlaying(true);
+    previewPlayAnchorRef.current = {
+      wallMs: performance.now(),
+      startSec,
+      totalSec,
+    };
+    launchPreviewAudioAtSec(mixBuf, startSec);
+
+    const tick = () => {
+      const anchor = previewPlayAnchorRef.current;
+      if (!anchor) return;
+      const elapsedSec = (performance.now() - anchor.wallMs) / 1000;
+      const curSec = anchor.startSec + elapsedSec;
+      if (curSec >= anchor.totalSec) {
+        setPreviewScrubPct(100);
+        stopPreviewPlayback();
+        return;
+      }
+      setPreviewScrubPct((curSec / anchor.totalSec) * 100);
+      previewPlayRafRef.current = requestAnimationFrame(tick);
+    };
+    previewPlayRafRef.current = requestAnimationFrame(tick);
+  };
+
+  useEffect(() => {
+    if (isRendering && isPreviewPlaying) {
+      stopPreviewPlayback();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRendering]);
+
+  useEffect(() => {
+    return () => {
+      if (previewPlayRafRef.current !== null) {
+        cancelAnimationFrame(previewPlayRafRef.current);
+        previewPlayRafRef.current = null;
+      }
+      previewPlayAnchorRef.current = null;
+      stopPreviewAudioSourceOnly();
+      if (previewAudioCtxRef.current && previewAudioCtxRef.current.state !== 'closed') {
+        void previewAudioCtxRef.current.close().catch(() => {});
+        previewAudioCtxRef.current = null;
+      }
+    };
+  }, []);
+
   const showManualPanels = Boolean(manualOverrideOpen);
   const thumbDims = resolveThumbnailDimensions(aspectRatio);
 
@@ -1283,6 +1583,8 @@ export function BrowserMp4ExportPanel({
         activeVisualSkill,
         customGraphics,
         customOverlayImages: assets.customOverlayImages,
+        assetLibraryMedia:
+          (storyboard as { assetLibrary?: { media?: Record<string, unknown> } }).assetLibrary?.media ?? null,
       });
       const triggerDownload = (href: string) => {
         const a = document.createElement('a');
@@ -1658,6 +1960,10 @@ export function BrowserMp4ExportPanel({
           disabled={isRendering}
           hasCustomPresetOverride={Boolean(activeCustomPreset)}
           onClearCustomPreset={() => setActiveCustomPresetId(null)}
+          studioTier={studioTier}
+          onChangeStudioTier={onChangeStudioTier}
+          exportFullRes3d={exportFullRes3d}
+          onToggleExportFullRes3d={onToggleExportFullRes3d}
         />
 
         {/* Auto-Memory Guard Status Strip */}
@@ -2027,6 +2333,28 @@ export function BrowserMp4ExportPanel({
 
               {!isRendering && (
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isPreviewPlaying) {
+                        stopPreviewPlayback();
+                      } else {
+                        void startPreviewPlayback();
+                      }
+                    }}
+                    disabled={isPreviewAudioLoading}
+                    title={isPreviewPlaying ? 'Pause Live Preview with Audio' : 'Play Live Preview with Mastered Audio'}
+                    className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2.5 text-[10.5px] font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/25 disabled:opacity-60"
+                  >
+                    {isPreviewAudioLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : isPreviewPlaying ? (
+                      <Pause className="h-3 w-3" />
+                    ) : (
+                      <Play className="h-3 w-3" />
+                    )}
+                    <span>{isPreviewPlaying ? 'Pause' : 'Play'}</span>
+                  </button>
                   <span className="shrink-0 text-[10.5px] font-medium text-zinc-400">
                     Scrub Preview · Scene #{currentPreviewShotIndex + 1}
                   </span>
@@ -2035,7 +2363,14 @@ export function BrowserMp4ExportPanel({
                     min={0}
                     max={100}
                     value={previewScrubPct}
-                    onChange={(e) => setPreviewScrubPct(Number(e.target.value))}
+                    onChange={(e) => {
+                      const nextPct = Number(e.target.value);
+                      setPreviewScrubPct(nextPct);
+                      if (isPreviewPlaying) {
+                        const nextSec = (nextPct / 100) * Math.max(0.1, previewDisplayTotalSec);
+                        restartPreviewAudioAtSec(nextSec);
+                      }
+                    }}
                     className="h-1.5 min-w-[120px] flex-1 cursor-pointer accent-emerald-400"
                   />
                   <span className="w-12 shrink-0 text-right font-mono text-[10.5px] text-zinc-300">

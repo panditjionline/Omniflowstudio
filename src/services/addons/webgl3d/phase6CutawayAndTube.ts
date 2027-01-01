@@ -417,8 +417,21 @@ export function shouldReleaseWebgl3dOnShotTransition(params: {
   hasMountedScene: boolean;
   activeShotIs3d: boolean;
   lazyDispose: NormalizedWebgl3dLazyDispose;
+  activeWorldId?: string;
+  nextWorldId?: string;
+  nextWorldReuse?: boolean;
+  sameShotAsMounted?: boolean;
 }): boolean {
   if (!params.hasMountedScene) return false;
   if (!params.lazyDispose.enabled) return false;
-  return params.lazyDispose.releaseOn2d && !params.activeShotIs3d;
+  if (!params.activeShotIs3d) {
+    return params.lazyDispose.releaseOn2d;
+  }
+  const activeWorld = typeof params.activeWorldId === 'string' ? params.activeWorldId.trim() : '';
+  const nextWorld = typeof params.nextWorldId === 'string' ? params.nextWorldId.trim() : '';
+  if (activeWorld) {
+    if (nextWorld !== activeWorld) return true;
+    if (params.nextWorldReuse === false && !params.sameShotAsMounted) return true;
+  }
+  return false;
 }

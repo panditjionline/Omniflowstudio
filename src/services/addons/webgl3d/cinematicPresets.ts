@@ -162,6 +162,22 @@ export interface NormalizedWebgl3dEmissiveRim {
   power: number;
 }
 
+export interface Webgl3dVolumetricBeamSpec {
+  enabled?: boolean;
+  color?: string;
+  opacity?: number;
+  edgeSoftness?: number;
+  verticalFade?: number;
+}
+
+export interface NormalizedWebgl3dVolumetricBeam {
+  enabled: boolean;
+  color: string;
+  opacity: number;
+  edgeSoftness: number;
+  verticalFade: number;
+}
+
 export interface Webgl3dCameraPresetSpec {
   preset?: Webgl3dCameraPresetId | string;
   targetMeshId?: string;
@@ -647,6 +663,153 @@ export function normalizeWebgl3dEmissiveRim(
   };
 }
 
+export const WEBGL3D_SURFACE_NOISE_PATTERNS = ['fbm', 'voronoi', 'stripes'] as const;
+export type Webgl3dSurfaceNoisePattern = (typeof WEBGL3D_SURFACE_NOISE_PATTERNS)[number];
+
+export interface Webgl3dSurfaceNoiseSpec {
+  enabled?: boolean;
+  pattern?: Webgl3dSurfaceNoisePattern | string;
+  scale?: number;
+  bumpStrength?: number;
+  roughnessRange?: [number, number];
+  colorB?: string;
+  colorStrength?: number;
+}
+
+export interface NormalizedWebgl3dSurfaceNoise {
+  enabled: boolean;
+  pattern: Webgl3dSurfaceNoisePattern;
+  scale: number;
+  bumpStrength: number;
+  roughnessRange: [number, number] | null;
+  colorB: string | null;
+  colorStrength: number;
+  isTerrainMicroNoise: boolean;
+}
+
+export interface Webgl3dTerrainMicroNoiseSpec {
+  enabled?: boolean;
+  scale?: number;
+  strength?: number;
+}
+
+export interface NormalizedWebgl3dTerrainMicroNoise {
+  enabled: boolean;
+  scale: number;
+  strength: number;
+}
+
+export function normalizeWebgl3dSurfaceNoise(
+  raw: boolean | Webgl3dSurfaceNoiseSpec | undefined | null,
+): NormalizedWebgl3dSurfaceNoise {
+  const disabled: NormalizedWebgl3dSurfaceNoise = {
+    enabled: false,
+    pattern: 'fbm',
+    scale: 6.0,
+    bumpStrength: 0.25,
+    roughnessRange: null,
+    colorB: null,
+    colorStrength: 0.55,
+    isTerrainMicroNoise: false,
+  };
+  if (raw === undefined || raw === null || raw === false) return disabled;
+  const obj = typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  if (!enabled) return disabled;
+
+  const rawPat = typeof obj?.pattern === 'string' ? obj.pattern.trim().toLowerCase() : 'fbm';
+  const pattern: Webgl3dSurfaceNoisePattern =
+    rawPat === 'voronoi' || rawPat === 'cells'
+      ? 'voronoi'
+      : rawPat === 'stripes'
+        ? 'stripes'
+        : 'fbm';
+
+  let roughnessRange: [number, number] | null = null;
+  if (
+    Array.isArray(obj?.roughnessRange) &&
+    obj!.roughnessRange.length >= 2 &&
+    isFiniteNum(obj!.roughnessRange[0]) &&
+    isFiniteNum(obj!.roughnessRange[1])
+  ) {
+    const r0 = clamp(obj!.roughnessRange[0], 0.04, 1.0);
+    const r1 = clamp(obj!.roughnessRange[1], 0.04, 1.0);
+    roughnessRange = [Math.min(r0, r1), Math.max(r0, r1)];
+  }
+
+  const colorB =
+    typeof obj?.colorB === 'string' && HEX_6_RE.test(obj.colorB.trim())
+      ? obj.colorB.trim().toUpperCase()
+      : null;
+
+  return {
+    enabled: true,
+    pattern,
+    scale: clamp(pickNumericOverride(obj?.scale, 6.0, 6.0), 0.1, 80),
+    bumpStrength: clamp(pickNumericOverride(obj?.bumpStrength, 0.25, 0.25), 0, 1.5),
+    roughnessRange,
+    colorB,
+    colorStrength: clamp(pickNumericOverride(obj?.colorStrength, 0.55, 0.55), 0, 1),
+    isTerrainMicroNoise: false,
+  };
+}
+
+export function normalizeWebgl3dTerrainMicroNoise(
+  raw: boolean | Webgl3dTerrainMicroNoiseSpec | undefined | null,
+): NormalizedWebgl3dTerrainMicroNoise {
+  if (raw === undefined || raw === null || raw === false) {
+    return { enabled: false, scale: 2.4, strength: 0.35 };
+  }
+  const obj = typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  if (!enabled) {
+    return { enabled: false, scale: 2.4, strength: 0.35 };
+  }
+  return {
+    enabled: true,
+    scale: clamp(pickNumericOverride(obj?.scale, 2.4, 2.4), 0.1, 80),
+    strength: clamp(pickNumericOverride(obj?.strength, 0.35, 0.35), 0, 1.5),
+  };
+}
+
+export function terrainMicroNoiseToSurfaceNoise(
+  micro: NormalizedWebgl3dTerrainMicroNoise,
+): NormalizedWebgl3dSurfaceNoise {
+  return {
+    enabled: micro.enabled,
+    pattern: 'fbm',
+    scale: micro.scale,
+    bumpStrength: clamp(micro.strength * 0.85, 0, 1.5),
+    roughnessRange: null,
+    colorB: null,
+    colorStrength: clamp(micro.strength * 0.38, 0, 0.75),
+    isTerrainMicroNoise: true,
+  };
+}
+
+export function normalizeWebgl3dVolumetricBeam(
+  raw: boolean | Webgl3dVolumetricBeamSpec | undefined,
+): NormalizedWebgl3dVolumetricBeam {
+  if (raw === undefined || raw === false) {
+    return {
+      enabled: false,
+      color: '#FFE4B5',
+      opacity: 0.28,
+      edgeSoftness: 2.2,
+      verticalFade: 1.4,
+    };
+  }
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  return {
+    enabled,
+    color: sanitizeHex6(obj?.color, '#FFE4B5'),
+    opacity: clamp(pickNumericOverride(obj?.opacity, 0.28, 0.28), 0.02, 1.0),
+    edgeSoftness: clamp(pickNumericOverride(obj?.edgeSoftness, 2.2, 2.2), 0.5, 8.0),
+    verticalFade: clamp(pickNumericOverride(obj?.verticalFade, 1.4, 1.4), 0.2, 6.0),
+  };
+}
+
 interface CameraPresetDefaults {
   distance: number;
   elevationDeg: number;
@@ -787,3 +950,134 @@ export function evaluateWebgl3dCameraPresetPose(
   out.rollDeg = spec.rollDeg + extraRollDeg;
   return out;
 }
+
+// ============================================================================
+// Batch 7 Pure Helpers: Generic VFX Shader Spec + Scrub-Deterministic Light Flicker
+// ============================================================================
+
+export const WEBGL3D_VFX_MODES = ['flame', 'energy', 'plasma', 'shockwave', 'hologram'] as const;
+export type Webgl3dVfxMode = (typeof WEBGL3D_VFX_MODES)[number];
+
+export interface Webgl3dVfxShaderSpec {
+  enabled?: boolean;
+  mode?: Webgl3dVfxMode | string;
+  colorA?: string;
+  colorB?: string;
+  speed?: number;
+  scale?: number;
+  intensity?: number;
+  distortion?: number;
+  fresnelEdge?: number;
+  verticalFade?: number;
+  additive?: boolean;
+  doubleSide?: boolean;
+}
+
+export interface NormalizedWebgl3dVfxShader {
+  enabled: boolean;
+  mode: Webgl3dVfxMode;
+  colorA: string;
+  colorB: string;
+  speed: number;
+  scale: number;
+  intensity: number;
+  distortion: number;
+  fresnelEdge: number;
+  verticalFade: number;
+  additive: boolean;
+  doubleSide: boolean;
+}
+
+export function normalizeWebgl3dVfxShader(
+  raw: boolean | string | Webgl3dVfxShaderSpec | undefined,
+): NormalizedWebgl3dVfxShader {
+  const isStr = typeof raw === 'string';
+  const obj = !isStr && raw && typeof raw === 'object' ? raw : null;
+  const enabled =
+    raw === true ||
+    (isStr && (raw as string).trim().length > 0 && (raw as string).trim().toLowerCase() !== 'none') ||
+    (Boolean(obj) && obj!.enabled !== false);
+  const rawMode = isStr
+    ? (raw as string).trim().toLowerCase()
+    : typeof obj?.mode === 'string'
+      ? obj.mode.trim().toLowerCase()
+      : 'energy';
+  const mode: Webgl3dVfxMode = (WEBGL3D_VFX_MODES as readonly string[]).includes(rawMode)
+    ? (rawMode as Webgl3dVfxMode)
+    : 'energy';
+  const defaultColors: Record<Webgl3dVfxMode, [string, string]> = {
+    flame: ['#FF6B00', '#FFE066'],
+    energy: ['#22D3EE', '#A855F7'],
+    plasma: ['#EC4899', '#38BDF8'],
+    shockwave: ['#E0F2FE', '#38BDF8'],
+    hologram: ['#06B6D4', '#67E8F9'],
+  };
+  const [defA, defB] = defaultColors[mode];
+  return {
+    enabled,
+    mode,
+    colorA:
+      typeof obj?.colorA === 'string' && HEX_6_RE.test(obj.colorA.trim())
+        ? obj.colorA.trim().toUpperCase()
+        : defA,
+    colorB:
+      typeof obj?.colorB === 'string' && HEX_6_RE.test(obj.colorB.trim())
+        ? obj.colorB.trim().toUpperCase()
+        : defB,
+    speed: clamp(isFiniteNum(obj?.speed) ? obj!.speed! : 1.5, 0, 12),
+    scale: clamp(isFiniteNum(obj?.scale) ? obj!.scale! : 2.5, 0.2, 20),
+    // Allow HDR > 1.0 so Batch 2 selective bloom (default threshold 1.05) triggers naturally.
+    intensity: clamp(isFiniteNum(obj?.intensity) ? obj!.intensity! : 1.35, 0, 4),
+    distortion: clamp(isFiniteNum(obj?.distortion) ? obj!.distortion! : 0.45, 0, 2.5),
+    fresnelEdge: clamp(isFiniteNum(obj?.fresnelEdge) ? obj!.fresnelEdge! : mode === 'hologram' ? 2.2 : 1.2, 0, 6),
+    verticalFade: clamp(isFiniteNum(obj?.verticalFade) ? obj!.verticalFade! : mode === 'flame' ? 1.2 : 0.0, 0, 4),
+    additive: obj?.additive !== undefined ? obj.additive === true : true,
+    doubleSide: obj?.doubleSide !== undefined ? obj.doubleSide === true : mode === 'shockwave' || mode === 'hologram',
+  };
+}
+
+export interface Webgl3dLightFlickerSpec {
+  enabled?: boolean;
+  speed?: number;
+  amount?: number;
+  seed?: number;
+}
+
+export interface NormalizedWebgl3dLightFlicker {
+  enabled: boolean;
+  speed: number;
+  amount: number;
+  seed: number;
+}
+
+export function normalizeWebgl3dLightFlicker(
+  raw: boolean | Webgl3dLightFlickerSpec | undefined,
+): NormalizedWebgl3dLightFlicker {
+  const obj = raw && typeof raw === 'object' ? raw : null;
+  const enabled = raw === true || (Boolean(obj) && obj!.enabled !== false);
+  return {
+    enabled,
+    speed: clamp(isFiniteNum(obj?.speed) ? obj!.speed! : 5.0, 0.1, 24),
+    amount: clamp(isFiniteNum(obj?.amount) ? obj!.amount! : 0.25, 0, 1),
+    seed: isFiniteNum(obj?.seed) ? obj!.seed! : 1.37,
+  };
+}
+
+/**
+ * Pure closed-form multi-sine flicker multiplier strictly keyed to `timeSec` (zero state/alloc).
+ * Distinct from `lights[].pulse`: composes multiplicatively with pulse when both are authored.
+ */
+export function evaluateWebgl3dLightFlickerMultiplier(
+  spec: NormalizedWebgl3dLightFlicker,
+  timeSec: number,
+): number {
+  if (!spec.enabled || spec.amount <= 1e-6) return 1;
+  const t = isFiniteNum(timeSec) ? timeSec : 0;
+  const p = t * spec.speed + spec.seed * 7.13;
+  const noise =
+    0.48 * Math.sin(p * 1.0) +
+    0.31 * Math.sin(p * 2.71 + 1.13 + spec.seed * 2.9) +
+    0.21 * Math.cos(p * 5.19 + 0.47 - spec.seed * 4.3);
+  return Math.max(0.05, 1 + noise * spec.amount);
+}
+

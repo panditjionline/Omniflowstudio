@@ -5,6 +5,7 @@ import {
   resolveBrowserExportDimensions,
 } from '../../services/browserNativeMp4Engine';
 import { RenderAspectRatio } from '../../services/mp4DirectorService';
+import type { StudioUiMode } from '../../services/cinemaStyleStore';
 
 export interface UnifiedExportSettingsBarProps {
   aspectRatio: RenderAspectRatio;
@@ -21,6 +22,11 @@ export interface UnifiedExportSettingsBarProps {
   hasCustomPresetOverride?: boolean;
   onClearCustomPreset?: () => void;
   variant?: 'simple' | 'pro';
+  studioTier?: StudioUiMode;
+  onChangeStudioTier?: (tier: StudioUiMode) => void;
+  /** Batch 9: opt-in crisp 1.0x 3D backing resolution during offline MP4 export (default false) */
+  exportFullRes3d?: boolean;
+  onToggleExportFullRes3d?: (next: boolean) => void;
 }
 
 const ASPECT_OPTIONS: ReadonlyArray<{
@@ -53,6 +59,16 @@ const FPS_OPTIONS: ReadonlyArray<{
   { value: 60, sub: 'Smooth' },
 ];
 
+const STUDIO_TIER_OPTIONS: ReadonlyArray<{
+  value: StudioUiMode;
+  label: string;
+  sub: string;
+}> = [
+  { value: 'simple', label: 'Simple Mode', sub: 'Fast 60fps' },
+  { value: 'pro', label: 'Pro Mode', sub: 'Full Edit' },
+  { value: 'ultra', label: 'Ultra Mode', sub: 'High Caps' },
+];
+
 export function UnifiedExportSettingsBar({
   aspectRatio,
   onChangeAspectRatio,
@@ -68,6 +84,10 @@ export function UnifiedExportSettingsBar({
   hasCustomPresetOverride = false,
   onClearCustomPreset,
   variant = 'simple',
+  studioTier,
+  onChangeStudioTier,
+  exportFullRes3d = false,
+  onToggleExportFullRes3d,
 }: UnifiedExportSettingsBarProps) {
   const showLockButton = Boolean(onToggleAspectRatioLock);
   const lockHintText = aspectRatioLocked
@@ -211,6 +231,84 @@ export function UnifiedExportSettingsBar({
           </p>
         )}
       </div>
+
+      {/* 4) Studio Tier (Simple / Pro / Ultra) */}
+      {onChangeStudioTier && (
+        <div className="space-y-1.5 md:col-span-3">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-medium text-zinc-300">Studio Render Tier</span>
+            {studioTier === 'ultra' && (
+              <span className="text-[10px] font-medium text-violet-300">
+                2D/2.5D/3D Ultra caps active · auto-demotes to balanced on software WebGL
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {STUDIO_TIER_OPTIONS.map((opt) => {
+              const active = (studioTier ?? 'simple') === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={active}
+                  data-testid={`studio-tier-btn-${variant}-${opt.value}`}
+                  onClick={() => onChangeStudioTier(opt.value)}
+                  className={`flex min-h-[34px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-center transition-colors disabled:opacity-60 ${
+                    active
+                      ? opt.value === 'ultra'
+                        ? 'border-violet-400/65 bg-violet-500/20 text-violet-100'
+                        : 'border-emerald-500/55 bg-emerald-500/15 text-emerald-200'
+                      : 'border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-zinc-700'
+                  }`}
+                >
+                  <span className="text-[11px] font-semibold leading-tight">{opt.label}</span>
+                  <span className="text-[9px] text-zinc-400">{opt.sub}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 5) Optional Full-Res 3D MP4 Export Toggle (Batch 9, default OFF) */}
+      {onToggleExportFullRes3d && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/75 px-2.5 py-2 md:col-span-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-zinc-200">
+                Full-Res 3D Export (1.0x MP4)
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${
+                  exportFullRes3d
+                    ? 'bg-cyan-500/20 text-cyan-200'
+                    : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {exportFullRes3d ? 'ON · Export 1.0x' : 'OFF · Fast 0.75x'}
+              </span>
+            </div>
+            <p className="text-[10px] text-zinc-400">
+              Renders WebGL3D at crisp 1.0x resolution during offline MP4 export on Balanced/Master/Ultra GPUs. Live Preview stays fast (&le;0.75x).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={exportFullRes3d}
+            data-testid={`export-fullres3d-toggle-${variant}`}
+            onClick={() => onToggleExportFullRes3d(!exportFullRes3d)}
+            className={`shrink-0 rounded-lg border px-2.5 py-1 text-[10.5px] font-semibold transition-colors disabled:opacity-60 ${
+              exportFullRes3d
+                ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30'
+                : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-600'
+            }`}
+          >
+            {exportFullRes3d ? 'Enabled' : 'Disabled'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

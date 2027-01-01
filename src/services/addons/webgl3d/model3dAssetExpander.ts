@@ -2,15 +2,23 @@
  * OmniFlow Phase 1 Pure-TS Helper: `assetLibrary.models3d` & `assetRef` Expander
  *
  * - Zero `three` imports (safe for validator, preflight, and 2D bundles).
- * - Strictly opt-in: shots without `meshes[].assetRef` pass through untouched.
+ * - Strictly opt-in: shots without `meshes[].assetRef` / `meshes[].refModel` pass through untouched.
  * - Expands reusable 3D rigs/props from root `assetLibrary.models3d` into root transform
- *   groups + namespaced child meshes/materials while enforcing global mobile caps
- *   (`64` meshes, `24` materials).
+ *   groups + namespaced child meshes/materials while enforcing Batch 4 tier caps
+ *   (`draft`/`balanced`/`master`/`ultra`).
+ * - Supports `refModel` alias alongside `assetRef`, explicit `idPrefix`, and automatic
+ *   `parentId` / `meshOverrides` / `gazeTarget` / `expressionTrack.targets` remapping.
  * - Never mutates input JSON objects.
  */
 
-export const WEBGL3D_EXPANDER_MAX_MESHES = 64;
-export const WEBGL3D_EXPANDER_MAX_MATERIALS = 24;
+import {
+  resolveWebgl3dTierCaps,
+  WEBGL3D_BASE_MAX_MESHES,
+  WEBGL3D_MAX_MATERIALS_CAP,
+} from './phase5CapEfficiency';
+
+export const WEBGL3D_EXPANDER_MAX_MESHES = WEBGL3D_BASE_MAX_MESHES;
+export const WEBGL3D_EXPANDER_MAX_MATERIALS = WEBGL3D_MAX_MATERIALS_CAP;
 
 export interface Webgl3dModelAssetActionSpec {
   keyframes?: unknown[];
@@ -75,6 +83,48 @@ function findModelAssetEntry(
   return null;
 }
 
+function getRawModelRefName(entry: unknown): string {
+  if (!isPlainObject(entry)) return '';
+  if (typeof entry.assetRef === 'string' && entry.assetRef.trim().length > 0) {
+    return entry.assetRef.trim();
+  }
+  if (typeof entry.refModel === 'string' && entry.refModel.trim().length > 0) {
+    return entry.refModel.trim();
+  }
+  return '';
+}
+
+function getRawModelRefField(entry: Record<string, unknown>): 'assetRef' | 'refModel' {
+  if (typeof entry.assetRef === 'string' && entry.assetRef.trim().length > 0) {
+    return 'assetRef';
+  }
+  return 'refModel';
+}
+
+function remapExpressionTargets(
+  rawExprTrack: unknown,
+  internalIdMap: Map<string, string>,
+): unknown {
+  if (!isPlainObject(rawExprTrack) || !isPlainObject(rawExprTrack.targets)) {
+    return rawExprTrack;
+  }
+  const origTargets = rawExprTrack.targets;
+  let changed = false;
+  const nextTargets: Record<string, unknown> = {};
+  for (const [role, val] of Object.entries(origTargets)) {
+    if (typeof val === 'string') {
+      const mapped = internalIdMap.get(val.trim());
+      if (mapped) {
+        nextTargets[role] = mapped;
+        changed = true;
+        continue;
+      }
+    }
+    nextTargets[role] = val;
+  }
+  return changed ? { ...rawExprTrack, targets: nextTargets } : rawExprTrack;
+}
+
 function remapGazeTarget(
   rawGaze: unknown,
   internalIdMap: Map<string, string>,
@@ -94,8 +144,8 @@ function remapGazeTarget(
 }
 
 /**
- * Expands `meshes[].assetRef` entries inside a `webgl3d` / `scene3d` object against
- * `assetLibrary.models3d`. Leaves shots without any `assetRef` untouched (`didExpand: false`).
+ * Expands `meshes[].assetRef` / `meshes[].refModel` entries inside a `webgl3d` / `scene3d` object
+ * against `assetLibrary.models3d`. Leaves shots without any ref untouched (`didExpand: false`).
  */
 export function expandWebgl3dAssetRefs(
   rawCfg: unknown,
@@ -111,12 +161,24 @@ export function expandWebgl3dAssetRefs(
     return { config: rawCfg, didExpand: false, expandedRefCount: 0, diagnostics };
   }
 
-  const hasAnyAssetRef = rawMeshes.some(
-    (m) => isPlainObject(m) && typeof m.assetRef === 'string' && m.assetRef.trim().length > 0,
-  );
+  const hasAnyAssetRef = rawMeshes.some((m) => getRawModelRefName(m).length > 0);
   if (!hasAnyAssetRef) {
     return { config: rawCfg, didExpand: false, expandedRefCount: 0, diagnostics };
   }
+
+  const qualityMode =
+    typeof rawCfg.quality === 'string'
+      ? rawCfg.quality
+      : isPlainObject(rawCfg.quality) && typeof rawCfg.quality.mode === 'string'
+        ? rawCfg.quality.mode
+        : null;
+  const tierCaps = resolveWebgl3dTierCaps(
+    qualityMode,
+    rawCfg.mergeStatic === true,
+    false,
+  );
+  const effectiveMaterialCap = tierCaps.maxMaterials;
+  const effectiveMeshCap = tierCaps.maxMeshes;
 
   const mergedMaterials: Record<string, unknown>[] = [];
   const addedMaterialIds = new Set<string>();
@@ -128,7 +190,7 @@ export function expandWebgl3dAssetRefs(
       nextMat.id = id;
       addedMaterialIds.add(id);
     }
-    if (mergedMaterials.length >= WEBGL3D_EXPANDER_MAX_MATERIALS) {
+    if (mergedMaterials.length >= effectiveMaterialCap) {
       return id || undefined;
     }
     mergedMaterials.push(nextMat);
@@ -144,32 +206,38 @@ export function expandWebgl3dAssetRefs(
   const usedInstanceIds = new Set<string>();
   // Reserve explicit non-ref IDs first so generated instance IDs never collide
   for (const m of rawMeshes) {
-    if (isPlainObject(m) && !(typeof m.assetRef === 'string' && m.assetRef.trim())) {
+    if (isPlainObject(m) && !getRawModelRefName(m)) {
       if (typeof m.id === 'string' && m.id.trim()) usedInstanceIds.add(m.id.trim());
     }
   }
 
   const expandedMeshes: unknown[] = [];
+  const remappedMeshOverrides: Record<string, unknown> = isPlainObject(rawCfg.meshOverrides)
+    ? cloneJsonValue(rawCfg.meshOverrides)
+    : {};
+  let hasRemappedMeshOverrides = isPlainObject(rawCfg.meshOverrides);
+  const unambiguousOrigIdMap = new Map<string, string | null>();
   let expandedRefCount = 0;
   let matCapWarned = false;
   let meshCapWarned = false;
 
   for (let i = 0; i < rawMeshes.length; i++) {
     const entry = rawMeshes[i];
-    if (!isPlainObject(entry) || typeof entry.assetRef !== 'string' || !entry.assetRef.trim()) {
+    const refKeyRaw = getRawModelRefName(entry);
+    if (!isPlainObject(entry) || !refKeyRaw) {
       expandedMeshes.push(cloneJsonValue(entry));
       continue;
     }
 
-    const refKeyRaw = entry.assetRef.trim();
+    const refField = getRawModelRefField(entry);
     const entryPath = `${cfgPath}.meshes[${i}]`;
     const found = findModelAssetEntry(models3dMap, refKeyRaw);
     if (!found) {
       diagnostics.push({
         severity: 'error',
-        path: `${entryPath}.assetRef`,
+        path: `${entryPath}.${refField}`,
         code: 'WEBGL3D_MISSING_MODEL_ASSET_REF',
-        message: `assetRef "${refKeyRaw}" was not found in assetLibrary.models3d.`,
+        message: `${refField} "${refKeyRaw}" was not found in assetLibrary.models3d.`,
       });
       continue;
     }
@@ -178,7 +246,7 @@ export function expandWebgl3dAssetRefs(
     if (!defMeshes || defMeshes.length === 0) {
       diagnostics.push({
         severity: 'warning',
-        path: `${entryPath}.assetRef`,
+        path: `${entryPath}.${refField}`,
         code: 'WEBGL3D_EMPTY_MODEL_ASSET',
         message: `assetLibrary.models3d["${found.key}"] has no meshes[]; skipping instance.`,
       });
@@ -186,16 +254,21 @@ export function expandWebgl3dAssetRefs(
     }
 
     expandedRefCount += 1;
+    const explicitIdPrefix =
+      typeof entry.idPrefix === 'string' && entry.idPrefix.trim()
+        ? entry.idPrefix.trim().replace(/__+$/, '')
+        : '';
     const baseInstId =
       typeof entry.id === 'string' && entry.id.trim()
         ? entry.id.trim()
-        : `${found.key}_${expandedRefCount}`;
+        : explicitIdPrefix || `${found.key}_${expandedRefCount}`;
     let instId = baseInstId;
     let suffix = 2;
     while (usedInstanceIds.has(instId)) {
       instId = `${baseInstId}_${suffix++}`;
     }
     usedInstanceIds.add(instId);
+    const childPrefix = explicitIdPrefix || instId;
 
     // Register shared model materials under namespaced keys (reused across multiple instances)
     const modelMatMap = new Map<string, string>();
@@ -209,14 +282,14 @@ export function expandWebgl3dAssetRefs(
           modelMatMap.set(origId, namespacedId);
           modelMatObjById.set(origId, rawMat);
         }
-        if (mergedMaterials.length >= WEBGL3D_EXPANDER_MAX_MATERIALS && !addedMaterialIds.has(namespacedId)) {
+        if (mergedMaterials.length >= effectiveMaterialCap && !addedMaterialIds.has(namespacedId)) {
           if (!matCapWarned) {
             matCapWarned = true;
             diagnostics.push({
               severity: 'warning',
               path: `${cfgPath}.materials`,
               code: 'WEBGL3D_CAP_EXCEEDED',
-              message: `Expanded assetLibrary.models3d materials exceed cap of ${WEBGL3D_EXPANDER_MAX_MATERIALS}; extra materials are ignored.`,
+              message: `Expanded assetLibrary.models3d materials exceed cap of ${effectiveMaterialCap}; extra materials are ignored.`,
             });
           }
         } else {
@@ -234,20 +307,37 @@ export function expandWebgl3dAssetRefs(
         if (!isPlainObject(patch)) continue;
         const baseMat = modelMatObjById.get(origMatId);
         const overrideId = `${instId}__${origMatId}`;
-        if (mergedMaterials.length < WEBGL3D_EXPANDER_MAX_MATERIALS) {
+        if (mergedMaterials.length < effectiveMaterialCap) {
           registerMaterial({ ...(baseMat || {}), ...patch }, overrideId);
           modelMatMap.set(origMatId, overrideId);
         }
       }
     }
 
-    // Build internal ID map for parentId & gazeTarget remapping inside the model
+    // Build internal ID map for parentId, gazeTarget, expressionTrack.targets & meshOverrides remapping
     const internalIdMap = new Map<string, string>();
     for (let ci = 0; ci < defMeshes.length; ci++) {
       const child = defMeshes[ci];
       if (!isPlainObject(child)) continue;
       if (typeof child.id === 'string' && child.id.trim()) {
-        internalIdMap.set(child.id.trim(), `${instId}__${child.id.trim()}`);
+        const origKey = child.id.trim();
+        const mappedKey = `${childPrefix}__${origKey}`;
+        internalIdMap.set(origKey, mappedKey);
+        if (!unambiguousOrigIdMap.has(origKey)) {
+          unambiguousOrigIdMap.set(origKey, mappedKey);
+        } else {
+          unambiguousOrigIdMap.set(origKey, null);
+        }
+      }
+    }
+
+    // Remap instance-level entry.meshOverrides into shot meshOverrides
+    if (isPlainObject(entry.meshOverrides)) {
+      for (const [ovKey, ovVal] of Object.entries(entry.meshOverrides)) {
+        const trimmedKey = ovKey.trim();
+        const targetId = internalIdMap.get(trimmedKey) ?? `${childPrefix}__${trimmedKey}`;
+        remappedMeshOverrides[targetId] = cloneJsonValue(ovVal);
+        hasRemappedMeshOverrides = true;
       }
     }
 
@@ -288,6 +378,11 @@ export function expandWebgl3dAssetRefs(
         : actionSpec?.spinDegPerSec !== undefined
           ? { spinDegPerSec: cloneJsonValue(actionSpec.spinDegPerSec) }
           : {}),
+      ...(entry.expressionTrack !== undefined
+        ? { expressionTrack: remapExpressionTargets(cloneJsonValue(entry.expressionTrack), internalIdMap) }
+        : (found.def as Record<string, unknown>).expressionTrack !== undefined
+          ? { expressionTrack: remapExpressionTargets(cloneJsonValue((found.def as Record<string, unknown>).expressionTrack), internalIdMap) }
+          : {}),
     };
     expandedMeshes.push(rootGroup);
 
@@ -297,7 +392,7 @@ export function expandWebgl3dAssetRefs(
       if (!isPlainObject(rawChild)) continue;
       const child = cloneJsonValue(rawChild);
       const origChildId = typeof child.id === 'string' && child.id.trim() ? child.id.trim() : `part_${ci}`;
-      child.id = `${instId}__${origChildId}`;
+      child.id = `${childPrefix}__${origChildId}`;
 
       const origParent = typeof child.parentId === 'string' ? child.parentId.trim() : '';
       child.parentId = origParent && internalIdMap.has(origParent) ? internalIdMap.get(origParent) : instId;
@@ -310,6 +405,9 @@ export function expandWebgl3dAssetRefs(
       if (child.gazeTarget !== undefined) {
         child.gazeTarget = remapGazeTarget(child.gazeTarget, internalIdMap);
       }
+      if (child.expressionTrack !== undefined) {
+        child.expressionTrack = remapExpressionTargets(child.expressionTrack, internalIdMap);
+      }
 
       // Instance-level optional flag propagation
       if (entry.fog !== undefined && child.fog === undefined) child.fog = entry.fog;
@@ -320,24 +418,49 @@ export function expandWebgl3dAssetRefs(
     }
   }
 
+  // Remap unambiguous unprefixed top-level meshOverrides keys targeting expanded child IDs
+  if (hasRemappedMeshOverrides) {
+    for (const [origKey, mappedId] of unambiguousOrigIdMap.entries()) {
+      if (mappedId && Object.prototype.hasOwnProperty.call(remappedMeshOverrides, origKey)) {
+        if (!Object.prototype.hasOwnProperty.call(remappedMeshOverrides, mappedId)) {
+          remappedMeshOverrides[mappedId] = remappedMeshOverrides[origKey];
+        }
+        delete remappedMeshOverrides[origKey];
+      }
+    }
+  }
+
   let finalMeshes = expandedMeshes;
-  if (finalMeshes.length > WEBGL3D_EXPANDER_MAX_MESHES) {
+  if (finalMeshes.length > effectiveMeshCap) {
     if (!meshCapWarned) {
       meshCapWarned = true;
       diagnostics.push({
         severity: 'warning',
         path: `${cfgPath}.meshes`,
         code: 'WEBGL3D_CAP_EXCEEDED',
-        message: `Expanded meshes[] (${finalMeshes.length}) exceeds mobile cap of ${WEBGL3D_EXPANDER_MAX_MESHES}; extra meshes are dropped.`,
+        message: `Expanded meshes[] (${finalMeshes.length}) exceeds ${tierCaps.effectiveQuality} tier cap of ${effectiveMeshCap}; extra meshes are dropped.`,
       });
     }
-    finalMeshes = finalMeshes.slice(0, WEBGL3D_EXPANDER_MAX_MESHES);
+    finalMeshes = finalMeshes.slice(0, effectiveMeshCap);
   }
 
   const nextConfig: Record<string, unknown> = {
     ...rawCfg,
     meshes: finalMeshes,
     ...(mergedMaterials.length > 0 ? { materials: mergedMaterials } : {}),
+    ...(hasRemappedMeshOverrides ? { meshOverrides: remappedMeshOverrides } : {}),
+    ...(isPlainObject(rawCfg.expressionTrack)
+      ? {
+          expressionTrack: remapExpressionTargets(
+            cloneJsonValue(rawCfg.expressionTrack),
+            new Map(
+              Array.from(unambiguousOrigIdMap.entries()).filter(
+                (pair): pair is [string, string] => typeof pair[1] === 'string',
+              ),
+            ),
+          ),
+        }
+      : {}),
   };
 
   return {

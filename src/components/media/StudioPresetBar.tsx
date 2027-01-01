@@ -9,7 +9,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { ChangeEvent, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type { CreatorBrandProfile } from '../../data/creatorPresets';
 import {
   createSampleMasterBlueprintFile,
@@ -21,9 +21,15 @@ import {
 import type { ProBlueprintCompilerConfig } from '../../services/localScriptBlueprintCompiler';
 import type { RenderAspectRatio } from '../../services/mp4DirectorService';
 import {
-  buildUniversalAiDirectorPrompt,
+  buildAiMasterContextPayload,
   type AiBuilderPromptMode,
 } from '../../services/parametricSynthesisEngine';
+import {
+  getSelectedVaultItemsForPrompt,
+  isCustomAssetVaultEnabled,
+  setCustomAssetVaultEnabled,
+  subscribeCustomAssetVault,
+} from '../../services/customAssetVaultService';
 import { trackEvent } from '../../services/analytics';
 import {
   UniversalFileImporterBar,
@@ -65,11 +71,34 @@ export function StudioPresetBar({
   const fullFileInputRef = useRef<HTMLInputElement | null>(null);
   const styleOnlyFileInputRef = useRef<HTMLInputElement | null>(null);
   const [promptMode, setPromptMode] = useState<AiBuilderPromptMode>('full');
+  const [vaultEnabled, setVaultEnabled] = useState<boolean>(() => isCustomAssetVaultEnabled());
+  const [selectedVaultCount, setSelectedVaultCount] = useState<number>(() =>
+    isCustomAssetVaultEnabled() ? getSelectedVaultItemsForPrompt().length : 0,
+  );
   const [toast, setToast] = useState<{
     kind: 'success' | 'error';
     message: string;
     warnings?: string[];
   } | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      const en = isCustomAssetVaultEnabled();
+      setVaultEnabled(en);
+      setSelectedVaultCount(en ? getSelectedVaultItemsForPrompt().length : 0);
+    };
+    return subscribeCustomAssetVault(sync);
+  }, []);
+
+  const contextPayload = useMemo(() => {
+    const useVault = vaultEnabled;
+    const selectedItems = useVault ? getSelectedVaultItemsForPrompt() : undefined;
+    return buildAiMasterContextPayload({
+      mode: promptMode,
+      useVaultAssets: useVault,
+      selectedVaultItems: selectedItems,
+    });
+  }, [promptMode, vaultEnabled, selectedVaultCount]);
 
   const handleFullBlueprintFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -185,7 +214,7 @@ export function StudioPresetBar({
   };
 
   const handleCopyAiDirectorPrompt = async () => {
-    const promptText = buildUniversalAiDirectorPrompt(promptMode);
+    const promptText = contextPayload.promptText;
     let copied = false;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -221,11 +250,35 @@ export function StudioPresetBar({
       hybrid: 'Hybrid',
     };
 
+    const kb = (contextPayload.byteLength / 1024).toFixed(1);
+    const vaultTag = contextPayload.vaultIncluded
+      ? ` + ${contextPayload.assetCount} Vault asset(s)`
+      : ' (Pure JSON, Vault OFF)';
+
     setToast({
       kind: copied ? 'success' : 'error',
       message: copied
-        ? `Copied v5 AI Director Prompt (${modeLabelMap[promptMode]}) to clipboard! Paste it into ChatGPT, Gemini, or Claude with your script to generate a fresh custom JSON.`
-        : 'Clipboard access was blocked by the browser. Please allow clipboard permissions and try copying again.',
+        ? `Copied Master Prompt (${modeLabelMap[promptMode]}, ${kb} KB${vaultTag}) to clipboard!`
+        : 'Clipboard access was blocked by the browser. Use Download AI Context (.json) instead.',
+    });
+  };
+
+  const handleDownloadAiContextJson = () => {
+    const blob = new Blob([contextPayload.jsonString], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'omniflow-ai-master-context.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    const kb = (contextPayload.byteLength / 1024).toFixed(1);
+    setToast({
+      kind: 'success',
+      message: `Downloaded omniflow-ai-master-context.json (${kb} KB${
+        contextPayload.vaultIncluded
+          ? `, ${contextPayload.assetCount} Vault asset(s)`
+          : ', Pure JSON — Vault OFF'
+      }). Upload it straight to ChatGPT, Gemini, or Claude!`,
     });
   };
 
@@ -280,17 +333,52 @@ export function StudioPresetBar({
           <span className="hidden sm:inline">Upload Blueprint JSON</span>
         </button>
 
-        <div className="col-span-2 inline-flex min-h-[36px] w-full items-center overflow-hidden rounded-xl border border-violet-500/45 bg-violet-500/14 sm:col-span-1 sm:min-h-[40px] sm:w-auto">
-          <button
-            type="button"
-            onClick={() => void handleCopyAiDirectorPrompt()}
-            title="Copy the v5 AI Director Prompt for ChatGPT, Gemini, or Claude to generate fresh custom JSONs in one message"
-            className="inline-flex h-full flex-1 shrink-0 items-center justify-center gap-1.5 px-2.5 text-[11px] font-semibold text-violet-100 whitespace-nowrap transition-colors hover:bg-violet-500/24 sm:flex-none sm:justify-start sm:px-3 sm:text-xs"
-          >
-            <Copy className="h-3.5 w-3.5 shrink-0 text-violet-300" />
-            <span className="truncate sm:hidden">AI Prompt</span>
-            <span className="hidden sm:inline">Copy AI Director Prompt</span>
-          </button>
+        <div className="col-span-2 inline-flex min-h-[36px] w-full flex-wrap items-center overflow-hidden rounded-xl border border-violet-500/45 bg-violet-500/14 sm:col-span-1 sm:min-h-[40px] sm:w-auto sm:flex-nowrap">
+          {contextPayload.shouldPreferDownload ? (
+            <>
+              <button
+                type="button"
+                onClick={handleDownloadAiContextJson}
+                title={`Prompt is ${(contextPayload.byteLength / 1024).toFixed(1)} KB (> 12 KB) — download omniflow-ai-master-context.json for reliable mobile upload`}
+                className="inline-flex h-full flex-1 shrink-0 items-center justify-center gap-1.5 bg-violet-500/35 px-2.5 text-[11px] font-bold text-white whitespace-nowrap transition-colors hover:bg-violet-500/50 sm:flex-none sm:justify-start sm:px-3 sm:text-xs"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0 text-violet-100" />
+                <span className="truncate sm:hidden">AI Context JSON</span>
+                <span className="hidden sm:inline">Download AI Context (.json)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyAiDirectorPrompt()}
+                title="Copy Master Prompt text to clipboard"
+                className="inline-flex h-full shrink-0 items-center justify-center gap-1 border-l border-violet-500/35 px-2 text-[11px] font-semibold text-violet-100 whitespace-nowrap transition-colors hover:bg-violet-500/24 sm:px-2.5 sm:text-xs"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+                <span className="hidden sm:inline">Copy</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleCopyAiDirectorPrompt()}
+                title="Copy the v5 Master AI Director Prompt for ChatGPT, Gemini, or Claude"
+                className="inline-flex h-full flex-1 shrink-0 items-center justify-center gap-1.5 px-2.5 text-[11px] font-semibold text-violet-100 whitespace-nowrap transition-colors hover:bg-violet-500/24 sm:flex-none sm:justify-start sm:px-3 sm:text-xs"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+                <span className="truncate sm:hidden">AI Prompt</span>
+                <span className="hidden sm:inline">Copy Master Prompt</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadAiContextJson}
+                title="Download omniflow-ai-master-context.json"
+                className="inline-flex h-full shrink-0 items-center justify-center gap-1 border-l border-violet-500/35 px-2 text-[11px] font-medium text-violet-200 whitespace-nowrap transition-colors hover:bg-violet-500/24 sm:px-2.5 sm:text-xs"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+                <span className="hidden sm:inline">.json</span>
+              </button>
+            </>
+          )}
           <div
             role="group"
             aria-label="AI prompt engine mode"
@@ -320,6 +408,19 @@ export function StudioPresetBar({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            aria-pressed={vaultEnabled}
+            onClick={() => setCustomAssetVaultEnabled(!vaultEnabled)}
+            title="Use Vault Assets toggle (default OFF keeps prompts 100% Pure JSON)"
+            className={`h-full shrink-0 border-l border-violet-500/35 px-2 text-[10px] font-bold whitespace-nowrap transition-colors ${
+              vaultEnabled
+                ? 'bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/35'
+                : 'bg-zinc-950/55 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {vaultEnabled ? `Vault: ON${selectedVaultCount > 0 ? ` (${selectedVaultCount})` : ''}` : 'Vault: OFF'}
+          </button>
         </div>
 
         <button

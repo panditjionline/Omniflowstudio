@@ -36,7 +36,7 @@ import {
   compileTimedStoryboard,
 } from './browserNativeMp4Engine';
 import { validateAndRepairStoryboardJson, createStarterStoryboard } from './mp4DirectorService';
-import { synthesizeParametricCharacterViews } from './parametricSynthesisEngine';
+import { synthesizeParametricCharacterViews, mapDirectorTransition } from './parametricSynthesisEngine';
 import { createCompactAiBuilderContract } from './blueprintSchemaValidator';
 import {
   createSampleMasterBlueprintFile,
@@ -4431,5 +4431,52 @@ test('scroll_x caches safely disabled, bottom-anchored props sit flush with scal
   const botEnd = rectsMaxYAt(1)[0];
   assert.ok(Math.abs(botStart - 580) < 1.5, `Expected scaleY=0.5 bottom prop flush at y=580, got ${botStart}`);
   assert.ok(Math.abs(botEnd - 580) < 1.5, `Expected scaleY=1.5 bottom prop flush at y=580, got ${botEnd}`);
+});
+
+test('Step B modern transitions: light_leak, zoom_blur, glitch alias, whip_pan gradient streaks, and contract parity', () => {
+  assert.equal(mapDirectorTransition('glitch'), 'glitch_cut');
+  assert.equal(mapDirectorTransition('light_leak'), 'light_leak');
+  assert.equal(mapDirectorTransition('zoom_blur'), 'zoom_blur');
+
+  const contract = createCompactAiBuilderContract();
+  assert.ok(contract.enums.transitions.includes('light_leak'));
+  assert.ok(contract.enums.transitions.includes('zoom_blur'));
+  const sampleBp = createSampleMasterBlueprintFile();
+  const sampleTransitions = (sampleBp._aiBuilderContract as { enums: { transitions: string[] } }).enums.transitions;
+  assert.ok(sampleTransitions.includes('light_leak'));
+  assert.ok(sampleTransitions.includes('zoom_blur'));
+
+  for (const trans of ['light_leak', 'zoom_blur', 'glitch', 'whip_pan'] as const) {
+    const doc = {
+      schema: 'omniflow-master-blueprint-v5',
+      title: `Transition ${trans}`,
+      shots: [
+        { durationSec: 3, narration: 'First shot.', background: 'blank_canvas' },
+        { durationSec: 3, narration: 'Second shot.', background: 'blank_canvas', transition: trans },
+      ],
+    };
+    const normalized = validateAndRepairStoryboardJson(JSON.stringify(doc), DEFAULT_BRAND_PROFILE).normalized;
+    const compiled = compileTimedStoryboard(normalized, null, 'storytelling', 0, 0);
+
+    const { ctx, ops } = makeRecordingCtx();
+    drawBrowserMotionFrame({
+      ctx,
+      width: 720,
+      height: 1280,
+      timeSec: 3.16,
+      totalDurationSec: compiled.totalDurationSec,
+      scenes: compiled.scenes,
+      theme: 'stick-story',
+      brand: DEFAULT_BRAND_PROFILE,
+      logoImage: null,
+      globalBgImage: null,
+      audioPulse: 0,
+    });
+    assert.ok(ops.length > 0, `Expected drawing operations during ${trans} midpoint`);
+    if (trans === 'whip_pan') {
+      const clipCount = ops.filter((o) => o.op === 'clip').length;
+      assert.ok(clipCount >= 2, `whip_pan gradient polish must keep >=2 rectangular clips, got ${clipCount}`);
+    }
+  }
 });
 

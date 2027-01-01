@@ -39,9 +39,14 @@ import {
   extractVoiceAmplitudeEnvelope,
   ProceduralBgmMood,
   resolveEffectiveBgmMood,
+  type SfxEventSpec,
   StudioSfxCue,
   trimLongSilenceGapsInVoiceBuffer,
 } from './proceduralAudioEngine';
+import {
+  resolveStructuredAtWordNormalizedT,
+  type AtWordSpec,
+} from './addons/relativeTimingAndTriggers';
 import {
   collectBlueprintFontFamilies,
   ensureBlueprintFontLoaded,
@@ -1908,11 +1913,17 @@ export function compileTimedStoryboard(
       context,
       transitionKind: (() => {
         const bpTrans = effectiveScene.customAnim?.blueprintShot?.transition;
-        if (bpTrans === 'zoom_through') return 'zoom_through';
+        if (bpTrans === 'zoom_through' || bpTrans === 'zoom_blur') return 'zoom_through';
         if (bpTrans === 'slide_left' || bpTrans === 'wipe_right' || bpTrans === 'wipe_up' || bpTrans === 'whip_pan') {
           return 'glass_swipe';
         }
-        if (bpTrans === 'smooth_fade' || bpTrans === 'blur_dissolve' || bpTrans === 'flash_impact' || bpTrans === 'iris_circle') {
+        if (
+          bpTrans === 'smooth_fade' ||
+          bpTrans === 'blur_dissolve' ||
+          bpTrans === 'flash_impact' ||
+          bpTrans === 'iris_circle' ||
+          bpTrans === 'light_leak'
+        ) {
           return 'glow_dissolve';
         }
         return pickSceneTransitionKind(idx);
@@ -2754,7 +2765,7 @@ export async function decodeAudioDurationSec(blob?: Blob | null): Promise<number
 
 // ---------- Upgrade 8 & 12: Auto-SFX Cue Generator (delegates synthesis to proceduralAudioEngine.ts) ----------
 
-function buildAutoSfxCuesForTimeline(
+export function buildAutoSfxCuesForTimeline(
   scenes: CompiledTimelineScene[],
   isVedicBrand: boolean,
 ): StudioSfxCue[] {
@@ -2842,7 +2853,7 @@ function buildAutoSfxCuesForTimeline(
   return cues;
 }
 
-function collectExplicitShotSfxCues(scenes: CompiledTimelineScene[]): StudioSfxCue[] {
+export function collectExplicitShotSfxCues(scenes: CompiledTimelineScene[]): StudioSfxCue[] {
   const cues: StudioSfxCue[] = [];
   for (const sc of scenes) {
     const bpShot = sc.scene.customAnim?.blueprintShot;
@@ -2876,6 +2887,101 @@ function collectExplicitShotSfxCues(scenes: CompiledTimelineScene[]): StudioSfxC
     });
   }
   return cues;
+}
+
+/**
+ * Collects Batch 3 parametric `sfxEvents` from `storyboard.audio.sfxEvents` and per-shot `sfxEvents`,
+ * resolving `atWord` against compiled caption word timings (`sc.words`) into absolute `atSec`.
+ */
+export function collectResolvedBlueprintSfxEvents(
+  storyboard: NormalizedStoryboardDoc,
+  scenes: ReadonlyArray<CompiledTimelineScene>,
+  totalDurationSec: number,
+): SfxEventSpec[] {
+  const out: SfxEventSpec[] = [];
+  const resolveAtWordForScene = (
+    sc: CompiledTimelineScene,
+    atWord: string | Record<string, unknown>,
+  ): number | null => {
+    const dur = Math.max(0.1, sc.durationSec);
+    const wordTimestamps = Array.isArray(sc.words)
+      ? sc.words.map((w) => ({
+          word: w.text,
+          startSec: Math.max(0, w.startNorm * dur),
+          endSec: Math.max(0, w.endNorm * dur),
+        }))
+      : undefined;
+    const normT = resolveStructuredAtWordNormalizedT(atWord as AtWordSpec, {
+      narration: sc.cleanNarration,
+      durationSec: dur,
+      wordTimestamps,
+    });
+    return sc.startSec + normT * dur;
+  };
+
+  const pushNormalized = (rawList: unknown, scopedScene?: CompiledTimelineScene) => {
+    if (!Array.isArray(rawList)) return;
+    for (let i = 0; i < rawList.length && out.length < 64; i++) {
+      const entry = rawList[i];
+      if (!entry || typeof entry !== 'object') continue;
+      const evt = entry as SfxEventSpec;
+      if (typeof evt.kind !== 'string' || !evt.kind.trim()) continue;
+      if (typeof evt.atSec === 'number' && Number.isFinite(evt.atSec) && evt.atSec >= 0) {
+        out.push({
+          ...evt,
+          atSec: scopedScene ? scopedScene.startSec + evt.atSec : evt.atSec,
+        });
+        continue;
+      }
+      if (evt.atWord !== undefined && evt.atWord !== null) {
+        const candidateScenes =
+          scopedScene
+            ? [scopedScene]
+            : typeof evt.shotIndex === 'number' && scenes[evt.shotIndex]
+              ? [scenes[evt.shotIndex]]
+              : scenes;
+        const wordTextHint =
+          typeof evt.atWord === 'string'
+            ? evt.atWord.trim().toLowerCase()
+            : typeof (evt.atWord as { matchText?: unknown }).matchText === 'string'
+              ? String((evt.atWord as { matchText: string }).matchText).trim().toLowerCase()
+              : '';
+        let matchedSec: number | null = null;
+        for (const sc of candidateScenes) {
+          if (!scopedScene && evt.shotIndex === undefined && wordTextHint) {
+            const haystack = `${sc.cleanNarration} ${(sc.words ?? []).map((w) => w.text).join(' ')}`.toLowerCase();
+            if (!haystack.includes(wordTextHint)) continue;
+          }
+          const wt = resolveAtWordForScene(sc, evt.atWord);
+          if (wt !== null && Number.isFinite(wt)) {
+            matchedSec = wt;
+            break;
+          }
+        }
+        if (matchedSec !== null) {
+          out.push({ ...evt, atSec: matchedSec });
+          continue;
+        }
+      }
+      if (typeof evt.atT === 'number' && Number.isFinite(evt.atT)) {
+        const clampedT = Math.max(0, Math.min(1, evt.atT));
+        const absSec = scopedScene
+          ? scopedScene.startSec + clampedT * scopedScene.durationSec
+          : clampedT * Math.max(0.1, totalDurationSec);
+        out.push({ ...evt, atSec: absSec });
+      }
+    }
+  };
+
+  pushNormalized(storyboard.audio?.sfxEvents);
+  for (let si = 0; si < scenes.length && out.length < 64; si++) {
+    const sc = scenes[si];
+    const bpShot = sc.scene?.customAnim?.blueprintShot as { sfxEvents?: unknown } | undefined;
+    if (bpShot?.sfxEvents) {
+      pushNormalized(bpShot.sfxEvents, sc);
+    }
+  }
+  return out;
 }
 
 /**
@@ -3237,6 +3343,8 @@ export async function exportHighContrastCoverPng(params: {
           blueprintConfigRenderMode: storyboard.blueprintConfig?.renderMode,
           savedRenderMode: loadSavedVolumetricRenderMode(),
         }),
+        assetLibraryMedia:
+          (storyboard as { assetLibrary?: { media?: Record<string, unknown> } }).assetLibrary?.media ?? null,
       });
     } else {
       const hookTitle =
@@ -3346,6 +3454,8 @@ export interface BrowserMp4ExportParams {
   customGraphics?: CustomUploadedGraphic[];
   backgroundImageUrl?: string | null;
   previewCanvas?: HTMLCanvasElement | null;
+  /** Batch 9: opt-in crisp 1.0x 3D backing resolution during offline MP4 export (default false) */
+  exportFullRes3d?: boolean;
   /** Optional client-side Whisper WASM adapter/toggle (automatically falls back to phonetic timing if unavailable/mobile) */
   enableWhisperCaptions?: boolean;
   whisperAdapter?: WhisperWasmAdapter;
@@ -3565,11 +3675,15 @@ export async function exportBrowserNativeMp4(
     customGraphics = [],
     backgroundImageUrl,
     previewCanvas,
+    exportFullRes3d = false,
     enableWhisperCaptions = true,
     whisperAdapter,
     signal,
     onProgress,
   } = params;
+
+  const assetLibraryMedia =
+    (storyboard as { assetLibrary?: { media?: Record<string, unknown> } }).assetLibrary?.media ?? null;
 
   const brand = resolveEffectiveBlueprintBrand(inputBrand, storyboard.brand);
 
@@ -4265,7 +4379,12 @@ export async function exportBrowserNativeMp4(
       bgmMode === 'none';
     const effectiveBgmMode: BgmMode = isBgmExplicitlyOff ? 'none' : bgmMode;
 
-    // Master Audio Mix (0.25s lead-in + Broadcast Voice Polish + Per-Shot Crossfaded/6-Mood BGM + Auto-Ducked SFX)
+    const resolvedSfxEvents = collectResolvedBlueprintSfxEvents(
+      storyboard,
+      scenes,
+      totalDurationSec,
+    );
+    // Master Audio Mix (0.25s lead-in + Broadcast Voice Polish + Per-Shot Crossfaded/6-Mood BGM + Auto-Ducked SFX + Batch 3 sfxEvents/ambientBed/ducking)
     let masteredAudioBuffer: AudioBuffer | null = await buildMasterStudioAudioMix({
       voiceBuffer: polishedVoiceBuffer,
       bgmMode: effectiveBgmMode,
@@ -4277,12 +4396,26 @@ export async function exportBrowserNativeMp4(
       speechCadence: 1.0,
       enableAutoSfx: effectiveSfxEnabled,
       sfxCues,
+      sfxEvents: resolvedSfxEvents,
+      ambientBed: storyboard.audio?.ambientBed,
+      ducking: storyboard.audio?.ducking,
       totalDurationSec,
       leadInSec: effectiveLeadInSec,
       visualPreset: brand.visualPreset,
       narrationText: storyboard.narration || scenes.map((s) => s.cleanNarration).join(' '),
       shotBgmSegments: isBgmExplicitlyOff ? undefined : shotBgmSegments,
     });
+
+    // Batch 5: Extract 60Hz BGM RMS envelope before releasing raw decodedBgmBuffer for scrub-deterministic audioDrive
+    const bgmEnvelope =
+      !isBgmExplicitlyOff && decodedBgmBuffer
+        ? extractVoiceAmplitudeEnvelope(
+            decodedBgmBuffer,
+            totalDurationSec,
+            0,
+            60,
+          )
+        : null;
 
     // Release raw intermediate AudioBuffers immediately before the frame-encode loop to cut mobile peak RAM
     voiceBuffer = null;
@@ -4351,6 +4484,8 @@ export async function exportBrowserNativeMp4(
       sceneImages,
       sceneVideos,
       audioPulse: getAudioPulseAt(0),
+      voiceEnvelope,
+      bgmEnvelope,
       hasVoiceAudio: hasDecodedVoice,
       lipSyncTrack,
       enableOutro,
@@ -4364,6 +4499,9 @@ export async function exportBrowserNativeMp4(
       activeVisualSkill,
       customGraphics,
       customOverlayImages,
+      isFinalExport: true,
+      exportFullRes3d,
+      assetLibraryMedia,
     });
     syncLivePreview();
 
@@ -4599,6 +4737,8 @@ export async function exportBrowserNativeMp4(
                     sceneImages,
                     sceneVideos,
                     audioPulse: getAudioPulseAt(timeSec),
+                    voiceEnvelope,
+                    bgmEnvelope,
                     hasVoiceAudio: hasDecodedVoice,
                     lipSyncTrack,
                     enableOutro,
@@ -4613,6 +4753,8 @@ export async function exportBrowserNativeMp4(
                     customGraphics,
                     customOverlayImages,
                     isFinalExport: true,
+                    exportFullRes3d,
+                    assetLibraryMedia,
                   });
 
                   // Exact non-overlapping integer microsecond timestamps/durations for crisp CFR MP4 compliance
@@ -5045,6 +5187,8 @@ export async function exportBrowserNativeMp4(
               sceneImages,
               sceneVideos,
               audioPulse: getAudioPulseAt(clamped),
+              voiceEnvelope,
+              bgmEnvelope,
               hasVoiceAudio: hasDecodedVoice,
               lipSyncTrack,
               enableOutro,
@@ -5059,6 +5203,8 @@ export async function exportBrowserNativeMp4(
               customGraphics,
               customOverlayImages,
               isFinalExport: true,
+              exportFullRes3d,
+              assetLibraryMedia,
             });
             pacedVideoTrack?.requestFrame?.();
 
@@ -5338,6 +5484,11 @@ export async function exportMasterAudioWav(params: {
       }))
     : undefined;
 
+  const resolvedSfxEvents = collectResolvedBlueprintSfxEvents(
+    storyboard,
+    scenes,
+    totalDurationSec,
+  );
   const masteredBuffer = await buildMasterStudioAudioMix({
     voiceBuffer: polishedVoiceBuffer,
     bgmMode: effectiveBgmMode,
@@ -5347,6 +5498,9 @@ export async function exportMasterAudioWav(params: {
     bgmStartSec: storyboard.audio?.bgmStartSec,
     enableAutoSfx: effectiveSfxEnabled,
     sfxCues,
+    sfxEvents: resolvedSfxEvents,
+    ambientBed: storyboard.audio?.ambientBed,
+    ducking: storyboard.audio?.ducking,
     totalDurationSec,
     leadInSec: effectiveLeadInSec,
     visualPreset: brand.visualPreset,

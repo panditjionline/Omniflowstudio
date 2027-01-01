@@ -31,6 +31,8 @@ import {
 } from './localScriptBlueprintCompiler';
 import {
   BLUEPRINT_CONTRACT_BOUNDS,
+  resolveBlueprintContractBounds,
+  type BlueprintContractTier,
   validateAndAutoFixBlueprint,
 } from './blueprintSchemaValidator';
 import {
@@ -124,6 +126,9 @@ export type UniversalImportResult =
 
 export const MAX_TEXT_IMPORT_BYTES = 4 * 1024 * 1024; // 4 MB safety cap for txt/md/csv/srt/vtt
 export const MAX_VISUAL_IMPORT_BYTES = BLUEPRINT_CONTRACT_BOUNDS.maxInlineMediaBytes; // 10 MB
+export function resolveMaxVisualImportBytes(tier?: BlueprintContractTier | string | null): number {
+  return resolveBlueprintContractBounds(tier).maxInlineMediaBytes;
+}
 export const MAX_RASTER_INPUT_BEFORE_RESIZE_BYTES = 16 * 1024 * 1024; // 16 MB raw drop limit
 
 const VALID_LIGHTING_MOODS = new Set<BlueprintLightingMood>([
@@ -2163,19 +2168,23 @@ export function injectVisualAssetIntoBlueprintJson(params: {
 
   rootObj.assetLibrary = existingLib;
 
-  const injectIntoShotSpec = (shot: BlueprintShotSpec): BlueprintShotSpec => {
+  const injectIntoShotSpec = (
+    shot: BlueprintShotSpec,
+    tier?: BlueprintContractTier | string | null,
+  ): BlueprintShotSpec => {
+    const bounds = resolveBlueprintContractBounds(tier);
     const next = { ...shot };
     if (role === 'prop') {
       const prevProps = Array.isArray(next.props) ? [...next.props] : [];
       // Replace same-id prop cleanly or append
       const filtered = prevProps.filter((p) => (p.id || p.propId) !== propSpec.id);
       filtered.push(propSpec);
-      next.props = filtered.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxPropsPerShot);
+      next.props = filtered.slice(0, bounds.maxPropsPerShot);
     } else {
       const prevLayers = Array.isArray(next.layers) ? [...next.layers] : [];
       const filtered = prevLayers.filter((l) => l.id !== layerSpec.id);
       filtered.push(layerSpec);
-      next.layers = filtered.slice(0, BLUEPRINT_CONTRACT_BOUNDS.maxLayersPerShot);
+      next.layers = filtered.slice(0, bounds.maxLayersPerShot);
     }
     return next;
   };
