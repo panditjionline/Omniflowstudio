@@ -33,10 +33,12 @@ import {
   WEBGL3D_SAFE_ZONE_X_MIN,
   WEBGL3D_SAFE_ZONE_Y_MAX,
   WEBGL3D_SAFE_ZONE_Y_MIN,
+  computePathPolylineLength,
   evaluateCameraBankRollDeg,
   evaluateCameraDriftInto,
   evaluateCameraPathEasing,
   evaluateWebgl3dCameraKeyframesInto,
+  isDegeneratePathPolyline,
   normalizeWebgl3dCameraDrift,
   normalizeWebgl3dCameraKeyframes,
   normalizeWebgl3dCameraPath,
@@ -6444,4 +6446,159 @@ test('Batch 7 VFX Finale: vfxShader, filmGrain/CA, light flicker, particle bounc
   assert.ok(String(b7Contract.selectiveBloom).includes('UnrealBloomPass'));
   assert.ok(String(b7Contract.mobileNote).includes('8 canvasMaps'));
 });
+
+test('camera.path handles identical/single-point lookAtPath without NaN or sideways tangent swing and keeps drift centered', () => {
+  // 1. Pure polyline helpers detect 0/1/micro paths as degenerate
+  assert.equal(computePathPolylineLength([]), 0);
+  assert.equal(computePathPolylineLength([[0, 0.95, 0]]), 0);
+  assert.equal(isDegeneratePathPolyline([[0, 0.95, 0]]), true);
+  assert.equal(isDegeneratePathPolyline([[0, 0.95, 0], [0, 0.95, 0]]), true);
+  assert.equal(isDegeneratePathPolyline([[0, 0.95, 0], [0, 0.95002, 0], [0, 0.95, 0]]), true);
+  assert.equal(isDegeneratePathPolyline([[0, 1.35, 8.5], [0, 1.2, 7.0]]), false);
+  // Micro non-monotonic waypoints loop disables cameraPath cleanly without CatmullRom NaN
+  assert.equal(
+    normalizeWebgl3dCameraPath({
+      waypoints: [[0, 2, 6], [0, 2.00001, 6], [0, 2, 6]],
+      lookAtPath: [[0, 0.95, 0], [0, 0.95, 0]],
+    }).enabled,
+    false,
+  );
+
+  // 2. Lateral curved waypoints + identical lookAtPath [[0, 0.95, 0], [0, 0.95, 0]]
+  //    Must NOT create degenerate CatmullRom lookAt curve or fall back to forward tangent!
+  const harness = createHeadlessWebgl3dLifecycleHarnessForTest(THREE);
+  const lateralShot = {
+    shotId: 'shot_lateral_stationary_look',
+    engineLayer: 'webgl_3d',
+    webgl3d: {
+      sharedWorld: { id: 'cam_fix_world', reuse: false },
+      meshes: [{ id: 'hero_center', geometry: 'box', position: [0, 0.95, 0] }],
+      camera: {
+        path: {
+          waypoints: [
+            [-3.5, 1.4, 7.0],
+            [0, 1.4, 8.0],
+            [3.5, 1.4, 7.0],
+          ],
+          lookAtPath: [
+            [0, 0.95, 0],
+            [0, 0.95, 0],
+          ],
+          bankStrength: 0.8,
+        },
+      },
+    },
+  };
+  harness.stepShot(lateralShot, 1080, 1920);
+  assert.ok(harness.state.activeCameraCurve, 'lateral waypoints curve must build');
+  assert.equal(harness.state.activeLookAtCurve, null, 'identical lookAtPath must skip CatmullRomCurve3');
+  assert.deepEqual(harness.state.activeStaticLookAtPoint, [0, 0.95, 0]);
+
+  const targetVec = new THREE.Vector3(0, 0.95, 0);
+  const dirVec = new THREE.Vector3();
+  const expectedDir = new THREE.Vector3();
+  const projected = new THREE.Vector3();
+
+  for (const progress of [0, 0.25, 0.5, 0.75, 1.0]) {
+    const evalRes = harness.evaluateCameraPathFrame(progress * 4, progress, 1080, 1920);
+    assert.ok(evalRes);
+    const cam = evalRes.camera;
+    assert.ok(Number.isFinite(cam.position.x) && Number.isFinite(cam.position.y) && Number.isFinite(cam.position.z));
+    cam.getWorldDirection(dirVec);
+    assert.ok(Number.isFinite(dirVec.x) && Number.isFinite(dirVec.y) && Number.isFinite(dirVec.z));
+    expectedDir.copy(targetVec).sub(cam.position).normalize();
+    const dot = dirVec.dot(expectedDir);
+    assert.ok(dot > 0.9999, `Lateral waypoint progress=${progress} must aim straight at [0,0.95,0] (dot=${dot})`);
+    projected.copy(targetVec).project(cam);
+    assert.ok(Math.abs(projected.x) < 1e-4 && Math.abs(projected.y) < 1e-4, `Target must project dead-center at progress=${progress}`);
+  }
+
+  // 3. Single-point lookAtPath behaves identically and aims cleanly at lookAtPath[0]
+  const singleLookShot = {
+    shotId: 'shot_single_look',
+    engineLayer: 'webgl_3d',
+    webgl3d: {
+      sharedWorld: { id: 'cam_fix_world', reuse: true },
+      camera: {
+        path: {
+          waypoints: [
+            [-2, 1.8, 6],
+            [2, 1.8, 6],
+          ],
+          lookAtPath: [[0, 0.95, 0]],
+        },
+      },
+    },
+  };
+  harness.stepShot(singleLookShot, 1080, 1920);
+  assert.equal(harness.state.activeLookAtCurve, null);
+  assert.deepEqual(harness.state.activeStaticLookAtPoint, [0, 0.95, 0]);
+  const singleRes = harness.evaluateCameraPathFrame(2.0, 0.5, 1080, 1920)!;
+  projected.copy(targetVec).project(singleRes.camera);
+  assert.ok(Math.abs(projected.x) < 1e-4 && Math.abs(projected.y) < 1e-4);
+
+  // 4. Straight -Z waypoints + identical lookAtPath + subtle drift:
+  //    Position drifts within bounds, lookAt applied strictly AFTER position+drift so
+  //    target [0, 0.95, 0] stays dead-center (zero sideways off-target swing).
+  const straightDriftShot = {
+    shotId: 'shot_straight_z_drift',
+    engineLayer: 'webgl_3d',
+    webgl3d: {
+      sharedWorld: { id: 'cam_fix_world', reuse: true },
+      camera: {
+        path: {
+          waypoints: [
+            [0, 1.35, 8.5],
+            [0, 1.2, 7.0],
+          ],
+          lookAtPath: [
+            [0, 0.95, 0],
+            [0, 0.95, 0],
+          ],
+          drift: { amp: 0.04, freq: 0.25 },
+        },
+      },
+    },
+  };
+  harness.stepShot(straightDriftShot, 1080, 1920);
+  let observedDriftX = 0;
+  for (const tSec of [0.0, 0.7, 1.6, 2.5, 3.8]) {
+    const progress = tSec / 4.0;
+    const res = harness.evaluateCameraPathFrame(tSec, progress, 1080, 1920)!;
+    const cam = res.camera;
+    observedDriftX = Math.max(observedDriftX, Math.abs(cam.position.x));
+    assert.ok(Math.abs(cam.position.x) <= 0.04 + 1e-6, `Drift X must stay <= 0.04 (got ${cam.position.x})`);
+    cam.getWorldDirection(dirVec);
+    expectedDir.copy(targetVec).sub(cam.position).normalize();
+    assert.ok(dirVec.dot(expectedDir) > 0.99999, `Straight -Z with drift at t=${tSec} must aim exactly at [0,0.95,0]`);
+    projected.copy(targetVec).project(cam);
+    assert.ok(Math.abs(projected.x) < 1e-4 && Math.abs(projected.y) < 1e-4, `Drift must not push centered subject off-screen (ndcX=${projected.x}, ndcY=${projected.y})`);
+  }
+  assert.ok(observedDriftX > 1e-3, 'Drift should still move camera.position gently in world space');
+
+  // 5. Transitioning between moving lookAtPath shot and stationary lookAtPath shot
+  //    leaves zero state leakage in activeLookAtCurve vs activeStaticLookAtPoint.
+  const movingLookShot = {
+    shotId: 'shot_moving_look',
+    engineLayer: 'webgl_3d',
+    webgl3d: {
+      sharedWorld: { id: 'cam_fix_world', reuse: true },
+      camera: {
+        path: {
+          waypoints: [[0, 2, 8], [0, 3, 2]],
+          lookAtPath: [[0, 1, 0], [0, 2, -6]],
+        },
+      },
+    },
+  };
+  harness.stepShot(movingLookShot, 1080, 1920);
+  assert.ok(harness.state.activeLookAtCurve !== null);
+  assert.equal(harness.state.activeStaticLookAtPoint, null);
+
+  harness.stepShot(lateralShot, 1080, 1920);
+  assert.equal(harness.state.activeLookAtCurve, null);
+  assert.deepEqual(harness.state.activeStaticLookAtPoint, [0, 0.95, 0]);
+  harness.disposeWorld();
+});
+
 

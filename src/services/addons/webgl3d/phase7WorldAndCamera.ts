@@ -32,6 +32,7 @@ export const WEBGL3D_CAMERA_COORD_LIMIT = 200;
 export const WEBGL3D_CAMERA_ROLL_MIN = -35;
 export const WEBGL3D_CAMERA_ROLL_MAX = 35;
 export const WEBGL3D_MAX_WORLD_ANCHORS = 16;
+export const WEBGL3D_MIN_PATH_CURVE_LENGTH = 1e-4;
 
 export const WEBGL3D_SAFE_ZONE_X_MIN = 0.15;
 export const WEBGL3D_SAFE_ZONE_X_MAX = 0.85;
@@ -235,6 +236,32 @@ function normalizePathPointArray(
   return out;
 }
 
+/**
+ * Computes cumulative 3D polyline length across consecutive path control points.
+ */
+export function computePathPolylineLength(
+  pts: ReadonlyArray<readonly [number, number, number]>,
+): number {
+  if (!pts || pts.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    total += Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]);
+  }
+  return total;
+}
+
+/**
+ * Returns true when a path is stationary or degenerate (fewer than 2 points or
+ * cumulative polyline length < 1e-4), so CatmullRomCurve3.getPointAt() must not be called.
+ */
+export function isDegeneratePathPolyline(
+  pts: ReadonlyArray<readonly [number, number, number]>,
+): boolean {
+  return !pts || pts.length < 2 || computePathPolylineLength(pts) < WEBGL3D_MIN_PATH_CURVE_LENGTH;
+}
+
 function normalizeEasingName(raw: unknown): Webgl3dCameraPathEasing {
   if (typeof raw !== 'string') return 'smoothstep';
   const k = raw.trim().toLowerCase();
@@ -349,9 +376,22 @@ export function evaluateCameraDriftInto(
   const t = isFiniteNumber(timeSec) ? timeSec : 0;
   const w = Math.PI * 2 * drift.freq;
   const ph = drift.seed * 1.37;
-  out.posX = drift.amp * (Math.sin(t * w + ph) * 0.72 + Math.sin(t * w * 1.618 + ph * 2.1) * 0.28);
-  out.posY = drift.amp * 0.65 * (Math.cos(t * w * 0.87 + ph * 1.3) * 0.7 + Math.sin(t * w * 1.93 + ph * 0.5) * 0.3);
-  out.posZ = drift.amp * 0.5 * Math.cos(t * w * 1.13 + ph * 0.9);
+  const amp = drift.amp;
+  out.posX = clampNumeric(
+    amp * (Math.sin(t * w + ph) * 0.72 + Math.sin(t * w * 1.618 + ph * 2.1) * 0.28),
+    -amp,
+    amp,
+  );
+  out.posY = clampNumeric(
+    amp * 0.65 * (Math.cos(t * w * 0.87 + ph * 1.3) * 0.7 + Math.sin(t * w * 1.93 + ph * 0.5) * 0.3),
+    -amp,
+    amp,
+  );
+  out.posZ = clampNumeric(
+    amp * 0.5 * Math.cos(t * w * 1.13 + ph * 0.9),
+    -amp,
+    amp,
+  );
   return out;
 }
 
@@ -402,7 +442,7 @@ export function normalizeWebgl3dCameraPath(
   if (raw.enabled === false) return empty;
 
   const waypoints = normalizePathPointArray(raw.waypoints ?? raw.points, WEBGL3D_MAX_CAMERA_WAYPOINTS);
-  if (waypoints.length < 2) return empty;
+  if (isDegeneratePathPolyline(waypoints)) return empty;
 
   const lookAtPath = normalizePathPointArray(
     raw.lookAtPath ?? rawLookAtPath,

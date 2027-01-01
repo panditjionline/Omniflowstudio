@@ -118,6 +118,7 @@ import {
   type Webgl3dTubeRadiusStopInput,
 } from './webgl3d/phase6CutawayAndTube';
 import {
+  computePathPolylineLength,
   drawProjectedWorldAnchors,
   evaluateCameraBankRollDeg,
   evaluateCameraDriftInto,
@@ -126,6 +127,7 @@ import {
   evaluateWebgl3dCameraImpulsesInto,
   evaluateWebgl3dCameraKeyframesInto,
   extractMountedTerrainSampler,
+  isDegeneratePathPolyline,
   normalizeWebgl3dCameraDrift,
   normalizeWebgl3dCameraImpulses,
   normalizeWebgl3dCameraKeyframes,
@@ -146,6 +148,7 @@ import {
   WEBGL3D_MAX_CAMERA_KEYFRAMES,
   WEBGL3D_MAX_CAMERA_WAYPOINTS,
   WEBGL3D_MAX_WORLD_ANCHORS,
+  WEBGL3D_MIN_PATH_CURVE_LENGTH,
   WEBGL3D_SAFE_ZONE_X_MAX,
   WEBGL3D_SAFE_ZONE_X_MIN,
   WEBGL3D_SAFE_ZONE_Y_MAX,
@@ -490,6 +493,7 @@ export {
   terrainMicroNoiseToSurfaceNoise,
   normalizeWebgl3dCameraPreset,
   evaluateWebgl3dCameraPresetPose,
+  computePathPolylineLength,
   drawProjectedWorldAnchors,
   evaluateCameraBankRollDeg,
   evaluateCameraDriftInto,
@@ -497,6 +501,7 @@ export {
   evaluateTerrainHeightAtXZ,
   evaluateWebgl3dCameraKeyframesInto,
   extractMountedTerrainSampler,
+  isDegeneratePathPolyline,
   normalizeWebgl3dCameraDrift,
   normalizeWebgl3dCameraKeyframes,
   normalizeWebgl3dCameraPath,
@@ -513,6 +518,7 @@ export {
   WEBGL3D_MAX_CAMERA_KEYFRAMES,
   WEBGL3D_MAX_CAMERA_WAYPOINTS,
   WEBGL3D_MAX_WORLD_ANCHORS,
+  WEBGL3D_MIN_PATH_CURVE_LENGTH,
   WEBGL3D_SAFE_ZONE_X_MAX,
   WEBGL3D_SAFE_ZONE_X_MIN,
   WEBGL3D_SAFE_ZONE_Y_MAX,
@@ -3275,6 +3281,8 @@ interface SharedWebgl3dState {
   baseMeshRecords: Map<string, BaseSceneMeshRecord>;
   activeCameraCurve: ThreeNS.CatmullRomCurve3 | null;
   activeLookAtCurve: ThreeNS.CatmullRomCurve3 | null;
+  activeStaticCameraPos: [number, number, number] | null;
+  activeStaticLookAtPoint: [number, number, number] | null;
   cameraPathScratch: Webgl3dCameraPathEvalOut;
   cameraPoseScratch: Webgl3dCameraPoseOut;
   cameraShakeScratch: Webgl3dCameraShakeOut;
@@ -3559,6 +3567,8 @@ function disposeActiveSceneGraph(state: SharedWebgl3dState): void {
   state.baseMeshRecords.clear();
   state.activeCameraCurve = null;
   state.activeLookAtCurve = null;
+  state.activeStaticCameraPos = null;
+  state.activeStaticLookAtPoint = null;
   if (state.reflectionTarget) {
     state.reflectionTarget.dispose();
     state.reflectionTarget = null;
@@ -3676,6 +3686,8 @@ function ensureSharedRenderer(): SharedWebgl3dState | null {
     baseMeshRecords: new Map<string, BaseSceneMeshRecord>(),
     activeCameraCurve: null,
     activeLookAtCurve: null,
+    activeStaticCameraPos: null,
+    activeStaticLookAtPoint: null,
     cameraPathScratch: {
       posX: 0,
       posY: 0,
@@ -6847,26 +6859,7 @@ function rebuildScene(
   }
 
   // Optional Phase 7A spline camera paths (zero allocations when omitted)
-  state.activeCameraCurve = null;
-  state.activeLookAtCurve = null;
-  if (config.cameraPath.enabled && config.cameraPath.waypoints.length >= 2) {
-    const camPts = config.cameraPath.waypoints.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
-    state.activeCameraCurve = new THREE.CatmullRomCurve3(
-      camPts,
-      config.cameraPath.closed,
-      'catmullrom',
-      config.cameraPath.tension,
-    );
-    if (config.cameraPath.lookAtPath.length >= 2) {
-      const lookPts = config.cameraPath.lookAtPath.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
-      state.activeLookAtCurve = new THREE.CatmullRomCurve3(
-        lookPts,
-        config.cameraPath.closed,
-        'catmullrom',
-        config.cameraPath.tension,
-      );
-    }
-  }
+  syncCameraPathCurvesOnState(THREE, state, config.cameraPath);
 
   // Optional single planar reflection plane (half-resolution WebGLRenderTarget)
   if (config.planarReflection.enabled && config.quality.allowPlanarReflection) {
@@ -7250,6 +7243,187 @@ function applyMeshOverridesToState(
   }
 }
 
+function syncCameraPathCurvesOnState(
+  THREE: typeof ThreeNS,
+  state: SharedWebgl3dState,
+  cameraPath: NormalizedWebgl3dCameraPath,
+): void {
+  state.activeCameraCurve = null;
+  state.activeLookAtCurve = null;
+  state.activeStaticCameraPos = null;
+  state.activeStaticLookAtPoint = null;
+  if (!cameraPath.enabled || cameraPath.waypoints.length === 0) return;
+
+  const wp0 = cameraPath.waypoints[0];
+  state.activeStaticCameraPos = [wp0[0], wp0[1], wp0[2]];
+  if (!isDegeneratePathPolyline(cameraPath.waypoints)) {
+    const camPts = cameraPath.waypoints.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+    const camCurve = new THREE.CatmullRomCurve3(
+      camPts,
+      cameraPath.closed,
+      'catmullrom',
+      cameraPath.tension,
+    );
+    const camLen = camCurve.getLength();
+    if (Number.isFinite(camLen) && camLen >= WEBGL3D_MIN_PATH_CURVE_LENGTH) {
+      state.activeCameraCurve = camCurve;
+    }
+  }
+
+  if (cameraPath.lookAtPath.length >= 1) {
+    const lp0 = cameraPath.lookAtPath[0];
+    if (isDegeneratePathPolyline(cameraPath.lookAtPath)) {
+      state.activeStaticLookAtPoint = [lp0[0], lp0[1], lp0[2]];
+    } else {
+      const lookPts = cameraPath.lookAtPath.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+      const lookCurve = new THREE.CatmullRomCurve3(
+        lookPts,
+        cameraPath.closed,
+        'catmullrom',
+        cameraPath.tension,
+      );
+      const lookLen = lookCurve.getLength();
+      if (Number.isFinite(lookLen) && lookLen >= WEBGL3D_MIN_PATH_CURVE_LENGTH) {
+        state.activeLookAtCurve = lookCurve;
+      } else {
+        state.activeStaticLookAtPoint = [lp0[0], lp0[1], lp0[2]];
+      }
+    }
+  }
+}
+
+function evaluateActiveCameraPathOnStateCamera(
+  state: SharedWebgl3dState,
+  cameraPath: NormalizedWebgl3dCameraPath,
+  fallbackPos: readonly [number, number, number],
+  fallbackTarget: readonly [number, number, number],
+  t: number,
+  kfT: number,
+  aspect: number,
+  shakeOut: Webgl3dCameraShakeOut,
+  extraRollDeg: number,
+): number {
+  const camera = state.camera;
+  if (!camera) return fallbackTarget[1];
+
+  const u = evaluateCameraPathEasing(
+    kfT,
+    cameraPath.easing,
+    cameraPath.cubicBezier,
+  );
+  const lookAheadU = cameraPath.closed
+    ? (u + cameraPath.lookAhead) % 1
+    : clamp(u + cameraPath.lookAhead, 0, 1);
+
+  const curve = state.activeCameraCurve;
+  if (curve) {
+    curve.getPointAt(u, state.scratchVecA);
+    curve.getTangentAt(u, state.scratchVecC);
+    curve.getTangentAt(lookAheadU, state.scratchVecD);
+  }
+  if (
+    !curve ||
+    !Number.isFinite(state.scratchVecA.x) ||
+    !Number.isFinite(state.scratchVecA.y) ||
+    !Number.isFinite(state.scratchVecA.z)
+  ) {
+    const sp = state.activeStaticCameraPos ?? fallbackPos;
+    state.scratchVecA.set(sp[0], sp[1], sp[2]);
+    state.scratchVecC.set(0, 0, -1);
+    state.scratchVecD.set(0, 0, -1);
+  }
+  if (
+    !Number.isFinite(state.scratchVecC.x) ||
+    !Number.isFinite(state.scratchVecC.y) ||
+    !Number.isFinite(state.scratchVecC.z)
+  ) {
+    state.scratchVecC.set(0, 0, -1);
+  }
+  if (
+    !Number.isFinite(state.scratchVecD.x) ||
+    !Number.isFinite(state.scratchVecD.y) ||
+    !Number.isFinite(state.scratchVecD.z)
+  ) {
+    state.scratchVecD.copy(state.scratchVecC);
+  }
+
+  const isStationaryLookAt =
+    !state.activeLookAtCurve && state.activeStaticLookAtPoint !== null;
+  if (state.activeLookAtCurve) {
+    state.activeLookAtCurve.getPointAt(u, state.scratchVecB);
+    if (
+      !Number.isFinite(state.scratchVecB.x) ||
+      !Number.isFinite(state.scratchVecB.y) ||
+      !Number.isFinite(state.scratchVecB.z)
+    ) {
+      const lp = cameraPath.lookAtPath[0] ?? fallbackTarget;
+      state.scratchVecB.set(lp[0], lp[1], lp[2]);
+    }
+  } else if (state.activeStaticLookAtPoint) {
+    state.scratchVecB.set(
+      state.activeStaticLookAtPoint[0],
+      state.activeStaticLookAtPoint[1],
+      state.activeStaticLookAtPoint[2],
+    );
+  } else if (curve) {
+    if (!cameraPath.closed && lookAheadU <= u + 1e-4) {
+      state.scratchVecB.copy(state.scratchVecA).addScaledVector(state.scratchVecC, 4);
+    } else {
+      curve.getPointAt(lookAheadU, state.scratchVecB);
+    }
+  } else {
+    state.scratchVecB.set(fallbackTarget[0], fallbackTarget[1], fallbackTarget[2]);
+  }
+
+  const effectiveBankStrength =
+    isStationaryLookAt && Math.abs(cameraPath.rollDeg) <= 1e-4
+      ? 0
+      : cameraPath.bankStrength;
+  const bankRoll = evaluateCameraBankRollDeg(
+    state.scratchVecC.x,
+    state.scratchVecC.z,
+    state.scratchVecD.x,
+    state.scratchVecD.z,
+    effectiveBankStrength,
+    cameraPath.maxRollDeg,
+    cameraPath.rollDeg,
+  );
+  const driftOut = evaluateCameraDriftInto(
+    cameraPath.drift,
+    t,
+    state.cameraDriftScratch,
+  );
+
+  camera.aspect = aspect;
+  if (cameraPath.fov !== null) {
+    camera.fov = cameraPath.fov;
+  }
+
+  // Position (with clamped world-space drift) strictly precedes camera.lookAt(targetPos)
+  // so centered targets remain aimed cleanly without sideways yaw/drift swing.
+  camera.position.set(
+    state.scratchVecA.x + shakeOut.posX + driftOut.posX,
+    state.scratchVecA.y + shakeOut.posY + driftOut.posY,
+    state.scratchVecA.z + shakeOut.posZ + driftOut.posZ,
+  );
+  camera.lookAt(
+    state.scratchVecB.x + shakeOut.posX * 0.35,
+    state.scratchVecB.y + shakeOut.posY * 0.35,
+    state.scratchVecB.z,
+  );
+  const combinedPathRoll = clamp(
+    bankRoll + extraRollDeg + shakeOut.rollDeg,
+    WEBGL3D_CAMERA_ROLL_MIN,
+    WEBGL3D_CAMERA_ROLL_MAX,
+  );
+  if (Math.abs(combinedPathRoll) > 0.01) {
+    camera.rotateZ((combinedPathRoll * Math.PI) / 180);
+  }
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  return state.scratchVecB.y;
+}
+
 function applyShotOverlayToState(
   state: SharedWebgl3dState,
   config: NormalizedWebgl3dConfig,
@@ -7279,26 +7453,7 @@ function applyShotOverlayToState(
     state.reflectionCamera.updateProjectionMatrix();
   }
 
-  state.activeCameraCurve = null;
-  state.activeLookAtCurve = null;
-  if (config.cameraPath.enabled && config.cameraPath.waypoints.length >= 2) {
-    const camPts = config.cameraPath.waypoints.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
-    state.activeCameraCurve = new THREE.CatmullRomCurve3(
-      camPts,
-      config.cameraPath.closed,
-      'catmullrom',
-      config.cameraPath.tension,
-    );
-    if (config.cameraPath.lookAtPath.length >= 2) {
-      const lookPts = config.cameraPath.lookAtPath.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
-      state.activeLookAtCurve = new THREE.CatmullRomCurve3(
-        lookPts,
-        config.cameraPath.closed,
-        'catmullrom',
-        config.cameraPath.tension,
-      );
-    }
-  }
+  syncCameraPathCurvesOnState(THREE, state, config.cameraPath);
 
   const envOv = config.sharedWorld.environmentOverrides;
   const mergedLightOverrides =
@@ -8463,7 +8618,9 @@ export function drawWebgl3dLayerIfReady(
       let activeReflTargetY = tgt[1];
       const activeCamMode = resolveActiveCameraMode({
         hasCameraKeyframes: config.cameraKeyframes.length > 0,
-        hasCameraPath: config.cameraPath.enabled && Boolean(state.activeCameraCurve),
+        hasCameraPath:
+          config.cameraPath.enabled &&
+          Boolean(state.activeCameraCurve || state.activeStaticCameraPos),
         hasCameraPreset: config.cameraPreset.enabled,
       });
       if (activeCamMode === 'keyframes') {
@@ -8498,65 +8655,23 @@ export function drawWebgl3dLayerIfReady(
           state.camera.rotateZ((combinedKfRoll * Math.PI) / 180);
         }
         state.camera.updateProjectionMatrix();
+        state.camera.updateMatrixWorld(true);
         activeReflTargetY = kfPose.targetY;
-      } else if (activeCamMode === 'path' && state.activeCameraCurve) {
-        const curve = state.activeCameraCurve;
-        const u = evaluateCameraPathEasing(
-          kfT,
-          config.cameraPath.easing,
-          config.cameraPath.cubicBezier,
-        );
-        const lookAheadU = config.cameraPath.closed
-          ? (u + config.cameraPath.lookAhead) % 1
-          : clamp(u + config.cameraPath.lookAhead, 0, 1);
-        curve.getPointAt(u, state.scratchVecA);
-        curve.getTangentAt(u, state.scratchVecC);
-        if (state.activeLookAtCurve) {
-          state.activeLookAtCurve.getPointAt(u, state.scratchVecB);
-        } else if (!config.cameraPath.closed && lookAheadU <= u + 1e-4) {
-          state.scratchVecB.copy(state.scratchVecA).addScaledVector(state.scratchVecC, 4);
-        } else {
-          curve.getPointAt(lookAheadU, state.scratchVecB);
-        }
-        curve.getTangentAt(lookAheadU, state.scratchVecD);
-        const bankRoll = evaluateCameraBankRollDeg(
-          state.scratchVecC.x,
-          state.scratchVecC.z,
-          state.scratchVecD.x,
-          state.scratchVecD.z,
-          config.cameraPath.bankStrength,
-          config.cameraPath.maxRollDeg,
-          config.cameraPath.rollDeg,
-        );
-        const driftOut = evaluateCameraDriftInto(
-          config.cameraPath.drift,
+      } else if (
+        activeCamMode === 'path' &&
+        (state.activeCameraCurve || state.activeStaticCameraPos)
+      ) {
+        activeReflTargetY = evaluateActiveCameraPathOnStateCamera(
+          state,
+          config.cameraPath,
+          config.cameraPos,
+          config.cameraTarget,
           t,
-          state.cameraDriftScratch,
+          kfT,
+          backing.width / Math.max(1, backing.height),
+          shakeOut,
+          rollDeg,
         );
-        state.camera.aspect = backing.width / Math.max(1, backing.height);
-        if (config.cameraPath.fov !== null) {
-          state.camera.fov = config.cameraPath.fov;
-        }
-        state.camera.position.set(
-          state.scratchVecA.x + shakeOut.posX + driftOut.posX,
-          state.scratchVecA.y + shakeOut.posY + driftOut.posY,
-          state.scratchVecA.z + shakeOut.posZ + driftOut.posZ,
-        );
-        state.camera.lookAt(
-          state.scratchVecB.x + shakeOut.posX * 0.35 + driftOut.posX * 0.35,
-          state.scratchVecB.y + shakeOut.posY * 0.35 + driftOut.posY * 0.35,
-          state.scratchVecB.z + driftOut.posZ * 0.35,
-        );
-        const combinedPathRoll = clamp(
-          bankRoll + rollDeg + shakeOut.rollDeg,
-          WEBGL3D_CAMERA_ROLL_MIN,
-          WEBGL3D_CAMERA_ROLL_MAX,
-        );
-        if (Math.abs(combinedPathRoll) > 0.01) {
-          state.camera.rotateZ((combinedPathRoll * Math.PI) / 180);
-        }
-        state.camera.updateProjectionMatrix();
-        activeReflTargetY = state.scratchVecB.y;
       } else if (activeCamMode === 'preset') {
         let baseTx = config.cameraTarget[0];
         let baseTy = config.cameraTarget[1];
@@ -8593,6 +8708,7 @@ export function drawWebgl3dLayerIfReady(
           state.camera.rotation.z += (pose.rollDeg * Math.PI) / 180;
         }
         state.camera.updateProjectionMatrix();
+        state.camera.updateMatrixWorld(true);
         activeReflTargetY = pose.targetY;
       }
 
@@ -8624,7 +8740,7 @@ export function drawWebgl3dLayerIfReady(
 
       // Optional Phase 7C per-mesh distance culling + Batch 6 shadowDistance & zero-alloc THREE.Frustum culling
       state.scene.updateMatrixWorld(true);
-      state.camera.updateMatrixWorld();
+      state.camera.updateMatrixWorld(true);
       state.scratchProjScreenMat.multiplyMatrices(
         state.camera.projectionMatrix,
         state.camera.matrixWorldInverse,
@@ -9151,6 +9267,8 @@ export function createHeadlessWebgl3dLifecycleHarnessForTest(
     baseMeshRecords: new Map<string, BaseSceneMeshRecord>(),
     activeCameraCurve: null,
     activeLookAtCurve: null,
+    activeStaticCameraPos: null,
+    activeStaticLookAtPoint: null,
     cameraPathScratch: {
       posX: 0,
       posY: 0,
@@ -9281,6 +9399,42 @@ export function createHeadlessWebgl3dLifecycleHarnessForTest(
       }
       const focusDist = updateLiveDofFocusDistance(state, focusMeshId);
       return { lookAtY, focusDist };
+    },
+    evaluateCameraPathFrame: (
+      globalSec = 0,
+      sceneProgress = 0,
+      width = 1080,
+      height = 1920,
+      shotOverride?: unknown,
+    ) => {
+      if (!state.camera) return null;
+      const src = shotOverride ?? state.activeMountedShotRef ?? undefined;
+      const srcObj = src && typeof src === 'object' ? (src as { webgl3d?: unknown; scene3d?: unknown }) : null;
+      const rawCfg = srcObj ? (srcObj.webgl3d ?? srcObj.scene3d ?? src) : src;
+      const cfg = normalizeWebgl3dConfig(rawCfg, { isSoftwareGl: state.isSoftwareGl });
+      const zeroShake: Webgl3dCameraShakeOut = {
+        posX: 0,
+        posY: 0,
+        posZ: 0,
+        pitchDeg: 0,
+        yawDeg: 0,
+        rollDeg: 0,
+      };
+      const targetY = evaluateActiveCameraPathOnStateCamera(
+        state,
+        cfg.cameraPath,
+        cfg.cameraPos,
+        cfg.cameraTarget,
+        globalSec,
+        clamp(sceneProgress, 0, 1),
+        width / Math.max(1, height),
+        zeroShake,
+        0,
+      );
+      return {
+        camera: state.camera,
+        targetY,
+      };
     },
     disposeWorld: () => disposeActiveSceneGraph(state),
     getStats: () => ({
